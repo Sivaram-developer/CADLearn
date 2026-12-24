@@ -1,0 +1,27 @@
+{
+  "session_id": "s01_autocad2027_2d_plate",
+  "autocad_version": "2027 (R26.0)",
+  "expected_active_commands": [
+    { "command": "LIMITS", "lower_left": "0,0", "upper_right": "420,297", "epistemic": "observed_log" },
+    { "command": "UNITS", "length_format": 2, "length_precision": 2, "angle_format": 1, "angle_precision": 2, "angle_direction": 0, "clockwise": false, "epistemic": "inferred" },
+    { "command": "DIMSTYLE", "action": "STatus", "epistemic": "inferred" },
+    { "command": "XLINE", "orientation": "Hor", "through": "0,0", "epistemic": "observed_log" },
+    { "command": "XLINE", "orientation": "Ver", "through": "0,0", "epistemic": "observed_log" },
+    { "command": "PLINE", "vertices": ["0,0", "160,0", "160,100", "0,100"], "closed": true, "arc_mode_used": false, "epistemic": "observed_log" },
+    { "command": "PLINE", "vertices": ["20,20", "70,20", "70,60", "20,60"], "closed": true, "arc_mode_used": true, "epistemic": "observed_log" },
+    { "command": "HATCH", "pattern": "ANSI31", "scale": 5.0, "angle_deg": 0.0, "epistemic": "inferred" },
+    { "command": "LINE", "points": ["100,20", "@40,0", "@40<90", "100,60"], "closed": true, "epistemic": "observed_log" },
+    { "command": "ARC", "points": ["100,75", "120,90", "140,75"], "epistemic": "observed_log" },
+    { "command": "CIRCLE", "center": "40,80", "radius": 8.0, "epistemic": "observed_log" },
+    { "command": "CIRCLE", "center": "70,80", "diameter": 12.0, "epistemic": "observed_log" },
+    { "command": "FILLET", "radius": 5.0, "epistemic": "observed_log" },
+    { "command": "DIMLINEAR", "points": ["0,0", "160,0", "80,-15"], "measured_text": "160", "epistemic": "observed_log" },
+    { "command": "OFFSET", "distance": 5.0, "epistemic": "observed_log" }
+  ],
+  "expected_undone": [
+    { "command": "CIRCLE", "center": "140,85", "radius": 5.0, "undone_by": "UNDO" }
+  ],
+  "expected_cancelled_repeats": [
+    { "command": "FILLET", "is_repeat": true, "outcome": "cancelled" }
+  ]
+}

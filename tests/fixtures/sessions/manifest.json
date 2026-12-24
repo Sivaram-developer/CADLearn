@@ -1,6 +1,6 @@
 {
   "schema_version": "0.1.0",
-  "description": "Registry of real paired AutoCAD 2027 command-log (.LOG) and ASCII DXF (.DXF) test fixtures.",
+  "description": "Registry of real paired AutoCAD 2024-2027 command-log (.LOG) and ASCII DXF (.DXF) test fixtures.",
   "expected_entry_fields": [
     "id",
     "autocad_version",
@@ -17,5 +17,30 @@
     "known_gaps",
     "origin_and_rights"
   ],
-  "sessions": []
+  "sessions": [
+    {
+      "id": "s01_autocad2027_2d_plate",
+      "autocad_version": "Autodesk AutoCAD 2027 (R26.0, Education Non-Commercial, Windows x64, English)",
+      "log_path": "s01_autocad2027_2d_plate/session.log",
+      "log_sha256": "193230b120683eea592886241abf5a30d0cc82e566317dfb02d2fb79e40bb45e",
+      "dxf_path": "s01_autocad2027_2d_plate/drawing.dxf",
+      "dxf_sha256": "17eb644c4de4383ecd21ed46dba9c1ac571126f4ec2a6a20575a7d75fd641b27",
+      "dxf_version": "AC1032 (AutoCAD 2018 ASCII DXF)",
+      "dxf_precision": 16,
+      "units": {
+        "insunits": 4,
+        "measurement": 1,
+        "name": "millimeters"
+      },
+      "notes_path": "s01_autocad2027_2d_plate/notes.md",
+      "expected_path": "s01_autocad2027_2d_plate/expected.json",
+      "screenshots": [],
+      "known_gaps": [
+        "OFFSET distance 5 was configured and exited without selecting an object (no offset geometry created).",
+        "Repeated FILLET encountered *Invalid selection* followed by *Cancel* when DIMLINEAR was entered at the object selection prompt.",
+        "DXF geometry correlation awaits DXF backend plug-in (CivKit) in cadl-analysis."
+      ],
+      "origin_and_rights": "Original CADLearn benchmark capture recorded directly in AutoCAD 2027 on 2026-12-25; Apache-2.0."
+    }
+  ]
 }

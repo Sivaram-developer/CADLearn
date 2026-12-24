@@ -37,7 +37,11 @@ pub(crate) fn extract_command(
         "MOVE" => extract_move(block, base_epistemic),
         "MIRROR" => extract_mirror(block, records, base_epistemic),
         "ROTATE" => extract_rotate(block, base_epistemic),
-        "HATCH" => extract_hatch(block, records),
+        "HATCH" => extract_hatch(block, records, base_epistemic),
+        "LIMITS" => extract_limits(block, base_epistemic),
+        "UNITS" => extract_units(block, records, base_epistemic),
+        "DIMSTYLE" => extract_dimstyle(block, records),
+        "XLINE" => extract_xline(block, base_epistemic),
         "LAYER" | "CLAYER" => extract_layer(cmd, block, records),
         "DIMENSION" | "DIMLINEAR" | "DIMALIGNED" | "DIMRADIUS" | "DIMDIAMETER" | "DIMANGULAR"
         | "DIMORDINATE" => extract_dimension(cmd, block, records, base_epistemic),
@@ -737,32 +741,307 @@ fn extract_rotate(block: &CommandBlockDto, epistemic: EpistemicTag) -> Extracted
     }
 }
 
-fn extract_hatch(block: &CommandBlockDto, records: &[LogRecordDto]) -> ExtractedCommand {
+fn extract_hatch(
+    block: &CommandBlockDto,
+    records: &[LogRecordDto],
+    epistemic: EpistemicTag,
+) -> ExtractedCommand {
     let mut pattern = None;
+    let mut scale = None;
+    let mut angle_deg = None;
+    let mut selection_mode = None;
     let mut options = Vec::new();
 
     for entry in &block.inputs {
         let prompt = owning_prompt_lower(entry, records);
         match &entry.input {
             ParsedInput::OptionKeyword { matched_option, .. } => {
+                if matched_option.eq_ignore_ascii_case("select objects") {
+                    selection_mode = Some("Select objects".to_owned());
+                }
                 options.push(matched_option.clone());
             }
-            ParsedInput::FreeText { raw } if prompt.contains("pattern") => {
+            ParsedInput::Number { .. } => {
+                if let Some(n) = numeric_param(entry, epistemic) {
+                    if prompt.contains("scale") && scale.is_none() {
+                        scale = Some(n);
+                    } else if prompt.contains("angle") && angle_deg.is_none() {
+                        angle_deg = Some(n);
+                    }
+                }
+            }
+            ParsedInput::FreeText { raw } => {
                 let t = raw.trim();
                 if !t.is_empty() {
-                    pattern = Some(t.to_owned());
+                    if prompt.contains("pattern name") && pattern.is_none() {
+                        pattern = Some(t.to_owned());
+                    } else if prompt.contains("select objects") {
+                        selection_mode = Some(format!("Select objects ({t})"));
+                    }
                 }
             }
             _ => {}
         }
     }
 
-    let summary = match &pattern {
-        Some(p) => format!("Apply HATCH pattern '{p}'"),
-        None => "Apply HATCH".to_owned(),
+    let mut details = Vec::new();
+    if let Some(s) = &scale {
+        details.push(format!("scale {}", s.raw));
+    }
+    if let Some(a) = &angle_deg {
+        details.push(format!("angle {} deg", a.raw));
+    }
+    if let Some(sel) = &selection_mode {
+        details.push(sel.clone());
+    }
+    let summary = match (&pattern, details.is_empty()) {
+        (Some(p), true) => format!("Apply HATCH pattern '{p}'"),
+        (Some(p), false) => format!("Apply HATCH pattern '{p}' ({})", details.join(", ")),
+        (None, true) => "Apply HATCH".to_owned(),
+        (None, false) => format!("Apply HATCH ({})", details.join(", ")),
     };
     ExtractedCommand {
-        operation: TypedOperation::Hatch { pattern, options },
+        operation: TypedOperation::Hatch {
+            pattern,
+            scale,
+            angle_deg,
+            selection_mode,
+            options,
+        },
+        summary,
+        notes: Vec::new(),
+    }
+}
+
+fn extract_limits(block: &CommandBlockDto, epistemic: EpistemicTag) -> ExtractedCommand {
+    let mut lower_left = None;
+    let mut upper_right = None;
+    let mut mode = None;
+
+    for entry in &block.inputs {
+        match &entry.input {
+            ParsedInput::Coordinate { .. } => {
+                if let Some(pt) = coord_param(entry, epistemic) {
+                    if lower_left.is_none() {
+                        lower_left = Some(pt);
+                    } else if upper_right.is_none() {
+                        upper_right = Some(pt);
+                    }
+                }
+            }
+            ParsedInput::OptionKeyword { matched_option, .. } => {
+                mode = Some(matched_option.clone());
+            }
+            _ => {}
+        }
+    }
+
+    let summary = match (&lower_left, &upper_right, &mode) {
+        (Some(ll), Some(ur), _) => format!("Set drawing LIMITS from {} to {}", ll.raw, ur.raw),
+        (_, _, Some(m)) => format!("Set drawing LIMITS mode to {m}"),
+        (Some(ll), None, None) => format!("Set drawing LIMITS lower-left to {}", ll.raw),
+        _ => "Configure drawing LIMITS".to_owned(),
+    };
+    ExtractedCommand {
+        operation: TypedOperation::Limits {
+            lower_left,
+            upper_right,
+            mode,
+        },
+        summary,
+        notes: Vec::new(),
+    }
+}
+
+fn extract_units(
+    block: &CommandBlockDto,
+    records: &[LogRecordDto],
+    epistemic: EpistemicTag,
+) -> ExtractedCommand {
+    let mut length_format = None;
+    let mut length_precision = None;
+    let mut angle_format = None;
+    let mut angle_precision = None;
+    let mut angle_direction = None;
+    let mut clockwise = None;
+
+    for entry in &block.inputs {
+        let prompt = owning_prompt_lower(entry, records);
+        match &entry.input {
+            ParsedInput::Number { .. } => {
+                if let Some(n) = numeric_param(entry, epistemic) {
+                    if prompt.contains("digits to right") {
+                        length_precision = Some(n);
+                    } else if prompt.contains("fractional places") {
+                        angle_precision = Some(n);
+                    } else if prompt.contains("direction for angle") {
+                        angle_direction = Some(n);
+                    } else if prompt.contains("choice, 1 to 5") {
+                        if length_format.is_none() {
+                            length_format = Some(n);
+                        } else if angle_format.is_none() {
+                            angle_format = Some(n);
+                        }
+                    }
+                }
+            }
+            ParsedInput::OptionKeyword { matched_option, .. } if prompt.contains("clockwise") => {
+                if matched_option.eq_ignore_ascii_case("yes") {
+                    clockwise = Some(true);
+                } else if matched_option.eq_ignore_ascii_case("no") {
+                    clockwise = Some(false);
+                }
+            }
+            ParsedInput::FreeText { raw } if prompt.contains("clockwise") => {
+                let t = raw.trim().to_ascii_lowercase();
+                if t == "y" || t == "yes" {
+                    clockwise = Some(true);
+                } else if t == "n" || t == "no" {
+                    clockwise = Some(false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut parts = Vec::new();
+    if let Some(lf) = &length_format {
+        let label = match lf.raw.as_str() {
+            "1" => "Scientific",
+            "2" => "Decimal",
+            "3" => "Engineering",
+            "4" => "Architectural",
+            "5" => "Fractional",
+            other => other,
+        };
+        parts.push(format!("length: {label}"));
+    }
+    if let Some(lp) = &length_precision {
+        parts.push(format!("precision {}", lp.raw));
+    }
+    if let Some(af) = &angle_format {
+        let label = match af.raw.as_str() {
+            "1" => "Decimal degrees",
+            "2" => "DMS",
+            "3" => "Grads",
+            "4" => "Radians",
+            "5" => "Surveyor",
+            other => other,
+        };
+        parts.push(format!("angles: {label}"));
+    }
+    if let Some(ap) = &angle_precision {
+        parts.push(format!("angle precision {}", ap.raw));
+    }
+    if let Some(cw) = clockwise {
+        parts.push(format!("clockwise: {}", if cw { "Yes" } else { "No" }));
+    }
+
+    let summary = if parts.is_empty() {
+        "Configure drawing UNITS".to_owned()
+    } else {
+        format!("Configure UNITS ({})", parts.join(", "))
+    };
+    ExtractedCommand {
+        operation: TypedOperation::Units {
+            length_format,
+            length_precision,
+            angle_format,
+            angle_precision,
+            angle_direction,
+            clockwise,
+        },
+        summary,
+        notes: Vec::new(),
+    }
+}
+
+fn extract_dimstyle(block: &CommandBlockDto, records: &[LogRecordDto]) -> ExtractedCommand {
+    let mut action = None;
+    let mut style_name = None;
+
+    for entry in &block.inputs {
+        let prompt = owning_prompt_lower(entry, records);
+        match &entry.input {
+            ParsedInput::OptionKeyword { matched_option, .. } if action.is_none() => {
+                action = Some(matched_option.clone());
+            }
+            ParsedInput::FreeText { raw } => {
+                let t = raw.trim();
+                if !t.is_empty() && (prompt.contains("name") || prompt.contains("style")) {
+                    style_name = Some(t.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Check current style echo if not explicitly entered.
+    if style_name.is_none() {
+        for &rec_idx in &block.record_indices {
+            if let Some(rec) = records.get(rec_idx)
+                && let Some(rest) = rec.raw_text.trim().strip_prefix("Current dimension style:")
+            {
+                let name = rest.split_whitespace().next().unwrap_or("").trim();
+                if !name.is_empty() {
+                    style_name = Some(name.to_owned());
+                    break;
+                }
+            }
+        }
+    }
+
+    let summary = match (&action, &style_name) {
+        (Some(act), Some(st)) => format!("DIMSTYLE {act} (style '{st}')"),
+        (Some(act), None) => format!("DIMSTYLE {act}"),
+        (None, Some(st)) => format!("Manage DIMSTYLE '{st}'"),
+        (None, None) => "Manage DIMSTYLE".to_owned(),
+    };
+    ExtractedCommand {
+        operation: TypedOperation::DimStyle { action, style_name },
+        summary,
+        notes: Vec::new(),
+    }
+}
+
+fn extract_xline(block: &CommandBlockDto, epistemic: EpistemicTag) -> ExtractedCommand {
+    let mut orientation = None;
+    let mut through_points = Vec::new();
+
+    for entry in &block.inputs {
+        match &entry.input {
+            ParsedInput::OptionKeyword { matched_option, .. } if orientation.is_none() => {
+                orientation = Some(matched_option.clone());
+            }
+            ParsedInput::Coordinate { .. } => {
+                if let Some(pt) = coord_param(entry, epistemic) {
+                    through_points.push(pt);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let orient_label = match orientation.as_deref() {
+        Some("Hor") => "Horizontal ",
+        Some("Ver") => "Vertical ",
+        Some("Ang") => "Angular ",
+        Some("Bisect") => "Bisecting ",
+        Some("Offset") => "Offset ",
+        Some(other) => other,
+        None => "",
+    };
+    let summary = if through_points.is_empty() {
+        format!("Draw {orient_label}XLINE")
+    } else {
+        let pts: Vec<&str> = through_points.iter().map(|p| p.raw.as_str()).collect();
+        format!("Draw {orient_label}XLINE through {}", pts.join(", "))
+    };
+    ExtractedCommand {
+        operation: TypedOperation::Xline {
+            orientation,
+            through_points,
+        },
         summary,
         notes: Vec::new(),
     }
@@ -837,11 +1116,31 @@ fn extract_dimension(
         }
     }
 
+    // Check AutoCAD's literal `Dimension text = ...` status echo inside this command block.
+    let mut measured_text = None;
+    for &rec_idx in &block.record_indices {
+        if let Some(rec) = records.get(rec_idx)
+            && let Some(val) = rec.raw_text.trim().strip_prefix("Dimension text =")
+        {
+            let v = val.trim();
+            if !v.is_empty() {
+                measured_text = Some(v.to_owned());
+                break;
+            }
+        }
+    }
+
     let summary = if let Some(txt) = &text_override {
         format!("Add {cmd} dimension (text override: '{txt}')")
     } else if !points.is_empty() {
         let pts: Vec<&str> = points.iter().map(|p| p.raw.as_str()).collect();
-        format!("Add {cmd} dimension at {}", pts.join(" -> "))
+        match &measured_text {
+            Some(m) => format!(
+                "Add {cmd} dimension at {} (measured text = {m})",
+                pts.join(" -> ")
+            ),
+            None => format!("Add {cmd} dimension at {}", pts.join(" -> ")),
+        }
     } else {
         format!("Add {cmd} dimension")
     };
@@ -850,6 +1149,7 @@ fn extract_dimension(
             command: cmd.to_owned(),
             points,
             text_override,
+            measured_text,
             options,
         },
         summary,

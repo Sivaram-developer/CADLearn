@@ -185,6 +185,8 @@ impl CommandRegistry {
             ("STATUS", &[]),
             ("HELP", &[]),
             ("OPTIONS", &["OP"]),
+            ("SCRIPT", &["SCR"]),
+            ("FILEDIA", &[]),
         ] {
             r.register_with_aliases(name, CommandCategory::NavigationOrSystem, aliases);
         }
@@ -225,7 +227,7 @@ impl CommandRegistry {
 
     /// Normalises and resolves a raw command token without discarding the original spelling.
     ///
-    /// Strips leading AutoCAD command prefixes (`_`, `.`, `-`) during lookup only.
+    /// Strips leading AutoCAD command prefixes (`'`, `_`, `.`, `-`) during lookup only.
     #[must_use]
     pub fn resolve(&self, raw_token: &str) -> CommandResolution {
         let trimmed = raw_token.trim();
@@ -277,5 +279,5 @@ impl Default for CommandRegistry {
 }
 
 fn strip_autocad_prefixes(token: &str) -> &str {
-    token.trim_start_matches(['_', '.', '-'])
+    token.trim_start_matches(['\'', '_', '.', '-'])
 }

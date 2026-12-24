@@ -218,8 +218,52 @@ pub enum TypedOperation {
     Hatch {
         /// Pattern name if observed on the command line.
         pattern: Option<String>,
-        /// Options selected (`Properties`, `Select`, `Settings`, etc.).
+        /// Pattern scale when specified.
+        scale: Option<NumericParamDto>,
+        /// Pattern angle in degrees when specified.
+        angle_deg: Option<NumericParamDto>,
+        /// Boundary selection mode (`Select objects`, `Internal point`, etc.).
+        selection_mode: Option<String>,
+        /// Options selected (`Properties`, `Select objects`, `Settings`, etc.).
         options: Vec<String>,
+    },
+    /// `LIMITS` command.
+    Limits {
+        /// Lower-left corner coordinate.
+        lower_left: Option<CoordParamDto>,
+        /// Upper-right corner coordinate.
+        upper_right: Option<CoordParamDto>,
+        /// Optional `ON` / `OFF` limits checking mode.
+        mode: Option<String>,
+    },
+    /// `UNITS` / `-UNITS` command.
+    Units {
+        /// Length report format choice (1=Scientific, 2=Decimal, 3=Engineering, 4=Architectural, 5=Fractional).
+        length_format: Option<NumericParamDto>,
+        /// Length decimal precision.
+        length_precision: Option<NumericParamDto>,
+        /// Angle format choice (1=Decimal degrees, 2=DMS, 3=Grads, 4=Radians, 5=Surveyor).
+        angle_format: Option<NumericParamDto>,
+        /// Angle fractional precision.
+        angle_precision: Option<NumericParamDto>,
+        /// Angle 0 direction in degrees.
+        angle_direction: Option<NumericParamDto>,
+        /// Whether angles are measured clockwise (`Yes` -> `Some(true)`, `No` -> `Some(false)`).
+        clockwise: Option<bool>,
+    },
+    /// `DIMSTYLE` / `-DIMSTYLE` command.
+    DimStyle {
+        /// Sub-action (`STatus`, `Save`, `Restore`, `Apply`, `Variables`, etc.).
+        action: Option<String>,
+        /// Target dimension style name when observed.
+        style_name: Option<String>,
+    },
+    /// `XLINE` construction line command.
+    Xline {
+        /// Orientation option (`Hor`, `Ver`, `Ang`, `Bisect`, `Offset`).
+        orientation: Option<String>,
+        /// Through-points specified on the command line.
+        through_points: Vec<CoordParamDto>,
     },
     /// `LAYER` / `CLAYER` command.
     Layer {
@@ -236,6 +280,8 @@ pub enum TypedOperation {
         points: Vec<CoordParamDto>,
         /// Explicit text override if observed.
         text_override: Option<String>,
+        /// Measured dimension value echoed by AutoCAD (`Dimension text = ...`).
+        measured_text: Option<String>,
         /// Options selected (`Mtext`, `Text`, `Angle`, `Horizontal`, `Vertical`, etc.).
         options: Vec<String>,
     },

@@ -134,7 +134,7 @@ pub fn reconstruct_process(
     }
 
     // Track UNDO / REDO / OOPS reversals without deleting superseded steps.
-    undo::apply_undo_tracking(&mut steps, &mut gaps);
+    undo::apply_undo_tracking(&mut steps, transcript, &mut gaps);
 
     // Optional DXF geometry correlation.
     let (geometry_correlation_status, source_dxf) = match scene {

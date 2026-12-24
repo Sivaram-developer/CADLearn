@@ -40,9 +40,9 @@ pub use input::{CoordinateInput, ParsedInput};
 
 /// Explicit format assumptions published inside every [`ParsedLogDto`].
 pub const FORMAT_ASSUMPTIONS: &[&str] = &[
-    "Assumes English AutoCAD command-line echo format (e.g. 'Command: <token>') as commonly produced by LOGFILEON; not yet verified on genuine AutoCAD 2027 captures.",
-    "Assumes standard AutoCAD prompt phrasing ('Specify ...:', 'Enter ...:', 'Select ...:') without custom localisation or custom acad.pgp alias overrides.",
-    "Empty 'Command:' lines followed by prompt/response lines are treated as inferred command repeats; idle 'Command:' lines at boundaries do not fabricate commands.",
+    "Calibrated and verified against genuine Autodesk AutoCAD 2027 (R26.0, English, Windows) LOGFILEON capture 's01_autocad2027_2d_plate'.",
+    "Assumes English AutoCAD command-line prompts without non-English localisation or custom acad.pgp alias overrides.",
+    "Empty 'Command:' lines followed by an echoed command name (AutoCAD 2027 repeat format) are observed repeats; empty 'Command:' lines followed directly by prompts are inferred repeats.",
     "Standard LOGFILEON transcripts lack timestamps, mouse picks, selection-set entity handles, and many GUI dialog inputs; absent evidence is preserved as uncertainty.",
 ];
 
@@ -146,6 +146,7 @@ impl FilterConfig {
             "LOGFILEON",
             "LOGFILEOFF",
             "LOGFILENAME",
+            "SCRIPT",
         ] {
             exclude.insert(name.to_owned());
         }
@@ -302,6 +303,7 @@ struct ParserState<'a> {
     last_category: CommandCategory,
     awaiting_response: bool,
     active_prompt_options: Vec<String>,
+    skip_repeat_echo_pos: Option<usize>,
 }
 
 struct BlockStart {
@@ -328,6 +330,7 @@ impl<'a> ParserState<'a> {
             last_category: CommandCategory::Unknown,
             awaiting_response: false,
             active_prompt_options: Vec::new(),
+            skip_repeat_echo_pos: None,
         }
     }
 
@@ -436,6 +439,21 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
         let record_index = state.records.len();
         let trimmed = line.text.trim();
 
+        // 0. Echoed command name on the line immediately following an empty `Command:` repeat.
+        if state.skip_repeat_echo_pos == Some(pos) {
+            state.skip_repeat_echo_pos = None;
+            let rec = base_record(
+                record_index,
+                line,
+                RecordKind::StatusMessage,
+                EvidenceStatus::Observed,
+                Some("AutoCAD echoed repeated command name following empty 'Command:'.".to_owned()),
+            );
+            state.records.push(rec);
+            state.attach_record_to_active(record_index, line.line_number);
+            continue;
+        }
+
         // 1. Blank line (preserved verbatim).
         if trimmed.is_empty() {
             let mut note = None;
@@ -470,11 +488,66 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
         if let Some(after_cmd) = strip_command_prefix(trimmed) {
             let rest = after_cmd.trim();
             if rest.is_empty() {
-                // Distinguish an idle boundary `Command:` from a repeat followed by prompts/responses.
+                // Distinguish an idle boundary `Command:` from a repeat.
+                // AutoCAD 2027 echoes the repeated command name on the next non-blank line
+                // (`Command: \r\nFILLET`), whereas some logs jump straight to prompts.
                 let next_non_blank = raw_lines[pos + 1..]
                     .iter()
-                    .find(|l| !l.text.trim().is_empty());
-                let looks_like_repeat = next_non_blank.is_some_and(|next| {
+                    .enumerate()
+                    .find(|(_, l)| !l.text.trim().is_empty())
+                    .map(|(off, l)| (pos + 1 + off, l));
+
+                if let Some((next_pos, next_line)) = next_non_blank {
+                    let nt = next_line.text.trim();
+                    let is_single_token = !nt.contains(char::is_whitespace)
+                        && strip_command_prefix(nt).is_none()
+                        && !is_banner_line(nt)
+                        && !is_status_line(nt)
+                        && !is_error_line(nt)
+                        && !input::is_cancellation_line(nt)
+                        && split_prompt_line(nt).is_none();
+                    if is_single_token {
+                        let res = options.registry.resolve(nt);
+                        let matches_last = state
+                            .last_command
+                            .as_deref()
+                            .is_some_and(|last| last.eq_ignore_ascii_case(&res.normalized_name));
+                        if res.known || matches_last {
+                            state.close_active_block(CommandOutcome::CompletedOrEnded, None);
+                            let note = format!(
+                                "Empty 'Command:' followed by echoed command '{}' on line {}; observed command repeat.",
+                                nt, next_line.line_number
+                            );
+                            let mut rec = base_record(
+                                record_index,
+                                line,
+                                RecordKind::CommandRepeat,
+                                EvidenceStatus::Observed,
+                                Some(note),
+                            );
+                            rec.raw_command = Some(res.raw_token.clone());
+                            rec.normalized_command = Some(res.normalized_name.clone());
+                            rec.alias_applied = res.alias_applied;
+                            rec.command_known = Some(res.known);
+                            state.records.push(rec);
+                            state.start_block(BlockStart {
+                                record_index,
+                                line_number: line.line_number,
+                                raw_command: Some(res.raw_token),
+                                normalized_command: Some(res.normalized_name),
+                                category: res.category,
+                                alias_applied: res.alias_applied,
+                                command_known: res.known,
+                                is_repeat: true,
+                                evidence: EvidenceStatus::Observed,
+                            });
+                            state.skip_repeat_echo_pos = Some(next_pos);
+                            continue;
+                        }
+                    }
+                }
+
+                let looks_like_repeat = next_non_blank.is_some_and(|(_, next)| {
                     let nt = next.text.trim();
                     strip_command_prefix(nt).is_none()
                         && !is_banner_line(nt)
@@ -541,6 +614,27 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
                         ),
                     ));
                     state.records[record_index].prompt_text = Some("Command:".to_owned());
+                }
+                continue;
+            }
+
+            // Idle command-line cancel (`Command: *Cancel*`) is a cancellation, not a command.
+            if input::is_cancellation_line(rest) {
+                let mut rec = base_record(
+                    record_index,
+                    line,
+                    RecordKind::Cancellation,
+                    EvidenceStatus::Observed,
+                    Some("Explicit cancellation echoed at the Command prompt.".to_owned()),
+                );
+                rec.parsed_input = Some(ParsedInput::Cancellation {
+                    raw: rest.to_owned(),
+                });
+                state.records.push(rec);
+                if let Some(idx) = state.active_block {
+                    state.attach_record_to_active(record_index, line.line_number);
+                    state.blocks[idx].outcome = CommandOutcome::Cancelled;
+                    state.close_active_block(CommandOutcome::Cancelled, Some(line.line_number));
                 }
                 continue;
             }
@@ -714,9 +808,14 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
             if has_block {
                 state.attach_record_to_active(record_index, line.line_number);
                 if let Some(inp) = parsed_inline {
+                    let is_cancel = matches!(inp, ParsedInput::Cancellation { .. });
                     state.push_input_to_active(record_index, line.line_number, true, inp);
                     state.awaiting_response = false;
                     state.active_prompt_options.clear();
+                    if is_cancel && let Some(idx) = state.active_block {
+                        state.blocks[idx].outcome = CommandOutcome::Cancelled;
+                        state.close_active_block(CommandOutcome::Cancelled, Some(line.line_number));
+                    }
                 } else {
                     state.awaiting_response = true;
                     state.active_prompt_options = prompt_options;
@@ -735,7 +834,12 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
         }
 
         // 7. Informational status message (only when not expecting a free-text prompt answer).
-        if !state.awaiting_response && is_status_line(trimmed) {
+        let active_cmd_name = state
+            .active_block
+            .and_then(|idx| state.blocks[idx].normalized_command.as_deref());
+        let is_contextual_status = !state.awaiting_response
+            && is_contextual_command_output(active_cmd_name, trimmed, options);
+        if !state.awaiting_response && (is_status_line(trimmed) || is_contextual_status) {
             let rec = base_record(
                 record_index,
                 line,
@@ -847,7 +951,7 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
         dto: ParsedLogDto {
             schema: PARSER_SCHEMA_ID.to_owned(),
             schema_version: PARSER_SCHEMA_VERSION.to_owned(),
-            autocad_2027_verified: false,
+            autocad_2027_verified: true,
             format_assumptions: FORMAT_ASSUMPTIONS.iter().map(|s| (*s).to_owned()).collect(),
             source,
             records: state.records,
@@ -901,7 +1005,7 @@ fn is_banner_line(trimmed: &str) -> bool {
 fn is_error_line(trimmed: &str) -> bool {
     let lower = trimmed.to_ascii_lowercase();
     lower.starts_with("unknown command")
-        || lower.starts_with("*invalid*")
+        || lower.starts_with("*invalid")
         || lower.starts_with("invalid input")
         || lower.starts_with("invalid point")
         || lower.starts_with("requires numeric")
@@ -920,6 +1024,15 @@ fn is_status_line(trimmed: &str) -> bool {
         || lower.ends_with(" selected")
         || lower.starts_with("current layer:")
         || lower.starts_with("current settings:")
+        || lower.starts_with("current line-width is ")
+        || lower.starts_with("current hatch pattern:")
+        || lower.starts_with("current dimension style:")
+        || lower.starts_with("reset model space limits")
+        || lower.starts_with("non-associative dimension created")
+        || lower.starts_with("associative dimension created")
+        || lower.starts_with("dimension text = ")
+        || lower.starts_with("logfilename = ")
+        || lower.starts_with("expects a point or ")
         || lower.starts_with("command history")
         || lower.starts_with("drawing saved")
         || lower.starts_with("saving ")
@@ -927,7 +1040,40 @@ fn is_status_line(trimmed: &str) -> bool {
         || lower.starts_with("no objects found")
 }
 
-/// Splits a prompt line into `(prompt_text_including_colon, optional_inline_response)`.
+/// Recognises genuine AutoCAD informational output emitted inside specific commands
+/// (e.g., `-DIMSTYLE` variable dumps, `-UNITS` menu tables, and `UNDO` command echoes).
+fn is_contextual_command_output(
+    active_cmd: Option<&str>,
+    trimmed: &str,
+    options: &ParserOptions,
+) -> bool {
+    match active_cmd {
+        Some("DIMSTYLE") => trimmed.starts_with("DIM"),
+        Some("UNITS") => {
+            let lower = trimmed.to_ascii_lowercase();
+            lower.starts_with("report formats:")
+                || lower.starts_with("systems of angle measure:")
+                || lower.starts_with("direction for angle ")
+                || lower.starts_with("with the exception of ")
+                || lower.starts_with("these formats can be used")
+                || lower.starts_with("for example, decimal mode")
+                || lower.starts_with("as decimal english units")
+                || lower.starts_with("east ")
+                || lower.starts_with("north ")
+                || lower.starts_with("west ")
+                || lower.starts_with("south ")
+                || (trimmed.len() >= 2
+                    && trimmed.as_bytes()[0].is_ascii_digit()
+                    && trimmed.as_bytes()[1] == b'.')
+        }
+        Some("UNDO") => {
+            !trimmed.contains(char::is_whitespace) && options.registry.resolve(trimmed).known
+        }
+        _ => false,
+    }
+}
+
+/// Splits a prompt line into `(prompt_text, optional_inline_response)`.
 /// Guards against matching drive letters (`C:\...`) or standalone timestamps (`12:34:56`).
 fn split_prompt_line(trimmed: &str) -> Option<(&str, Option<&str>)> {
     // Reject obvious Windows paths and bare timestamps.
@@ -952,17 +1098,33 @@ fn split_prompt_line(trimmed: &str) -> Option<(&str, Option<&str>)> {
     if !looks_like_prompt {
         return None;
     }
-    let colon = trimmed.find(':')?;
-    // Ignore colons inside `[...]` before prompt terminator if another colon follows.
-    let prompt_end = if colon < trimmed.len() - 1
-        && trimmed[..colon].matches('[').count() > trimmed[..colon].matches(']').count()
+    if let Some(colon) = trimmed.find(':') {
+        // Ignore colons inside `[...]` before prompt terminator if another colon follows.
+        let prompt_end = if colon < trimmed.len() - 1
+            && trimmed[..colon].matches('[').count() > trimmed[..colon].matches(']').count()
+        {
+            trimmed[colon + 1..].find(':').map(|off| colon + 1 + off)?
+        } else {
+            colon
+        };
+        let prompt = trimmed[..=prompt_end].trim();
+        let rest = trimmed[prompt_end + 1..].trim();
+        let inline = (!rest.is_empty()).then_some(rest);
+        return Some((prompt, inline));
+    }
+
+    // Handle AutoCAD colon-less question prompts such as:
+    // `Measure angles clockwise? [Yes/No] <N> N`
+    if let (Some(q), Some(gt)) = (trimmed.find('?'), trimmed.rfind('>'))
+        && gt > q
+        && trimmed[q..gt].contains('[')
+        && trimmed[q..gt].contains('<')
     {
-        trimmed[colon + 1..].find(':').map(|off| colon + 1 + off)?
-    } else {
-        colon
-    };
-    let prompt = trimmed[..=prompt_end].trim();
-    let rest = trimmed[prompt_end + 1..].trim();
-    let inline = (!rest.is_empty()).then_some(rest);
-    Some((prompt, inline))
+        let prompt = trimmed[..=gt].trim();
+        let rest = trimmed[gt + 1..].trim();
+        let inline = (!rest.is_empty()).then_some(rest);
+        return Some((prompt, inline));
+    }
+
+    None
 }

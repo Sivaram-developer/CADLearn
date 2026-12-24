@@ -321,3 +321,33 @@ fn size_limits_and_mixed_line_endings_are_reported() {
             .any(|d| d.code == "MIXED_LINE_ENDINGS")
     );
 }
+
+#[test]
+fn ingests_real_autocad_2027_paired_session_fixture_verbatim() {
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/sessions/s01_autocad2027_2d_plate");
+    let log_path = base.join("session.log");
+    let dxf_path = base.join("drawing.dxf");
+
+    let session = ingest_session(
+        "s01_autocad2027_2d_plate",
+        Some(&log_path),
+        Some(&dxf_path),
+        &IngestOptions::default(),
+    )
+    .expect("real AutoCAD 2027 paired session must ingest cleanly");
+
+    assert_eq!(session.completeness(), SessionCompleteness::CompletePair);
+    let log_meta = session.command_log().expect("log present").metadata();
+    let dxf_meta = session.dxf_drawing().expect("dxf present").metadata();
+    assert_eq!(
+        log_meta.sha256,
+        "193230b120683eea592886241abf5a30d0cc82e566317dfb02d2fb79e40bb45e"
+    );
+    assert_eq!(
+        dxf_meta.sha256,
+        "17eb644c4de4383ecd21ed46dba9c1ac571126f4ec2a6a20575a7d75fd641b27"
+    );
+    assert_eq!(log_meta.byte_len, 10_847);
+    assert_eq!(dxf_meta.byte_len, 127_722);
+}

@@ -6,7 +6,7 @@ Real AutoCAD 2024–2027 paired sessions (`.LOG` from `LOGFILEON` + ASCII `.DXF`
 
 | Session ID | Drafting Scenario | Key Behaviors Under Test | Status |
 | --- | --- | --- | --- |
-| `s01_basic_2d_plate` | Clean 2D rectangular plate with holes | `LINE`, `RECTANG`, `CIRCLE`, `PLINE`, absolute/relative/polar coordinates, Enter repeats | Pending AutoCAD capture |
+| `s01_autocad2027_2d_plate` | Clean 2D plate with limits, units, dimstyle, xlines, plines, hatch, lines, arc, circles, undo, fillet, dimlinear, offset | `LIMITS`, `-UNITS`, `-DIMSTYLE`, `XLINE`, `PLINE` (+Arc/Close), `-HATCH` (`ANSI31`), `LINE` (abs/rel/polar), `ARC`, `CIRCLE` (R & D), `U` undo echo, `FILLET` + real repeat/`*Invalid selection*`/`*Cancel*`, `DIMLINEAR`, `OFFSET`, `ZOOM E` | **Captured (AutoCAD 2027 R26.0)** |
 | `s02_modify_undo_recovery` | Part shaped with edits & mistakes | `OFFSET`, `TRIM`, `FILLET`, `CHAMFER`, `COPY`, `MOVE`, `MIRROR`, `ROTATE`, `*Cancel*`, `U`/`UNDO`, `ERASE` | Pending AutoCAD capture |
 | `s03_layers_hatch_dims` | Multi-layer annotated detail | `LAYER`/`CLAYER`, `HATCH`, `DIMLINEAR`, `DIMALIGNED`, `DIMRADIUS`, `MTEXT`/`TEXT`, navigation noise (`ZOOM`/`PAN`) | Pending AutoCAD capture |
 | `s04_blocks_and_gui_gaps` | Drawing with blocks + intentional ribbon/grip edits | `BLOCK`/`INSERT`, intentional GUI-only actions absent from `.LOG` (must be flagged as `unknown`/gap when DXF is correlated) | Pending AutoCAD capture |

@@ -3,10 +3,16 @@
 //! Undone steps are never deleted from provenance; they are marked [`StepLifecycle::SupersededByUndo`]
 //! with a reference to the `UNDO` step that reversed them.
 
+use cadl_log_parser::{ParsedLogDto, RecordKind};
+
 use crate::dto::{EpistemicTag, GapItemDto, ReconstructedStepDto, StepLifecycle, TypedOperation};
 
 /// Applies conservative `UNDO`/`REDO`/`OOPS` tracking over ordered steps and records any gaps.
-pub(crate) fn apply_undo_tracking(steps: &mut [ReconstructedStepDto], gaps: &mut Vec<GapItemDto>) {
+pub(crate) fn apply_undo_tracking(
+    steps: &mut [ReconstructedStepDto],
+    transcript: &ParsedLogDto,
+    gaps: &mut Vec<GapItemDto>,
+) {
     let mut active_undoable_indices: Vec<usize> = Vec::new();
 
     for idx in 0..steps.len() {
@@ -51,14 +57,39 @@ pub(crate) fn apply_undo_tracking(steps: &mut [ReconstructedStepDto], gaps: &mut
                 }
 
                 let requested = count.unwrap_or(1) as usize;
+                let echoed_undo_cmd = transcript
+                    .command_blocks
+                    .get(steps[idx].source_block_index)
+                    .and_then(|blk| {
+                        blk.record_indices.iter().find_map(|&ri| {
+                            let rec = transcript.records.get(ri)?;
+                            (rec.kind == RecordKind::StatusMessage)
+                                .then(|| rec.raw_text.trim().to_owned())
+                                .filter(|s| !s.is_empty())
+                        })
+                    });
+
                 let mut undone = 0usize;
                 while undone < requested {
                     if let Some(target_idx) = active_undoable_indices.pop() {
                         steps[target_idx].lifecycle = StepLifecycle::SupersededByUndo;
                         steps[target_idx].superseded_by_step_id = Some(step_id.clone());
-                        steps[target_idx].notes.push(format!(
-                            "Inferred reversed by {step_id} (lines {line_start}..={line_end})."
-                        ));
+                        let note = match &echoed_undo_cmd {
+                            Some(echo)
+                                if steps[target_idx]
+                                    .normalized_command
+                                    .as_deref()
+                                    .is_some_and(|c| c.eq_ignore_ascii_case(echo)) =>
+                            {
+                                format!(
+                                    "Confirmed reversed by {step_id} (lines {line_start}..={line_end}; AutoCAD echoed '{echo}')."
+                                )
+                            }
+                            _ => format!(
+                                "Inferred reversed by {step_id} (lines {line_start}..={line_end})."
+                            ),
+                        };
+                        steps[target_idx].notes.push(note);
                         undone += 1;
                     } else {
                         gaps.push(GapItemDto {

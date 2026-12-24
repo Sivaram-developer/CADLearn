@@ -1,0 +1,302 @@
+[ AutoCAD - Fri Dec 25 01:01:03 2026  ]----------------------------------------
+
+Command: *Cancel*
+
+Command: '_script 
+Command: LOGFILEON
+
+Command: LOGFILENAME
+
+LOGFILENAME = "C:\Users\SIVARAM\AppData\Local\Autodesk\AutoCAD 2027\R26.0\enu\cadl_s01_autocad2027_12b5b3e26.log" (read only)
+Command: LIMITS
+
+Reset Model space limits:
+Specify lower left corner or [ON/OFF] <0.0000,0.0000>: 0,0
+
+Specify upper right corner <420.0000,297.0000>: 420,297
+
+Command: -UNITS
+Report formats:      (Examples)
+
+  1.  Scientific      1.55E+01
+  2.  Decimal         15.50
+  3.  Engineering     1'-3.50"
+  4.  Architectural   1'-3 1/2"
+  5.  Fractional      15 1/2
+
+With the exception of Engineering and Architectural formats,
+these formats can be used with any basic unit of measurement.
+For example, Decimal mode is perfect for metric units as well
+as decimal English units.
+
+Enter choice, 1 to 5 <2>: 2
+Enter number of digits to right of decimal point (0 to 8) <4>: 2
+
+Systems of angle measure:      (Examples)
+
+  1.  Decimal degrees           45.0000
+  2.  Degrees/minutes/seconds   45d0'0"
+  3.  Grads                     50.0000g
+  4.  Radians                   0.7854r
+  5.  Surveyor's units          N 45d0'0" E
+
+Enter choice, 1 to 5 <1>: 1
+Enter number of fractional places for display of angles (0 to 8) <0>: 2
+
+
+Direction for angle 0.00:
+   East    3 o'clock  =  0.00
+   North  12 o'clock  =  90.00
+   West    9 o'clock  =  180.00
+   South   6 o'clock  =  270.00
+Enter direction for angle 0 <0>: 0
+
+Measure angles clockwise? [Yes/No] <N> N
+
+Command: -DIMSTYLE
+
+Current dimension style: ISO-25   Annotative: No
+Enter a dimension style option 
+[ANnotative/Save/Restore/STatus/Variables/Apply/?] <Restore>: ST
+
+DIMASO      Off                  Create dimension objects
+DIMSTYLE    ISO-25               Current dimension style (read-only)
+
+DIMADEC     0                    Angular decimal places
+DIMALT      Off                  Alternate units selected
+DIMALTD     3                    Alternate unit decimal places
+DIMALTF     0.04                 Alternate unit scale factor
+DIMALTMZF   100.00               Alternate sub-zero factor for metric dimensions
+DIMALTMZS                        Alternate sub-zero suffix for metric dimensions
+DIMALTRND   0.00                 Alternate units rounding value
+DIMALTTD    3                    Alternate tolerance decimal places
+DIMALTTZ    0                    Alternate tolerance zero suppression
+DIMALTU     2                    Alternate units
+DIMALTZ     0                    Alternate unit zero suppression
+DIMAPOST                         Prefix and suffix for alternate text
+DIMARCSYM   0                    Arc length symbol
+DIMASZ      2.50                 Arrow size
+DIMATFIT    3                    Arrow and text fit
+DIMAUNIT    0                    Angular unit format
+DIMAZIN     0                    Angular zero supression
+DIMBLK      ClosedFilled         Arrow block name
+DIMBLK1     ClosedFilled         First arrow block name
+DIMBLK2     ClosedFilled         Second arrow block name
+DIMCEN      2.50                 Center mark size
+DIMCLRD     BYBLOCK              Dimension line and leader color
+DIMCLRE     BYBLOCK              Extension line color
+DIMCLRT     BYBLOCK              Dimension text color
+DIMDEC      2                    Decimal places
+DIMDLE      0.00                 Dimension line extension
+DIMDLI      3.75                 Dimension line spacing
+DIMDSEP     ,                    Decimal separator
+DIMEXE      1.25                 Extension above dimension line
+DIMEXO      0.63                 Extension line origin offset
+DIMFRAC     0                    Fraction format
+DIMFXL      1.00                 Fixed Extension Line
+DIMFXLON    Off                  Enable Fixed Extension Line
+DIMGAP      0.63                 Gap from dimension line to text
+DIMJOGANG   45.00                Radius dimension jog angle
+DIMJUST     0                    Justification of text on dimension line
+DIMLDRBLK   ClosedFilled         Leader block name
+DIMLFAC     1.00                 Linear unit scale factor
+DIMLIM      Off                  Generate dimension limits
+DIMLTEX1    BYBLOCK              Linetype extension line 1
+DIMLTEX2    BYBLOCK              Linetype extension line 2
+DIMLTYPE    BYBLOCK              Dimension linetype
+DIMLUNIT    2                    Linear unit format
+DIMLWD      -2                   Dimension line and leader lineweight
+DIMLWE      -2                   Extension line lineweight
+DIMMZF      100.00               Sub-zero factor for metric dimensions
+DIMMZS                           Sub-zero suffix for metric dimensions
+DIMPOST                          Prefix and suffix for dimension text
+DIMRND      0.00                 Rounding value
+DIMSAH      Off                  Separate arrow blocks
+DIMSCALE    1.00                 Overall scale factor
+DIMSD1      Off                  Suppress the first dimension line
+DIMSD2      Off                  Suppress the second dimension line
+DIMSE1      Off                  Suppress the first extension line
+DIMSE2      Off                  Suppress the second extension line
+DIMSOXD     Off                  Suppress outside dimension lines
+DIMTAD      1                    Place text above the dimension line
+DIMTDEC     2                    Tolerance decimal places
+DIMTFAC     1.00                 Tolerance text height scaling factor
+DIMTFILL    0                    Text background enabled
+DIMTFILLCLR BYBLOCK              Text background color
+DIMTIH      Off                  Text inside extensions is horizontal
+DIMTIX      Off                  Place text inside extensions
+DIMTM       0.00                 Minus tolerance
+DIMTMOVE    0                    Text movement
+DIMTOFL     On                   Force line inside extension lines
+DIMTOH      Off                  Text outside horizontal
+DIMTOL      Off                  Tolerance dimensioning
+DIMTOLJ     0                    Tolerance vertical justification
+DIMTP       0.00                 Plus tolerance
+DIMTSZ      0.00                 Tick size
+DIMTVP      0.00                 Text vertical position
+DIMTXSTY    Standard             Text style
+DIMTXT      2.50                 Text height
+DIMTXTDIRECTIONOff                  Dimension text direction
+DIMTZIN     8                    Tolerance zero suppression
+DIMUPT      Off                  User positioned text
+DIMZIN      8                    Zero suppression
+
+Command: XLINE
+
+Specify a point or [Hor/Ver/Ang/Bisect/Offset]: H
+
+Specify through point: 0,0
+
+Specify through point: 
+
+Command: XLINE
+
+Specify a point or [Hor/Ver/Ang/Bisect/Offset]: V
+
+Specify through point: 0,0
+
+Specify through point: 
+
+Command: PLINE
+
+Specify start point: 0,0
+
+Current line-width is 0.00
+Specify next point or [Arc/Halfwidth/Length/Undo/Width]: 160,0
+
+Specify next point or [Arc/Close/Halfwidth/Length/Undo/Width]: 160,100
+
+Specify next point or [Arc/Close/Halfwidth/Length/Undo/Width]: 0,100
+
+Specify next point or [Arc/Close/Halfwidth/Length/Undo/Width]: C
+
+Command: PLINE
+
+Specify start point: 20,20
+
+Current line-width is 0.00
+Specify next point or [Arc/Halfwidth/Length/Undo/Width]: 70,20
+
+Specify next point or [Arc/Close/Halfwidth/Length/Undo/Width]: A
+
+Specify endpoint of arc (hold Ctrl to switch direction) or 
+[Angle/CEnter/CLose/Direction/Halfwidth/Line/Radius/Second pt/Undo/Width]: 70,60
+
+Specify endpoint of arc (hold Ctrl to switch direction) or 
+[Angle/CEnter/CLose/Direction/Halfwidth/Line/Radius/Second pt/Undo/Width]: L
+
+Specify next point or [Arc/Close/Halfwidth/Length/Undo/Width]: 20,60
+
+Specify next point or [Arc/Close/Halfwidth/Length/Undo/Width]: C
+
+Command: -HATCH
+
+Current hatch pattern:  ANGLE
+Specify internal point or [Properties/Select objects/draW boundary/remove Boundaries/Advanced/DRaw order/Origin/ANnotative/hatch COlor/LAyer/Transparency]: P
+
+Enter a pattern name or [?/Solid/User defined/Gradient] <ANGLE>: ANSI31
+
+Specify a scale for the pattern <1.0000>: 5
+
+Specify an angle for the pattern <0.00>: 0
+
+Current hatch pattern:  ANSI31
+Specify internal point or [Properties/Select objects/draW boundary/remove Boundaries/Advanced/DRaw order/Origin/ANnotative/hatch COlor/LAyer/Transparency]: S
+
+Select objects: L
+1 found
+
+Select objects: 
+
+Current hatch pattern:  ANSI31
+Specify internal point or [Properties/Select objects/draW boundary/remove Boundaries/Advanced/DRaw order/Origin/ANnotative/hatch COlor/LAyer/Transparency]: 
+
+Command: LINE
+
+Specify first point: 100,20
+
+Specify next point or [Undo]: @40,0
+
+Specify next point or [Undo]: @40<90
+
+Specify next point or [Close/Undo]: 100,60
+
+Specify next point or [Close/Undo]: C
+
+Command: ARC
+
+Specify start point of arc or [Center]: 100,75
+
+Specify second point of arc or [Center/End]: 120,90
+
+Specify end point of arc: 140,75
+
+Command: CIRCLE
+
+Specify center point for circle or [3P/2P/Ttr (tan tan radius)]: 40,80
+
+Specify radius of circle or [Diameter]: 8
+
+Command: CIRCLE
+
+Specify center point for circle or [3P/2P/Ttr (tan tan radius)]: 70,80
+
+Specify radius of circle or [Diameter] <8.00>: D
+Specify diameter of circle <16.00>: 12
+
+Command: CIRCLE
+
+Specify center point for circle or [3P/2P/Ttr (tan tan radius)]: 140,85
+
+Specify radius of circle or [Diameter] <6.00>: 5
+
+Command: U
+CIRCLE 
+Command: FILLET
+
+Current settings: Mode = TRIM, Radius = 0.00
+Select first object or [uNdo/Polyline/Radius/Trim/mUltiple]: R
+Specify fillet radius <0.00>: 5
+
+Command: 
+FILLET
+
+Current settings: Mode = TRIM, Radius = 5.00
+Select first object or [uNdo/Polyline/Radius/Trim/mUltiple]: DIMLINEAR
+
+
+*Invalid selection*
+Expects a point or Window/Last/Crossing/BOX/Fence/WPolygon/CPolygon/uNdo/Polyline/Radius/Trim
+
+Select first object or [uNdo/Polyline/Radius/Trim/mUltiple]: *Cancel*
+
+Command: *Cancel*
+
+Command: '_script 
+Command: DIMLINEAR
+
+Specify first extension line origin or <select object>: 0,0
+
+Specify second extension line origin: 160,0
+
+Non-associative dimension created.
+Specify dimension line location or 
+[Mtext/Text/Angle/Horizontal/Vertical/Rotated]: 80,-15
+
+Dimension text = 160
+Command: OFFSET
+
+Current settings: Erase source=No  Layer=Source  OFFSETGAPTYPE=0
+Specify offset distance or [Through/Erase/Layer] <Through>: 5
+
+Select object to offset or [Exit/Undo] <Exit>: 
+
+Command: ZOOM
+
+Specify corner of window, enter a scale factor (nX or nXP), or 
+[All/Center/Dynamic/Extents/Previous/Scale/Window/Object] <real time>: E
+
+Command: LOGFILENAME
+
+LOGFILENAME = "C:\Users\SIVARAM\AppData\Local\Autodesk\AutoCAD 2027\R26.0\enu\cadl_s01_autocad2027_12b5b3e26.log" (read only)
+Command: LOGFILEOFF

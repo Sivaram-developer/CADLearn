@@ -63,7 +63,7 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
         out,
         "| AutoCAD 2024–2027 Verified | {} |",
         if lesson.autocad_verified {
-            "Yes"
+            "Yes (calibrated against genuine AutoCAD 2027 R26.0 capture)"
         } else {
             "No (rules not yet calibrated on real AutoCAD captures)"
         }

@@ -33,7 +33,7 @@ fn parses_recognised_commands_aliases_multiline_coords_and_preserves_lossless_te
     let dto = parsed.as_dto();
     assert_eq!(dto.schema, PARSER_SCHEMA_ID);
     assert_eq!(dto.schema_version, PARSER_SCHEMA_VERSION);
-    assert!(!dto.autocad_2027_verified);
+    assert!(dto.autocad_2027_verified);
     assert!(!dto.format_assumptions.is_empty());
 
     // Source provenance preserved from cadl-ingest.
@@ -283,4 +283,58 @@ fn guards_windows_paths_from_being_misclassified_as_prompts() {
     let rec = &parsed.as_dto().records[0];
     assert_eq!(rec.kind, RecordKind::Ambiguous);
     assert!(rec.prompt_text.is_none());
+}
+
+#[test]
+fn verifies_real_autocad_2027_s01_session_fixture() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/sessions/s01_autocad2027_2d_plate/session.log");
+    let ingested =
+        ingest_log_file(&path, &IngestOptions::default()).expect("ingest real AutoCAD 2027 log");
+    let opts = ParserOptions {
+        registry: CommandRegistry::with_defaults(),
+        filter: FilterConfig::default_navigation_and_system(),
+    };
+    let parsed = parse_ingested_log(&ingested, &opts);
+
+    // Lossless raw text round-trip (including trailing CR on LOGFILEOFF).
+    assert_eq!(parsed.reconstruct_raw_text(), ingested.decoded_text());
+
+    let dto = parsed.as_dto();
+    assert!(dto.autocad_2027_verified);
+    assert!(
+        !dto.diagnostics.iter().any(|d| d.code == "UNKNOWN_COMMAND"),
+        "all commands in real AutoCAD 2027 s01 session should resolve cleanly: {:?}",
+        dto.diagnostics
+    );
+
+    // Transparent `'_script` resolved & filtered non-destructively.
+    assert!(
+        dto.command_blocks
+            .iter()
+            .any(|b| b.raw_command.as_deref() == Some("'_script")
+                && b.normalized_command.as_deref() == Some("SCRIPT")
+                && b.filtered)
+    );
+
+    // Real AutoCAD 2027 empty-Enter repeat (`Command: \r\nFILLET`) captured as Observed repeat & Cancelled.
+    let repeat_fillet = dto
+        .command_blocks
+        .iter()
+        .find(|b| b.is_repeat && b.normalized_command.as_deref() == Some("FILLET"))
+        .expect("observed FILLET repeat block present");
+    assert_eq!(repeat_fillet.evidence, EvidenceStatus::Observed);
+    assert_eq!(repeat_fillet.outcome, CommandOutcome::Cancelled);
+
+    // Colon-less `-UNITS` clockwise prompt parsed `N` -> `No`.
+    let units_block = dto
+        .command_blocks
+        .iter()
+        .find(|b| b.normalized_command.as_deref() == Some("UNITS"))
+        .expect("UNITS block present");
+    assert!(units_block.inputs.iter().any(|i| matches!(
+        &i.input,
+        ParsedInput::OptionKeyword { raw, matched_option }
+            if raw == "N" && matched_option == "No"
+    )));
 }

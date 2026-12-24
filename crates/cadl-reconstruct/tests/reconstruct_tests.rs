@@ -24,7 +24,7 @@ fn reconstructs_core_commands_exact_numbers_and_log_only_disclosure() {
 
     assert_eq!(process.schema, RECONSTRUCT_SCHEMA_ID);
     assert_eq!(process.schema_version, RECONSTRUCT_SCHEMA_VERSION);
-    assert!(!process.autocad_verified);
+    assert!(process.autocad_verified);
     assert_eq!(
         process.geometry_correlation_status,
         GeometryCorrelationStatus::NotProvidedLogOnly
@@ -246,4 +246,113 @@ Specify radius of circle or [Diameter]: 4";
                 && g.entity_handle.as_deref() == Some("10C")),
         "unmatched GUI-only DXF entity must be reported"
     );
+}
+
+#[test]
+fn reconstructs_real_autocad_2027_s01_session_with_typed_operations_and_undo_confirmation() {
+    let log = include_str!("../../../tests/fixtures/sessions/s01_autocad2027_2d_plate/session.log");
+    let transcript = parse_with_default_filter(log);
+    let process = reconstruct_process(&transcript, None, &ReconstructOptions::default());
+
+    assert!(process.autocad_verified);
+    assert!(
+        !process.gaps.iter().any(|g| g.code == "UNKNOWN_COMMAND"),
+        "no unknown command gaps expected on real s01 session: {:?}",
+        process.gaps
+    );
+
+    // LIMITS 0,0 -> 420,297
+    assert!(process.steps.iter().any(|s| matches!(
+        &s.operation,
+        TypedOperation::Limits {
+            lower_left: Some(ll),
+            upper_right: Some(ur),
+            ..
+        } if ll.raw == "0,0" && ur.raw == "420,297"
+    )));
+
+    // UNITS Decimal precision 2, clockwise = false
+    assert!(process.steps.iter().any(|s| matches!(
+        &s.operation,
+        TypedOperation::Units {
+            length_format: Some(lf),
+            length_precision: Some(lp),
+            clockwise: Some(false),
+            ..
+        } if lf.raw == "2" && lp.raw == "2"
+    )));
+
+    // DIMSTYLE STatus on ISO-25
+    assert!(process.steps.iter().any(|s| matches!(
+        &s.operation,
+        TypedOperation::DimStyle {
+            action: Some(act),
+            style_name: Some(st),
+        } if act == "STatus" && st == "ISO-25"
+    )));
+
+    // XLINE Horizontal & Vertical through 0,0
+    assert!(process.steps.iter().any(|s| matches!(
+        &s.operation,
+        TypedOperation::Xline {
+            orientation: Some(o),
+            through_points,
+        } if o == "Hor" && through_points.first().is_some_and(|p| p.raw == "0,0")
+    )));
+    assert!(process.steps.iter().any(|s| matches!(
+        &s.operation,
+        TypedOperation::Xline {
+            orientation: Some(o),
+            through_points,
+        } if o == "Ver" && through_points.first().is_some_and(|p| p.raw == "0,0")
+    )));
+
+    // HATCH ANSI31 scale 5 angle 0
+    assert!(process.steps.iter().any(|s| matches!(
+        &s.operation,
+        TypedOperation::Hatch {
+            pattern: Some(p),
+            scale: Some(sc),
+            angle_deg: Some(ang),
+            ..
+        } if p == "ANSI31" && (sc.value - 5.0).abs() <= 1e-12 && ang.value.abs() <= 1e-12
+    )));
+
+    // CIRCLE at 140,85 radius 5 confirmed undone by AutoCAD's literal 'CIRCLE' echo
+    let undone_circle = process
+        .steps
+        .iter()
+        .find(|s| {
+            s.lifecycle == StepLifecycle::SupersededByUndo
+                && matches!(
+                    &s.operation,
+                    TypedOperation::Circle { center: Some(c), .. } if c.raw == "140,85"
+                )
+        })
+        .expect("undone CIRCLE step present");
+    assert!(
+        undone_circle
+            .notes
+            .iter()
+            .any(|n| n.contains("AutoCAD echoed 'CIRCLE'")),
+        "expected literal AutoCAD undo confirmation note: {:?}",
+        undone_circle.notes
+    );
+
+    // Repeated FILLET cancelled cleanly
+    assert!(process.steps.iter().any(|s| {
+        s.is_repeat
+            && s.normalized_command.as_deref() == Some("FILLET")
+            && s.lifecycle == StepLifecycle::Cancelled
+    }));
+
+    // DIMLINEAR measured text = 160
+    assert!(process.steps.iter().any(|s| matches!(
+        &s.operation,
+        TypedOperation::Dimension {
+            command,
+            measured_text: Some(m),
+            ..
+        } if command == "DIMLINEAR" && m == "160"
+    )));
 }

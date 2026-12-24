@@ -391,13 +391,169 @@ fn extract_lesson_params(
                 });
             }
         }
-        TypedOperation::Hatch { pattern, .. } => {
+        TypedOperation::Hatch {
+            pattern,
+            scale,
+            angle_deg,
+            selection_mode,
+            ..
+        } => {
             if let Some(p) = pattern {
                 out.push(LessonParamDto {
                     label: "Pattern".to_owned(),
                     value: p.clone(),
                     line_number: None,
                     epistemic: fallback_epistemic,
+                });
+            }
+            if let Some(s) = scale {
+                out.push(LessonParamDto {
+                    label: "Scale".to_owned(),
+                    value: s.raw.clone(),
+                    line_number: Some(s.line_number),
+                    epistemic: s.epistemic,
+                });
+            }
+            if let Some(a) = angle_deg {
+                out.push(LessonParamDto {
+                    label: "Angle (deg)".to_owned(),
+                    value: a.raw.clone(),
+                    line_number: Some(a.line_number),
+                    epistemic: a.epistemic,
+                });
+            }
+            if let Some(sel) = selection_mode {
+                out.push(LessonParamDto {
+                    label: "Boundary selection".to_owned(),
+                    value: sel.clone(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::Limits {
+            lower_left,
+            upper_right,
+            mode,
+        } => {
+            if let Some(ll) = lower_left {
+                out.push(LessonParamDto {
+                    label: "Lower-left".to_owned(),
+                    value: ll.raw.clone(),
+                    line_number: Some(ll.line_number),
+                    epistemic: ll.epistemic,
+                });
+            }
+            if let Some(ur) = upper_right {
+                out.push(LessonParamDto {
+                    label: "Upper-right".to_owned(),
+                    value: ur.raw.clone(),
+                    line_number: Some(ur.line_number),
+                    epistemic: ur.epistemic,
+                });
+            }
+            if let Some(m) = mode {
+                out.push(LessonParamDto {
+                    label: "Mode".to_owned(),
+                    value: m.clone(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::Units {
+            length_format,
+            length_precision,
+            angle_format,
+            angle_precision,
+            angle_direction,
+            clockwise,
+        } => {
+            if let Some(v) = length_format {
+                out.push(LessonParamDto {
+                    label: "Length format".to_owned(),
+                    value: v.raw.clone(),
+                    line_number: Some(v.line_number),
+                    epistemic: v.epistemic,
+                });
+            }
+            if let Some(v) = length_precision {
+                out.push(LessonParamDto {
+                    label: "Length precision".to_owned(),
+                    value: v.raw.clone(),
+                    line_number: Some(v.line_number),
+                    epistemic: v.epistemic,
+                });
+            }
+            if let Some(v) = angle_format {
+                out.push(LessonParamDto {
+                    label: "Angle format".to_owned(),
+                    value: v.raw.clone(),
+                    line_number: Some(v.line_number),
+                    epistemic: v.epistemic,
+                });
+            }
+            if let Some(v) = angle_precision {
+                out.push(LessonParamDto {
+                    label: "Angle precision".to_owned(),
+                    value: v.raw.clone(),
+                    line_number: Some(v.line_number),
+                    epistemic: v.epistemic,
+                });
+            }
+            if let Some(v) = angle_direction {
+                out.push(LessonParamDto {
+                    label: "Angle 0 direction".to_owned(),
+                    value: v.raw.clone(),
+                    line_number: Some(v.line_number),
+                    epistemic: v.epistemic,
+                });
+            }
+            if let Some(cw) = clockwise {
+                out.push(LessonParamDto {
+                    label: "Clockwise".to_owned(),
+                    value: if *cw { "Yes" } else { "No" }.to_owned(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::DimStyle { action, style_name } => {
+            if let Some(act) = action {
+                out.push(LessonParamDto {
+                    label: "Action".to_owned(),
+                    value: act.clone(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+            if let Some(name) = style_name {
+                out.push(LessonParamDto {
+                    label: "Style".to_owned(),
+                    value: name.clone(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::Xline {
+            orientation,
+            through_points,
+        } => {
+            if let Some(o) = orientation {
+                out.push(LessonParamDto {
+                    label: "Orientation".to_owned(),
+                    value: o.clone(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+            for (i, p) in through_points.iter().enumerate() {
+                out.push(LessonParamDto {
+                    label: format!("Through point {}", i + 1),
+                    value: p.raw.clone(),
+                    line_number: Some(p.line_number),
+                    epistemic: p.epistemic,
                 });
             }
         }
@@ -488,6 +644,7 @@ fn extract_lesson_params(
         TypedOperation::Dimension {
             points,
             text_override,
+            measured_text,
             ..
         } => {
             for (i, p) in points.iter().enumerate() {
@@ -496,6 +653,14 @@ fn extract_lesson_params(
                     value: p.raw.clone(),
                     line_number: Some(p.line_number),
                     epistemic: p.epistemic,
+                });
+            }
+            if let Some(m) = measured_text {
+                out.push(LessonParamDto {
+                    label: "Measured text".to_owned(),
+                    value: m.clone(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
                 });
             }
             if let Some(txt) = text_override {
