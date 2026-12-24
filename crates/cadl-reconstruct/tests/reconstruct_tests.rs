@@ -356,3 +356,47 @@ fn reconstructs_real_autocad_2027_s01_session_with_typed_operations_and_undo_con
         } if command == "DIMLINEAR" && m == "160"
     )));
 }
+
+#[test]
+fn closed_line_correlation_matches_closing_segment() {
+    let log = "\
+Command: LINE
+Specify first point: 0,0
+Specify next point or [Undo]: 10,0
+Specify next point or [Close/Undo]: 10,10
+Specify next point or [Close/Undo]: C
+Command:";
+    let transcript = parse_with_default_filter(log);
+
+    let mut scene = GeometrySceneDto::empty("synthetic", None);
+    for (handle, s, e) in [
+        ("L1", (0.0, 0.0), (10.0, 0.0)),
+        ("L2", (10.0, 0.0), (10.0, 10.0)),
+        ("L3", (10.0, 10.0), (0.0, 0.0)),
+    ] {
+        scene.entities.push(EntitySummaryDto {
+            handle: Some(handle.to_owned()),
+            entity_type: "LINE".to_owned(),
+            layer: "0".to_owned(),
+            origin: ValueOrigin::DxfStored,
+            bbox_2d: None,
+            center: None,
+            start: Some(Point2Dto { x: s.0, y: s.1 }),
+            end: Some(Point2Dto { x: e.0, y: e.1 }),
+            radius: None,
+            length: None,
+            area: None,
+            text_value: None,
+            block_name: None,
+        });
+    }
+
+    let process = reconstruct_process(&transcript, Some(&scene), &ReconstructOptions::default());
+    assert_eq!(process.steps[0].geometry_matches.len(), 3);
+    assert!(
+        !process
+            .gaps
+            .iter()
+            .any(|g| g.code == "DXF_ENTITY_WITHOUT_LOG_MATCH")
+    );
+}

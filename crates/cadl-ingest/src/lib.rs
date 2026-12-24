@@ -24,6 +24,7 @@ mod error;
 mod sha256;
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -719,7 +720,7 @@ fn read_validated_file(
     let label = path.to_string_lossy().into_owned();
     let (_, ext) = split_name_ext(&label);
     check_extension(&label, ext.as_deref(), expected_kind)?;
-    let meta = fs::metadata(path).map_err(|err| {
+    let path_meta = fs::metadata(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             IngestError::FileNotFound {
                 path: label.clone(),
@@ -731,6 +732,17 @@ fn read_validated_file(
             }
         }
     })?;
+    if !path_meta.is_file() {
+        return Err(IngestError::NotAFile { path: label });
+    }
+    let file = fs::File::open(path).map_err(|err| IngestError::ReadFailed {
+        path: label.clone(),
+        reason: err.to_string(),
+    })?;
+    let meta = file.metadata().map_err(|err| IngestError::ReadFailed {
+        path: label.clone(),
+        reason: err.to_string(),
+    })?;
     if !meta.is_file() {
         return Err(IngestError::NotAFile { path: label });
     }
@@ -741,10 +753,22 @@ fn read_validated_file(
             limit: max_bytes,
         });
     }
-    fs::read(path).map_err(|err| IngestError::ReadFailed {
-        path: label,
-        reason: err.to_string(),
-    })
+    // Cap read on the open handle so growing files cannot bypass max_bytes.
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|err| IngestError::ReadFailed {
+            path: label.clone(),
+            reason: err.to_string(),
+        })?;
+    if buf.len() as u64 > max_bytes {
+        return Err(IngestError::FileTooLarge {
+            path: label,
+            size: buf.len() as u64,
+            limit: max_bytes,
+        });
+    }
+    Ok(buf)
 }
 
 fn split_name_ext(label: &str) -> (String, Option<String>) {

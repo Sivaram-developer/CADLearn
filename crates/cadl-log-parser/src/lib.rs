@@ -782,6 +782,29 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
             continue;
         }
 
+        // 6a. First line of a wrapped two-line AutoCAD prompt (e.g. `Specify ... or ` followed by `[...]: ...`).
+        if !state.awaiting_response
+            && starts_like_wrapped_prompt(trimmed)
+            && raw_lines.get(pos + 1).is_some_and(|next| {
+                next.text.trim_start().starts_with('[')
+                    && split_prompt_line(next.text.trim()).is_some()
+            })
+        {
+            let mut rec = base_record(
+                record_index,
+                line,
+                RecordKind::Prompt,
+                EvidenceStatus::Observed,
+                None,
+            );
+            rec.prompt_text = Some(trimmed.to_owned());
+            state.records.push(rec);
+            if state.active_block.is_some() {
+                state.attach_record_to_active(record_index, line.line_number);
+            }
+            continue;
+        }
+
         // 6. Prompt line (with optional inline user response).
         if let Some((prompt_text, inline_resp)) = split_prompt_line(trimmed) {
             let prompt_options = input::extract_prompt_options(prompt_text);
@@ -1071,6 +1094,20 @@ fn is_contextual_command_output(
         }
         _ => false,
     }
+}
+
+/// Returns `true` when `trimmed` looks like the leading line of a wrapped AutoCAD prompt
+/// whose `[Options]:` continuation appears on the next line.
+fn starts_like_wrapped_prompt(trimmed: &str) -> bool {
+    if trimmed.contains(':') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("specify ")
+        || lower.starts_with("enter ")
+        || lower.starts_with("select ")
+        || lower.starts_with("pick ")
+        || lower.starts_with("choose ")
 }
 
 /// Splits a prompt line into `(prompt_text, optional_inline_response)`.

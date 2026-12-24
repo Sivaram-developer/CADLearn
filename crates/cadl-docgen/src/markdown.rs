@@ -42,12 +42,11 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
     let _ = writeln!(out, "| Property | Value |");
     let _ = writeln!(out, "| --- | --- |");
     if let Some(log) = &lesson.source_log {
+        let short_hash: String = log.sha256.chars().take(12).collect();
         let _ = writeln!(
             out,
-            "| Command Log | `{}` ({} bytes, SHA-256 `{}...`) |",
-            log.file_name,
-            log.byte_len,
-            &log.sha256[..log.sha256.len().min(12)]
+            "| Command Log | `{}` ({} bytes, SHA-256 `{short_hash}...`) |",
+            log.file_name, log.byte_len
         );
     } else {
         let _ = writeln!(out, "| Command Log | Inline / in-memory transcript |");
@@ -78,21 +77,29 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
         .collect();
 
     let mut rendered_step_ids: Vec<&str> = Vec::new();
+    let mut step_counter = 0usize;
 
-    // Render ordered sections and their visible steps
-    for (sec_idx, section) in lesson.sections.iter().enumerate() {
-        let mut section_steps: Vec<&LessonStepDto> = section
-            .step_ids
+    // Order sections by their earliest visible step's display_order so cross-section reordering works.
+    let mut ordered_sections: Vec<(usize, &crate::dto::LessonSectionDto, Vec<&LessonStepDto>)> =
+        lesson
+            .sections
             .iter()
-            .filter_map(|id| step_map.get(id.as_str()).copied())
-            .filter(|s| s.visible)
+            .enumerate()
+            .filter_map(|(orig_idx, section)| {
+                let mut section_steps: Vec<&LessonStepDto> = section
+                    .step_ids
+                    .iter()
+                    .filter_map(|id| step_map.get(id.as_str()).copied())
+                    .filter(|s| s.visible)
+                    .collect();
+                section_steps.sort_by_key(|s| s.display_order);
+                (!section_steps.is_empty()).then_some((orig_idx, section, section_steps))
+            })
             .collect();
-        section_steps.sort_by_key(|s| s.display_order);
+    ordered_sections.sort_by_key(|(orig_idx, _, steps)| (steps[0].display_order, *orig_idx));
 
-        if section_steps.is_empty() {
-            continue;
-        }
-
+    // Render ordered sections and their visible steps with continuous 1-based step numbering.
+    for (sec_idx, (_, section, section_steps)) in ordered_sections.iter().enumerate() {
         let badge = if options.show_epistemic_badges {
             format!(" {}", epistemic_badge(section.epistemic))
         } else {
@@ -101,9 +108,10 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
         let _ = writeln!(out, "## {}. {}{badge}", sec_idx + 1, section.title);
         let _ = writeln!(out);
 
-        for (i, step) in section_steps.iter().enumerate() {
+        for step in section_steps {
+            step_counter += 1;
             rendered_step_ids.push(step.step_id.as_str());
-            write_step(&mut out, i + 1, step, options);
+            write_step(&mut out, step_counter, step, options);
         }
     }
 
@@ -118,8 +126,9 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
     if !unsectioned.is_empty() {
         let _ = writeln!(out, "## Additional Steps");
         let _ = writeln!(out);
-        for (i, step) in unsectioned.iter().enumerate() {
-            write_step(&mut out, i + 1, step, options);
+        for step in unsectioned {
+            step_counter += 1;
+            write_step(&mut out, step_counter, step, options);
         }
     }
 

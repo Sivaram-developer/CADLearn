@@ -165,7 +165,8 @@ fn cmd_ingest(args: &[String]) -> Result<(), String> {
     };
     let session = ingest_session_with_assets(&req, &ingest_options(opts.allow_win1252))
         .map_err(|err| err.to_string())?;
-    let json = serde_json::to_string_pretty(&session.to_manifest_dto())
+    let json = session
+        .to_manifest_json()
         .map_err(|err| format!("serialization failed: {err}"))?;
     write_output(opts.out.as_ref(), &format!("{json}\n"))
 }

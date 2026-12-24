@@ -307,6 +307,11 @@ fn verifies_real_autocad_2027_s01_session_fixture() {
         "all commands in real AutoCAD 2027 s01 session should resolve cleanly: {:?}",
         dto.diagnostics
     );
+    assert!(
+        !dto.diagnostics.iter().any(|d| d.code == "AMBIGUOUS_LINE"),
+        "wrapped prompts and status lines in real s01 session should classify cleanly: {:?}",
+        dto.diagnostics
+    );
 
     // Transparent `'_script` resolved & filtered non-destructively.
     assert!(

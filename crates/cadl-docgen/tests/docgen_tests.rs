@@ -62,6 +62,10 @@ fn lesson_ir_supports_instructor_edits_and_deterministic_markdown_export() {
     let md_hidden = render_markdown(&lesson, &MarkdownOptions::default());
     assert!(!md_hidden.contains("Draw closed LINE chain"));
     assert_eq!(lesson.steps[0].step_id, "step-001");
+
+    // Step numbers are continuous across multiple sections (Step 1, Step 2, not Step 1 twice)
+    assert!(md_a.contains("### Step 1:"));
+    assert!(md_a.contains("### Step 2:"));
 }
 
 #[test]

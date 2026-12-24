@@ -75,26 +75,42 @@ fn numeric_param(entry: &InputEntryDto, epistemic: EpistemicTag) -> Option<Numer
     }
 }
 
-/// Finds the prompt text associated with an input entry (either inline on the same record
-/// or on the immediately preceding prompt record within the same command block).
+/// Finds the prompt text associated with an input entry (including a wrapped preceding prompt line
+/// when AutoCAD split the prompt across two lines).
 fn owning_prompt_lower(entry: &InputEntryDto, records: &[LogRecordDto]) -> String {
-    if let Some(rec) = records.get(entry.record_index) {
-        if let Some(prompt) = &rec.prompt_text {
-            return prompt.to_ascii_lowercase();
-        }
+    let Some(rec) = records.get(entry.record_index) else {
+        return String::new();
+    };
+    let prompt_idx = if rec.prompt_text.is_some() {
+        Some(entry.record_index)
+    } else {
         let mut idx = entry.record_index;
+        let mut found = None;
         while idx > 0 {
             idx -= 1;
             let prev = &records[idx];
             if prev.command_block_index != rec.command_block_index {
                 break;
             }
-            if let Some(prompt) = &prev.prompt_text {
-                return prompt.to_ascii_lowercase();
+            if prev.prompt_text.is_some() {
+                found = Some(idx);
+                break;
             }
         }
+        found
+    };
+    let Some(p_idx) = prompt_idx else {
+        return String::new();
+    };
+    let cur = records[p_idx].prompt_text.as_deref().unwrap_or("");
+    if cur.starts_with('[')
+        && p_idx > 0
+        && records[p_idx - 1].command_block_index == records[p_idx].command_block_index
+        && let Some(lead) = records[p_idx - 1].prompt_text.as_deref()
+    {
+        return format!("{lead} {cur}").to_ascii_lowercase();
     }
-    String::new()
+    cur.to_ascii_lowercase()
 }
 
 fn extract_line(block: &CommandBlockDto, epistemic: EpistemicTag) -> ExtractedCommand {

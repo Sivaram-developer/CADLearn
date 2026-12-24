@@ -71,8 +71,11 @@ pub(crate) fn correlate_with_scene(
                     }
                 }
             }
-            TypedOperation::Line { points, .. } if points.len() >= 2 => {
-                let resolved = resolve_point_chain(points);
+            TypedOperation::Line { points, closed } if points.len() >= 2 => {
+                let mut resolved = resolve_point_chain(points);
+                if *closed && resolved.len() >= 3 {
+                    resolved.push(resolved[0]);
+                }
                 let mut matched_any = false;
                 for seg in resolved.windows(2) {
                     let (a, b) = (seg[0], seg[1]);
@@ -137,6 +140,7 @@ fn points_close(a: Point2Dto, b: Point2Dto) -> bool {
     approx_eq(a.x, b.x) && approx_eq(a.y, b.y)
 }
 
+// shortcut: linear scan is O(steps * entities); index by entity_type or spatial grid when correlating >10k-entity DXFs.
 fn find_matching_circle<'a>(
     entities: &'a [EntitySummaryDto],
     matched: &[bool],
