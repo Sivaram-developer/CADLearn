@@ -1,0 +1,19 @@
+# Licensed under the Apache License, Version 2.0 (see LICENSE).
+[package]
+name = "cadl-log-parser"
+description = "CADL Layer 2: AutoCAD command parsing and normalisation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+cadl-ingest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

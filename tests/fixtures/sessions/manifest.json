@@ -1,0 +1,21 @@
+{
+  "schema_version": "0.1.0",
+  "description": "Registry of real paired AutoCAD 2027 command-log (.LOG) and ASCII DXF (.DXF) test fixtures.",
+  "expected_entry_fields": [
+    "id",
+    "autocad_version",
+    "log_path",
+    "log_sha256",
+    "dxf_path",
+    "dxf_sha256",
+    "dxf_version",
+    "dxf_precision",
+    "units",
+    "notes_path",
+    "expected_path",
+    "screenshots",
+    "known_gaps",
+    "origin_and_rights"
+  ],
+  "sessions": []
+}

@@ -1,0 +1,11 @@
+Command: MYCUSTOMCMD
+unclassified bare line before any prompt
+Specify first point: 10,20
+Command: CIRCLE
+Specify center point for circle or [3P/2P/Ttr (tan tan radius)]: 5,5
+*Cancel*
+Command: NOPE
+Unknown command "NOPE".  Press F1 for help.
+Command: PLINE
+Specify start point: 0,0
+Specify next point or [Arc/Close/Undo]:

@@ -1,0 +1,5 @@
+# Keep CAD fixtures and AutoCAD command logs byte-exact across platforms.
+*.dxf -text
+*.DXF -text
+*.log -text
+*.LOG -text

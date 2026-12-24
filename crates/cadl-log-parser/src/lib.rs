@@ -1,0 +1,968 @@
+//! CADL Layer 2: Deterministic AutoCAD command-log parsing and normalisation.
+//!
+//! Licensed under the Apache License, Version 2.0.
+//!
+//! # Responsibilities
+//! - Consume ingested `.LOG` content from `cadl-ingest` (or raw `&str` for testing) without
+//!   discarding or altering original source text.
+//! - Classify lines conservatively into commands, inferred repeats, prompts, responses,
+//!   cancellations, status/error echoes, blank lines, headers, and ambiguous lines.
+//! - Normalise recognised command aliases (and leading `_`/`.`/`-` prefixes) via an extensible
+//!   [`CommandRegistry`] while preserving exact raw command tokens.
+//! - Parse multiline commands, inline/next-line inputs, coordinates, and finite numeric values.
+//! - Attach 1-based line references, verbatim raw text, and explicit [`EvidenceStatus`] tags to
+//!   every record and command block.
+//!
+//! # AutoCAD 2027 Verification Status
+//! **Not yet verified against genuine AutoCAD 2027 `LOGFILEON` captures.** Format rules are based
+//! on documented English AutoCAD command-line conventions and remain subject to calibration once
+//! real paired `.LOG` + `.DXF` sessions are added to `tests/fixtures/sessions/`.
+//!
+//! # Non-Responsibilities
+//! This layer does **not** parse DXF geometry, correlate commands to entities, infer design
+//! intent, reconstruct missing operations, or invoke AI models.
+
+mod commands;
+pub mod dto;
+mod input;
+
+use std::collections::BTreeSet;
+
+use cadl_ingest::IngestedLog;
+use serde::{Deserialize, Serialize};
+
+pub use commands::{CommandCategory, CommandDef, CommandRegistry, CommandResolution};
+pub use dto::{
+    CommandBlockDto, InputEntryDto, LogRecordDto, PARSER_SCHEMA_ID, PARSER_SCHEMA_VERSION,
+    ParsedLogDto, ParserDiagnosticDto, SourceLogDto,
+};
+pub use input::{CoordinateInput, ParsedInput};
+
+/// Explicit format assumptions published inside every [`ParsedLogDto`].
+pub const FORMAT_ASSUMPTIONS: &[&str] = &[
+    "Assumes English AutoCAD command-line echo format (e.g. 'Command: <token>') as commonly produced by LOGFILEON; not yet verified on genuine AutoCAD 2027 captures.",
+    "Assumes standard AutoCAD prompt phrasing ('Specify ...:', 'Enter ...:', 'Select ...:') without custom localisation or custom acad.pgp alias overrides.",
+    "Empty 'Command:' lines followed by prompt/response lines are treated as inferred command repeats; idle 'Command:' lines at boundaries do not fabricate commands.",
+    "Standard LOGFILEON transcripts lack timestamps, mouse picks, selection-set entity handles, and many GUI dialog inputs; absent evidence is preserved as uncertainty.",
+];
+
+/// Severity level for parser diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticSeverity {
+    /// Informational observation.
+    Info,
+    /// Ambiguity, unknown command, or truncation requiring downstream caution.
+    Warning,
+}
+
+/// Classification of a single raw line in an AutoCAD command log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordKind {
+    /// Empty or whitespace-only line (preserved verbatim).
+    Blank,
+    /// Log session banner or startup/loading notice.
+    BannerOrHeader,
+    /// Line invoking a command via an explicit `Command:` prefix.
+    CommandInvocation,
+    /// Empty `Command:` line inferred to repeat the preceding command.
+    CommandRepeat,
+    /// AutoCAD prompt line (optionally carrying an inline user response after `:`).
+    Prompt,
+    /// Standalone user response line associated with the immediately preceding prompt.
+    Response,
+    /// Explicit cancellation echo (e.g. `*Cancel*`).
+    Cancellation,
+    /// Non-error informational status line echoed by AutoCAD.
+    StatusMessage,
+    /// Recognised command-line error echo (e.g. `Unknown command "..."`).
+    ErrorMessage,
+    /// Line that cannot be classified reliably from available text evidence.
+    Ambiguous,
+}
+
+/// Epistemic status distinguishing observed syntax from rule-based inference or uncertainty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceStatus {
+    /// Directly evidenced by explicit syntax present in the raw log text.
+    Observed,
+    /// Derived deterministically via convention/heuristic (e.g. alias mapping or prompt pairing).
+    Inferred,
+    /// Ambiguous, unknown, incomplete, or truncated; requires human or geometry confirmation.
+    Uncertain,
+}
+
+/// Outcome of a grouped command block based strictly on log evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandOutcome {
+    /// Command reached a clean boundary (next command, idle `Command:`, or expected exit).
+    CompletedOrEnded,
+    /// Command was cancelled explicitly (e.g. `*Cancel*`).
+    Cancelled,
+    /// An error echo was recorded during the command.
+    ErrorReported,
+    /// Log ended before the active command or prompt completed.
+    Truncated,
+    /// Outcome cannot be determined reliably from the log.
+    Uncertain,
+}
+
+/// Non-destructive configurable filter rules for command blocks.
+///
+/// Filtered commands are **never** removed from `records` or `command_blocks`; they are tagged
+/// with `filtered: true` and `filter_reason` so source provenance remains intact.
+#[derive(Debug, Clone, Default)]
+pub struct FilterConfig {
+    /// Canonical uppercase command names to mark as filtered (when not overridden by `include`).
+    pub exclude_commands: BTreeSet<String>,
+    /// Canonical uppercase command names explicitly kept unfiltered even if in `exclude_commands`.
+    pub include_commands: BTreeSet<String>,
+}
+
+impl FilterConfig {
+    /// Leaves every command unfiltered.
+    #[must_use]
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Typical non-instructional navigation and housekeeping commands.
+    #[must_use]
+    pub fn default_navigation_and_system() -> Self {
+        let mut exclude = BTreeSet::new();
+        for name in [
+            "ZOOM",
+            "PAN",
+            "REGEN",
+            "REGENALL",
+            "REDRAW",
+            "VIEW",
+            "SAVE",
+            "QSAVE",
+            "SAVEAS",
+            "LOGFILEON",
+            "LOGFILEOFF",
+            "LOGFILENAME",
+        ] {
+            exclude.insert(name.to_owned());
+        }
+        Self {
+            exclude_commands: exclude,
+            include_commands: BTreeSet::new(),
+        }
+    }
+
+    fn filter_reason(&self, normalized_command: Option<&str>) -> Option<String> {
+        let cmd = normalized_command?;
+        if self.include_commands.contains(cmd) {
+            return None;
+        }
+        if self.exclude_commands.contains(cmd) {
+            return Some("configured_filter_rule".to_owned());
+        }
+        None
+    }
+}
+
+/// Configuration for [`parse_command_log`] and [`parse_ingested_log`].
+#[derive(Debug, Clone, Default)]
+pub struct ParserOptions {
+    /// Extensible command and alias registry.
+    pub registry: CommandRegistry,
+    /// Non-destructive command filter rules.
+    pub filter: FilterConfig,
+}
+
+/// Parsed representation of a command log retaining lossless line-by-line provenance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedLog {
+    dto: ParsedLogDto,
+}
+
+impl ParsedLog {
+    /// Borrows the versioned public contract DTO.
+    #[must_use]
+    pub fn as_dto(&self) -> &ParsedLogDto {
+        &self.dto
+    }
+
+    /// Consumes this wrapper and returns the versioned DTO.
+    #[must_use]
+    pub fn into_dto(self) -> ParsedLogDto {
+        self.dto
+    }
+
+    /// Serialises the parsed transcript as pretty-printed versioned JSON.
+    ///
+    /// # Errors
+    /// Returns [`serde_json::Error`] only if serialization fails.
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(&self.dto)
+    }
+
+    /// Reconstructs the exact original text by concatenating each record's `raw_text` and
+    /// `line_ending`, verifying lossless line preservation.
+    #[must_use]
+    pub fn reconstruct_raw_text(&self) -> String {
+        let mut out = String::new();
+        for rec in &self.dto.records {
+            out.push_str(&rec.raw_text);
+            out.push_str(&rec.line_ending);
+        }
+        out
+    }
+}
+
+/// Parses an ingested command log from `cadl-ingest`, preserving source provenance metadata.
+#[must_use]
+pub fn parse_ingested_log(log: &IngestedLog, options: &ParserOptions) -> ParsedLog {
+    let meta = log.metadata();
+    let source = Some(SourceLogDto {
+        source_path: meta.source_path.clone(),
+        file_name: meta.file_name.clone(),
+        byte_len: meta.byte_len,
+        sha256: meta.sha256.clone(),
+        encoding: meta.encoding,
+        line_ending: meta.line_ending,
+        line_count: meta.line_count,
+    });
+    parse_internal(log.decoded_text(), source, options)
+}
+
+/// Parses raw decoded command-log text into a lossless, traceable [`ParsedLog`].
+#[must_use]
+pub fn parse_command_log(text: &str, options: &ParserOptions) -> ParsedLog {
+    parse_internal(text, None, options)
+}
+
+struct RawLine<'a> {
+    line_number: usize,
+    text: &'a str,
+    ending: &'a str,
+}
+
+fn split_lines_lossless(input: &str) -> Vec<RawLine<'_>> {
+    let mut lines = Vec::new();
+    let bytes = input.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut line_number = 1usize;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                let end = if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                    i + 2
+                } else {
+                    i + 1
+                };
+                lines.push(RawLine {
+                    line_number,
+                    text: &input[start..i],
+                    ending: &input[i..end],
+                });
+                line_number += 1;
+                start = end;
+                i = end;
+            }
+            b'\n' => {
+                lines.push(RawLine {
+                    line_number,
+                    text: &input[start..i],
+                    ending: &input[i..=i],
+                });
+                line_number += 1;
+                start = i + 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+
+    if start < bytes.len() {
+        lines.push(RawLine {
+            line_number,
+            text: &input[start..],
+            ending: "",
+        });
+    }
+    lines
+}
+
+struct ParserState<'a> {
+    options: &'a ParserOptions,
+    records: Vec<LogRecordDto>,
+    blocks: Vec<CommandBlockDto>,
+    diagnostics: Vec<ParserDiagnosticDto>,
+    active_block: Option<usize>,
+    last_command: Option<String>,
+    last_category: CommandCategory,
+    awaiting_response: bool,
+    active_prompt_options: Vec<String>,
+}
+
+struct BlockStart {
+    record_index: usize,
+    line_number: usize,
+    raw_command: Option<String>,
+    normalized_command: Option<String>,
+    category: CommandCategory,
+    alias_applied: bool,
+    command_known: bool,
+    is_repeat: bool,
+    evidence: EvidenceStatus,
+}
+
+impl<'a> ParserState<'a> {
+    fn new(options: &'a ParserOptions) -> Self {
+        Self {
+            options,
+            records: Vec::new(),
+            blocks: Vec::new(),
+            diagnostics: Vec::new(),
+            active_block: None,
+            last_command: None,
+            last_category: CommandCategory::Unknown,
+            awaiting_response: false,
+            active_prompt_options: Vec::new(),
+        }
+    }
+
+    fn diag(
+        &mut self,
+        severity: DiagnosticSeverity,
+        code: &str,
+        line_number: Option<usize>,
+        message: impl Into<String>,
+    ) {
+        self.diagnostics.push(ParserDiagnosticDto {
+            severity,
+            code: code.to_owned(),
+            line_number,
+            message: message.into(),
+        });
+    }
+
+    fn close_active_block(&mut self, default_outcome: CommandOutcome, end_line: Option<usize>) {
+        if let Some(idx) = self.active_block.take() {
+            let block = &mut self.blocks[idx];
+            if let Some(line) = end_line {
+                block.line_end = block.line_end.max(line);
+            }
+            if block.outcome == CommandOutcome::Uncertain {
+                block.outcome = default_outcome;
+            }
+        }
+        self.awaiting_response = false;
+        self.active_prompt_options.clear();
+    }
+
+    fn attach_record_to_active(&mut self, record_index: usize, line_number: usize) {
+        if let Some(idx) = self.active_block {
+            self.records[record_index].command_block_index = Some(idx);
+            let block = &mut self.blocks[idx];
+            block.line_end = block.line_end.max(line_number);
+            block.record_indices.push(record_index);
+        }
+    }
+
+    fn push_input_to_active(
+        &mut self,
+        record_index: usize,
+        line_number: usize,
+        inline: bool,
+        parsed: ParsedInput,
+    ) {
+        if let Some(idx) = self.active_block {
+            self.blocks[idx].inputs.push(InputEntryDto {
+                line_number,
+                record_index,
+                inline,
+                input: parsed,
+            });
+        }
+    }
+
+    fn start_block(&mut self, start: BlockStart) {
+        let block_index = self.blocks.len();
+        let filter_reason = self
+            .options
+            .filter
+            .filter_reason(start.normalized_command.as_deref());
+        let filtered = filter_reason.is_some();
+        self.blocks.push(CommandBlockDto {
+            block_index,
+            line_start: start.line_number,
+            line_end: start.line_number,
+            raw_command: start.raw_command,
+            normalized_command: start.normalized_command.clone(),
+            command_category: start.category,
+            alias_applied: start.alias_applied,
+            command_known: start.command_known,
+            is_repeat: start.is_repeat,
+            outcome: CommandOutcome::Uncertain,
+            evidence: start.evidence,
+            record_indices: vec![start.record_index],
+            inputs: Vec::new(),
+            filtered,
+            filter_reason,
+        });
+        self.records[start.record_index].command_block_index = Some(block_index);
+        self.active_block = Some(block_index);
+        if let Some(cmd) = start.normalized_command {
+            self.last_command = Some(cmd);
+            self.last_category = start.category;
+        }
+    }
+}
+
+fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOptions) -> ParsedLog {
+    let raw_lines = split_lines_lossless(text);
+    let mut state = ParserState::new(options);
+
+    if raw_lines.is_empty() {
+        state.diag(
+            DiagnosticSeverity::Warning,
+            "EMPTY_LOG_CONTENT",
+            None,
+            "Command log text is empty; zero records produced.",
+        );
+    }
+
+    for (pos, line) in raw_lines.iter().enumerate() {
+        let record_index = state.records.len();
+        let trimmed = line.text.trim();
+
+        // 1. Blank line (preserved verbatim).
+        if trimmed.is_empty() {
+            let mut note = None;
+            let mut parsed_input = None;
+            if state.awaiting_response && state.active_block.is_some() {
+                note = Some(
+                    "Blank line occurred while a prompt was active; may represent pressing Enter or formatting whitespace."
+                        .to_owned(),
+                );
+                parsed_input = Some(ParsedInput::EmptyEnter {
+                    raw: line.text.to_owned(),
+                });
+            }
+            state.records.push(base_record(
+                record_index,
+                line,
+                RecordKind::Blank,
+                EvidenceStatus::Observed,
+                note,
+            ));
+            state.records[record_index].parsed_input = parsed_input.clone();
+            if let Some(inp) = parsed_input {
+                state.attach_record_to_active(record_index, line.line_number);
+                state.push_input_to_active(record_index, line.line_number, false, inp);
+                state.awaiting_response = false;
+                state.active_prompt_options.clear();
+            }
+            continue;
+        }
+
+        // 2. Explicit `Command:` line.
+        if let Some(after_cmd) = strip_command_prefix(trimmed) {
+            let rest = after_cmd.trim();
+            if rest.is_empty() {
+                // Distinguish an idle boundary `Command:` from a repeat followed by prompts/responses.
+                let next_non_blank = raw_lines[pos + 1..]
+                    .iter()
+                    .find(|l| !l.text.trim().is_empty());
+                let looks_like_repeat = next_non_blank.is_some_and(|next| {
+                    let nt = next.text.trim();
+                    strip_command_prefix(nt).is_none()
+                        && !is_banner_line(nt)
+                        && !is_status_line(nt)
+                        && !input::is_cancellation_line(nt)
+                        && (split_prompt_line(nt).is_some() || is_error_line(nt))
+                });
+                if looks_like_repeat {
+                    state.close_active_block(CommandOutcome::CompletedOrEnded, None);
+                    let prev = state.last_command.clone();
+                    let note = match &prev {
+                        Some(p) => format!(
+                            "Empty 'Command:' followed by prompt activity; inferred as repeat of previous command '{p}'."
+                        ),
+                        None => "Empty 'Command:' followed by prompt activity, but no prior command exists to infer a repeat.".to_owned(),
+                    };
+                    let evidence = if prev.is_some() {
+                        EvidenceStatus::Inferred
+                    } else {
+                        EvidenceStatus::Uncertain
+                    };
+                    let cat = if prev.is_some() {
+                        state.last_category
+                    } else {
+                        CommandCategory::Unknown
+                    };
+                    let known = prev.is_some();
+                    state.records.push(base_record(
+                        record_index,
+                        line,
+                        RecordKind::CommandRepeat,
+                        evidence,
+                        Some(note.clone()),
+                    ));
+                    state.records[record_index].normalized_command = prev.clone();
+                    state.records[record_index].command_known = prev.as_ref().map(|_| true);
+                    state.start_block(BlockStart {
+                        record_index,
+                        line_number: line.line_number,
+                        raw_command: None,
+                        normalized_command: prev,
+                        category: cat,
+                        alias_applied: false,
+                        command_known: known,
+                        is_repeat: true,
+                        evidence,
+                    });
+                    state.diag(
+                        DiagnosticSeverity::Warning,
+                        "INFERRED_COMMAND_REPEAT",
+                        Some(line.line_number),
+                        note,
+                    );
+                } else {
+                    state.close_active_block(CommandOutcome::CompletedOrEnded, None);
+                    state.records.push(base_record(
+                        record_index,
+                        line,
+                        RecordKind::Prompt,
+                        EvidenceStatus::Observed,
+                        Some(
+                            "Idle 'Command:' prompt with no command echoed on this line."
+                                .to_owned(),
+                        ),
+                    ));
+                    state.records[record_index].prompt_text = Some("Command:".to_owned());
+                }
+                continue;
+            }
+
+            // Close any previous open command block before starting the new one.
+            state.close_active_block(CommandOutcome::CompletedOrEnded, None);
+
+            // Split first token as command, preserve any inline remainder as inferred argument text.
+            let (raw_token, inline_rest) = match rest.split_once(char::is_whitespace) {
+                Some((tok, rem)) => (tok, Some(rem.trim()).filter(|s| !s.is_empty())),
+                None => (rest, None),
+            };
+            let res = options.registry.resolve(raw_token);
+            let evidence = if !res.known {
+                EvidenceStatus::Uncertain
+            } else if res.alias_applied || res.prefix_stripped || inline_rest.is_some() {
+                EvidenceStatus::Inferred
+            } else {
+                EvidenceStatus::Observed
+            };
+            let mut note_parts = Vec::new();
+            if res.alias_applied {
+                note_parts.push(format!(
+                    "Alias '{}' normalised to '{}' using active command registry.",
+                    res.raw_token, res.normalized_name
+                ));
+            }
+            if res.prefix_stripped {
+                note_parts.push(format!(
+                    "Leading AutoCAD command prefix stripped from '{}' during lookup.",
+                    res.raw_token
+                ));
+            }
+            if !res.known {
+                note_parts.push(format!(
+                    "Command '{}' is not in the active registry; preserved verbatim.",
+                    res.raw_token
+                ));
+            }
+            let inline_parsed = inline_rest.map(|rem| {
+                note_parts.push(
+                    "Additional tokens followed the command name on the same line; parsed conservatively as inline input."
+                        .to_owned(),
+                );
+                input::parse_input(rem, &[])
+            });
+            let note = (!note_parts.is_empty()).then(|| note_parts.join(" "));
+            let mut rec = base_record(
+                record_index,
+                line,
+                RecordKind::CommandInvocation,
+                evidence,
+                note,
+            );
+            rec.raw_command = Some(res.raw_token.clone());
+            rec.normalized_command = Some(res.normalized_name.clone());
+            rec.alias_applied = res.alias_applied;
+            rec.command_known = Some(res.known);
+            rec.parsed_input = inline_parsed.clone();
+            state.records.push(rec);
+
+            state.start_block(BlockStart {
+                record_index,
+                line_number: line.line_number,
+                raw_command: Some(res.raw_token.clone()),
+                normalized_command: Some(res.normalized_name.clone()),
+                category: res.category,
+                alias_applied: res.alias_applied,
+                command_known: res.known,
+                is_repeat: false,
+                evidence,
+            });
+            if let Some(inp) = inline_parsed {
+                state.push_input_to_active(record_index, line.line_number, true, inp);
+            }
+            if !res.known {
+                state.diag(
+                    DiagnosticSeverity::Warning,
+                    "UNKNOWN_COMMAND",
+                    Some(line.line_number),
+                    format!(
+                        "Unrecognised command token '{}' recorded verbatim.",
+                        res.raw_token
+                    ),
+                );
+            }
+            continue;
+        }
+
+        // 3. Cancellation line (`*Cancel*`, `<Esc>`, ...).
+        if input::is_cancellation_line(trimmed) {
+            let mut rec = base_record(
+                record_index,
+                line,
+                RecordKind::Cancellation,
+                EvidenceStatus::Observed,
+                None,
+            );
+            rec.parsed_input = Some(ParsedInput::Cancellation {
+                raw: line.text.to_owned(),
+            });
+            state.records.push(rec);
+            if let Some(idx) = state.active_block {
+                state.attach_record_to_active(record_index, line.line_number);
+                state.blocks[idx].outcome = CommandOutcome::Cancelled;
+                state.close_active_block(CommandOutcome::Cancelled, Some(line.line_number));
+            }
+            continue;
+        }
+
+        // 4. Recognised error echo.
+        if is_error_line(trimmed) {
+            let rec = base_record(
+                record_index,
+                line,
+                RecordKind::ErrorMessage,
+                EvidenceStatus::Observed,
+                None,
+            );
+            state.records.push(rec);
+            if let Some(idx) = state.active_block {
+                state.attach_record_to_active(record_index, line.line_number);
+                state.blocks[idx].outcome = CommandOutcome::ErrorReported;
+                state.awaiting_response = false;
+                state.active_prompt_options.clear();
+            }
+            state.diag(
+                DiagnosticSeverity::Warning,
+                "COMMAND_ERROR_ECHO",
+                Some(line.line_number),
+                format!("Error message observed in command log: {trimmed}"),
+            );
+            continue;
+        }
+
+        // 5. Log banner / header echo.
+        if is_banner_line(trimmed) {
+            state.records.push(base_record(
+                record_index,
+                line,
+                RecordKind::BannerOrHeader,
+                EvidenceStatus::Observed,
+                None,
+            ));
+            continue;
+        }
+
+        // 6. Prompt line (with optional inline user response).
+        if let Some((prompt_text, inline_resp)) = split_prompt_line(trimmed) {
+            let prompt_options = input::extract_prompt_options(prompt_text);
+            let parsed_inline = inline_resp.map(|resp| input::parse_input(resp, &prompt_options));
+            let has_block = state.active_block.is_some();
+            let evidence = if !has_block {
+                EvidenceStatus::Uncertain
+            } else if parsed_inline.is_some() {
+                EvidenceStatus::Inferred
+            } else {
+                EvidenceStatus::Observed
+            };
+            let note = if !has_block {
+                Some("Prompt appeared with no preceding active command in the log; possible mid-session log start.".to_owned())
+            } else {
+                None
+            };
+            let mut rec = base_record(record_index, line, RecordKind::Prompt, evidence, note);
+            rec.prompt_text = Some(prompt_text.to_owned());
+            rec.prompt_options = prompt_options.clone();
+            rec.parsed_input = parsed_inline.clone();
+            state.records.push(rec);
+
+            if has_block {
+                state.attach_record_to_active(record_index, line.line_number);
+                if let Some(inp) = parsed_inline {
+                    state.push_input_to_active(record_index, line.line_number, true, inp);
+                    state.awaiting_response = false;
+                    state.active_prompt_options.clear();
+                } else {
+                    state.awaiting_response = true;
+                    state.active_prompt_options = prompt_options;
+                }
+            } else {
+                state.awaiting_response = parsed_inline.is_none();
+                state.active_prompt_options = prompt_options;
+                state.diag(
+                    DiagnosticSeverity::Warning,
+                    "ORPHAN_PROMPT",
+                    Some(line.line_number),
+                    "Prompt appeared without a preceding 'Command:' block.",
+                );
+            }
+            continue;
+        }
+
+        // 7. Informational status message (only when not expecting a free-text prompt answer).
+        if !state.awaiting_response && is_status_line(trimmed) {
+            let rec = base_record(
+                record_index,
+                line,
+                RecordKind::StatusMessage,
+                EvidenceStatus::Observed,
+                None,
+            );
+            state.records.push(rec);
+            if state.active_block.is_some() {
+                state.attach_record_to_active(record_index, line.line_number);
+            }
+            continue;
+        }
+
+        // 8. Standalone response immediately after an open prompt.
+        if state.awaiting_response {
+            let parsed = input::parse_input(line.text, &state.active_prompt_options);
+            let has_block = state.active_block.is_some();
+            let note = Some(if has_block {
+                "Response line associated with the preceding active prompt by sequence order."
+                    .to_owned()
+            } else {
+                "Response followed an orphan prompt with no owning command block.".to_owned()
+            });
+            let evidence = if has_block {
+                EvidenceStatus::Inferred
+            } else {
+                EvidenceStatus::Uncertain
+            };
+            let mut rec = base_record(record_index, line, RecordKind::Response, evidence, note);
+            rec.parsed_input = Some(parsed.clone());
+            state.records.push(rec);
+            if has_block {
+                state.attach_record_to_active(record_index, line.line_number);
+                state.push_input_to_active(record_index, line.line_number, false, parsed);
+            }
+            state.awaiting_response = false;
+            state.active_prompt_options.clear();
+            continue;
+        }
+
+        // 9. Anything remaining is explicitly marked `Ambiguous` (never forced or dropped).
+        let rec = base_record(
+            record_index,
+            line,
+            RecordKind::Ambiguous,
+            EvidenceStatus::Uncertain,
+            Some(
+                "Line did not match known command, prompt, cancellation, status, or error syntax."
+                    .to_owned(),
+            ),
+        );
+        state.records.push(rec);
+        if state.active_block.is_some() {
+            state.attach_record_to_active(record_index, line.line_number);
+        }
+        state.diag(
+            DiagnosticSeverity::Warning,
+            "AMBIGUOUS_LINE",
+            Some(line.line_number),
+            "Line could not be classified reliably and was preserved as ambiguous.",
+        );
+    }
+
+    // Finalise any command block still open at EOF.
+    if let Some(idx) = state.active_block.take() {
+        let block = &mut state.blocks[idx];
+        let is_session_closer = matches!(
+            block.normalized_command.as_deref(),
+            Some("LOGFILEOFF" | "EXIT" | "QUIT" | "CLOSE" | "QSAVE" | "SAVE" | "DXFOUT")
+        );
+        if block.outcome == CommandOutcome::Uncertain {
+            if state.awaiting_response {
+                block.outcome = CommandOutcome::Truncated;
+                block.evidence = EvidenceStatus::Uncertain;
+                let line_end = block.line_end;
+                state.diag(
+                    DiagnosticSeverity::Warning,
+                    "TRUNCATED_COMMAND",
+                    Some(line_end),
+                    "Log ended while a command prompt was awaiting input.",
+                );
+            } else if is_session_closer {
+                block.outcome = CommandOutcome::CompletedOrEnded;
+            } else if block.inputs.is_empty() {
+                block.outcome = CommandOutcome::Truncated;
+                block.evidence = EvidenceStatus::Uncertain;
+                let line_end = block.line_end;
+                state.diag(
+                    DiagnosticSeverity::Warning,
+                    "TRUNCATED_COMMAND",
+                    Some(line_end),
+                    "Log ended immediately after a command invocation without closing prompt or input.",
+                );
+            } else {
+                block.outcome = CommandOutcome::Uncertain;
+                let line_end = block.line_end;
+                state.diag(
+                    DiagnosticSeverity::Warning,
+                    "UNTERMINATED_COMMAND",
+                    Some(line_end),
+                    "Log ended without an explicit idle 'Command:' boundary; completion is uncertain.",
+                );
+            }
+        }
+    }
+
+    ParsedLog {
+        dto: ParsedLogDto {
+            schema: PARSER_SCHEMA_ID.to_owned(),
+            schema_version: PARSER_SCHEMA_VERSION.to_owned(),
+            autocad_2027_verified: false,
+            format_assumptions: FORMAT_ASSUMPTIONS.iter().map(|s| (*s).to_owned()).collect(),
+            source,
+            records: state.records,
+            command_blocks: state.blocks,
+            diagnostics: state.diagnostics,
+        },
+    }
+}
+
+fn base_record(
+    record_index: usize,
+    line: &RawLine<'_>,
+    kind: RecordKind,
+    evidence: EvidenceStatus,
+    uncertainty_note: Option<String>,
+) -> LogRecordDto {
+    LogRecordDto {
+        record_index,
+        line_start: line.line_number,
+        line_end: line.line_number,
+        raw_text: line.text.to_owned(),
+        line_ending: line.ending.to_owned(),
+        kind,
+        evidence,
+        raw_command: None,
+        normalized_command: None,
+        alias_applied: false,
+        command_known: None,
+        prompt_text: None,
+        prompt_options: Vec::new(),
+        parsed_input: None,
+        command_block_index: None,
+        uncertainty_note,
+    }
+}
+
+fn strip_command_prefix(trimmed: &str) -> Option<&str> {
+    trimmed.strip_prefix("Command:")
+}
+
+fn is_banner_line(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    (lower.starts_with('[') && lower.contains("autocad") && lower.contains(']'))
+        || lower.starts_with("opening an autocad")
+        || lower.starts_with("autocad menu utilities loaded")
+        || lower.starts_with("customization file loaded")
+        || lower.starts_with("log file opened")
+        || lower.starts_with("log file closed")
+}
+
+fn is_error_line(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("unknown command")
+        || lower.starts_with("*invalid*")
+        || lower.starts_with("invalid input")
+        || lower.starts_with("invalid point")
+        || lower.starts_with("requires numeric")
+        || lower.starts_with("point or option keyword required")
+        || lower.starts_with("error:")
+}
+
+fn is_status_line(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("regenerating model")
+        || lower.starts_with("regenerating layout")
+        || lower.starts_with("automatic save to ")
+        || lower.starts_with("core console")
+        || lower.ends_with(" found")
+        || lower.ends_with(" total")
+        || lower.ends_with(" selected")
+        || lower.starts_with("current layer:")
+        || lower.starts_with("current settings:")
+        || lower.starts_with("command history")
+        || lower.starts_with("drawing saved")
+        || lower.starts_with("saving ")
+        || lower.starts_with("already ")
+        || lower.starts_with("no objects found")
+}
+
+/// Splits a prompt line into `(prompt_text_including_colon, optional_inline_response)`.
+/// Guards against matching drive letters (`C:\...`) or standalone timestamps (`12:34:56`).
+fn split_prompt_line(trimmed: &str) -> Option<(&str, Option<&str>)> {
+    // Reject obvious Windows paths and bare timestamps.
+    if trimmed.len() >= 3
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+        && (trimmed.as_bytes()[2] == b'\\' || trimmed.as_bytes()[2] == b'/')
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let looks_like_prompt = lower.starts_with("specify ")
+        || lower.starts_with("enter ")
+        || lower.starts_with("select ")
+        || lower.starts_with("pick ")
+        || lower.starts_with("choose ")
+        || lower.starts_with("press ")
+        || lower.starts_with("type ")
+        || lower.starts_with("object ")
+        || lower.contains("] <")
+        || (lower.contains('[') && lower.contains('/') && lower.contains(']'));
+    if !looks_like_prompt {
+        return None;
+    }
+    let colon = trimmed.find(':')?;
+    // Ignore colons inside `[...]` before prompt terminator if another colon follows.
+    let prompt_end = if colon < trimmed.len() - 1
+        && trimmed[..colon].matches('[').count() > trimmed[..colon].matches(']').count()
+    {
+        trimmed[colon + 1..].find(':').map(|off| colon + 1 + off)?
+    } else {
+        colon
+    };
+    let prompt = trimmed[..=prompt_end].trim();
+    let rest = trimmed[prompt_end + 1..].trim();
+    let inline = (!rest.is_empty()).then_some(rest);
+    Some((prompt, inline))
+}

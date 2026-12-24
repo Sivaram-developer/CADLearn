@@ -1,0 +1,32 @@
+# Build outputs
+/target/
+**/*.rs.bk
+
+# Internal project files (never push to public GitHub)
+/internal/
+/docs/internal/
+**/AI_HANDOVER*.md
+**/HANDOVER*.md
+**/INTERNAL_*.md
+
+# Secrets, API credentials, and local configuration (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.secret
+secrets.*
+credentials.*
+config.local.*
+
+# Local scratch, temporary outputs, and IDE/OS files
+/scratch/
+/tmp/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

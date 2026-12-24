@@ -1,0 +1,21 @@
+[AutoCAD synthetic session header]
+Opening an AutoCAD 2027 format file.
+Command: _L
+Specify first point: 0,0
+Specify next point or [Undo]: @100,0
+Specify next point or [Undo]: @50<90
+Specify next point or [Close/Undo]:
+C
+
+Command: O
+Specify offset distance or [Through/Erase/Layer] <Through>:
+10
+Select object to offset or [Exit/Undo] <Exit>:
+Command: Z
+Specify corner of window, enter a scale factor (nX or nXP), or
+[All/Center/Dynamic/Extents/Previous/Scale/Window/Object] <real time>: E
+Regenerating model.
+Command:
+Specify center point for circle or [3P/2P/Ttr (tan tan radius)]: 25.5,40
+Specify radius of circle or [Diameter] <10.0000>: 12.5
+Command: LOGFILEOFF
