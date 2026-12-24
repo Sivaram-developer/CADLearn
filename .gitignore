@@ -1,18 +1,39 @@
-# Build outputs
+# Rust build outputs
 /target/
+**/target/
 **/*.rs.bk
+
+# .NET / Visual Studio (Phase 3 AutoCAD plugin)
+bin/
+obj/
+.vs/
+*.user
+
+# Node / Tauri (Phase 2 Desktop app)
+node_modules/
+dist/
+
+# AutoCAD temporary files
+*.bak
+*.dwl
+*.dwl2
+*.sv$
+*.ac$
 
 # Internal project files (never push to public GitHub)
 /internal/
 /docs/internal/
+/planning/AI_HANDOVER.md
 **/AI_HANDOVER*.md
 **/HANDOVER*.md
 **/INTERNAL_*.md
+/_commit_msg.txt
 
 # Secrets, API credentials, and local configuration (never commit)
 .env
 .env.*
 !.env.example
+*.local
 *.pem
 *.key
 *.pfx
@@ -26,7 +47,9 @@ config.local.*
 /tmp/
 .DS_Store
 Thumbs.db
-.vscode/
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
 .idea/
 *.swp
 *.swo

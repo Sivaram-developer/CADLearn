@@ -2,39 +2,46 @@
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-CADL converts AutoCAD drawing sessions (command logs from `LOGFILEON` plus corresponding ASCII `.DXF` drawings) into structured, accurate, student-friendly teaching materials. It distinguishes explicitly between **observed command-log evidence**, **DXF geometry facts**, **heuristic inferences**, and **unknown/missing information**.
+CADL converts AutoCAD drawing sessions (command logs from `LOGFILEON` plus optional ASCII `.DXF` drawings) into structured, accurate, student-friendly teaching materials. It distinguishes explicitly between **observed command-log evidence**, **established DXF geometry**, **heuristic inferences**, and **unknown/missing information**.
 
 ## Three-Phase Roadmap
 
-1. **Phase 1 — Core Engine:** Deterministic ingestion, command-log parsing, DXF geometric reading/analysis, and process reconstruction—with a clean boundary so AI explanation can be plugged in (local AI, external agent/MCP/CLI integration, or purely deterministic no-AI mode).
-2. **Phase 2 — Desktop Application:** Standalone desktop app that ingests AutoCAD command histories and drawings to generate reviewable, editable teaching content.
-3. **Phase 3 — CAD Plugin & Interactive Tutor:** In-CAD plugin and next-generation app where students describe what they want to build and CADL guides them step-by-step.
+1. **Phase 1 — Core Engine (`crates/`):** Deterministic `.LOG` ingestion, AutoCAD CLI parsing, backend-agnostic DXF geometry contract (`DxfAnalyzer`), typed 2D process reconstruction, editable Lesson IR, deterministic no-AI Markdown export, and `cadl` CLI — culminating in an evidence-gated **AI Strategy Decision** (local AI / external AI agents / no AI).
+2. **Phase 2 — Desktop Application (`apps/desktop/`):** Tauri 2 + React/TypeScript desktop app calling the Rust engine in-process to inspect, filter, edit, and export lessons to Markdown, standalone HTML, and PDF.
+3. **Phase 3 — AutoCAD Plugin & Interactive Tutor (`integrations/autocad/`):** Thin AutoCAD .NET (`net10.0`, C#) docked `PaletteSet` in **Guided Coach** mode — students describe what they want to build and CADL verifies each step live as they draw.
 
 ## Workspace Layout
 
 | Layer | Crate | Role | Status |
 | --- | --- | --- | --- |
-| 1. Command-log ingestion | `crates/cadl-ingest` | Raw `.LOG`, `.DXF`, screenshot/metadata intake, encoding detection & SHA-256 provenance (`cadl.ingest.session` `1.0.0`) | Implemented (synthetic-tested) |
+| 1. Command-log ingestion | `crates/cadl-ingest` | Raw `.LOG`, `.DXF`, asset intake, encoding & SHA-256 provenance (`cadl.ingest.session` `1.0.0`) | Implemented (synthetic-tested) |
 | 2. Command parsing & normalisation | `crates/cadl-log-parser` | AutoCAD CLI command parsing, alias mapping, params/coords, non-destructive filtering (`cadl.log_parser.transcript` `1.0.0`) | Implemented (synthetic-tested) |
-| 3. Geometric analysis | `crates/cadl-analysis` | Deterministic DXF reading and geometric analysis | Scaffold (Phase 1 design in progress) |
-| 4. Drawing-process reconstruction | `crates/cadl-reconstruct` | Deterministic log ↔ geometry alignment with explicit epistemic tags | Scaffold |
-| 5. AI-assisted explanation | `crates/cadl-explainer` | Configurable explanation layer / agent boundary + numeric verification | Scaffold |
-| 6. Teaching-document generation | `crates/cadl-docgen` | Editable lesson IR & format-agnostic exporter | Scaffold |
+| 3. Geometric analysis | `crates/cadl-analysis` | Backend-agnostic `GeometryScene` contract & `DxfAnalyzer` trait (ready for DXF backend plug-in) | Phase 1A target |
+| 4. Drawing-process reconstruction | `crates/cadl-reconstruct` | Deterministic `.LOG`-only & optional-DXF reconstruction with epistemic tags | Phase 1A target |
+| 5. AI-assisted explanation | `crates/cadl-explainer` | Optional AI / agent boundary + numeric anti-fabrication verifier | Post-Phase 1 AI Gate |
+| 6. Teaching-document generation | `crates/cadl-docgen` | Editable Lesson IR & deterministic Markdown/HTML/SVG exporters | Phase 1A target |
 
-## Engineering Methodology
+## Documentation & Methodology
 
-CADLearn follows a tailored **Evidence-Gated Development** workflow (`G1–G7`): explicit requirements, independent verification evidence, clear epistemic boundaries, and gate-reviewed milestones. Internal project notes (internal decisions, AI handovers, scratch files) are kept local-only under `internal/` and excluded from version control via `.gitignore`.
+CADLearn follows a customized **Evidence-Gated Development** workflow (`G1–G7`, Standard profile):
 
-## Paired Session Fixtures
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Engine-first dependency rule & 3-phase architecture
+- [docs/ENGINEERING_STANDARDS.md](docs/ENGINEERING_STANDARDS.md) — Epistemic trust rules & verification standards
+- [docs/API_DESIGN.md](docs/API_DESIGN.md) — Versioned JSON schemas & CLI contract
+- [planning/IMPLEMENTATION_PLAN.md](planning/IMPLEMENTATION_PLAN.md) — Phased roadmap & milestones
+- [planning/MVP_SCOPE.md](planning/MVP_SCOPE.md) — In-scope items & explicit deferrals
+- [planning/ACCEPTANCE_CRITERIA.md](planning/ACCEPTANCE_CRITERIA.md) — `G1–G7` gate checklists
+- [planning/REFERENCE_CASES.md](planning/REFERENCE_CASES.md) — Real AutoCAD 2024–2027 benchmark suite
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Setup, checks, and contribution workflow
 
-Real AutoCAD `.LOG` + ASCII `.DXF` paired test sessions are tracked in [tests/fixtures/sessions/](tests/fixtures/sessions/README.md).
+Internal project notes (internal decisions, AI handovers, scratch logs) live locally under gitignored `internal/` and are never pushed to GitHub.
 
 ## Verification Commands
 
 ```powershell
-cargo check --workspace
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo clippy --workspace --all-targets
 ```
 
 ## License

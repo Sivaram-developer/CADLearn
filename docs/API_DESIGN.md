@@ -1,0 +1,50 @@
+# CADLearn API & Schema Contracts
+
+Every layer boundary exposes versioned, self-describing JSON DTOs decoupled from internal Rust structs. Consumers (CLI, Desktop App, AutoCAD Plugin, or external AI agents) rely exclusively on these contracts.
+
+## 1. Schema Registry
+
+| Layer | Crate | Schema ID | Current Version | Status |
+| --- | --- | --- | --- | --- |
+| L1 | `cadl-ingest` | `cadl.ingest.session` | `1.0.0` | Implemented |
+| L1 (Error) | `cadl-ingest` | `cadl.ingest.error` | `1.0.0` | Implemented |
+| L2 | `cadl-log-parser` | `cadl.log_parser.transcript` | `1.0.0` | Implemented |
+| L3 | `cadl-analysis` | `cadl.analysis.geometry_scene` | `1.0.0` | Phase 1A Contract |
+| L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.0.0` | Phase 1A Target |
+| L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.0.0` | Phase 1A Target |
+
+## 2. Versioning Policy
+
+- **Patch (`1.0.x`):** Bug fixes or diagnostic wording improvements that do not alter JSON structure or field semantics.
+- **Minor (`1.x.0`):** Backward-compatible additive fields or new enum variants (consumers should ignore unknown fields when appropriate).
+- **Major (`x.0.0`):** Breaking structural or semantic changes; requires updating affected downstream crates, tests, and this document in the same change.
+
+## 3. Core Cross-Cutting Conventions
+
+- **Serialization:** `serde` + `serde_json` with `float_roundtrip` enabled so floating-point coordinates and measurements round-trip losslessly. Non-finite floats (`NaN`, `±Infinity`) are never serialized; invalid values are rejected or reported as diagnostics.
+- **Line Traceability:** All log line numbers (`line_start`, `line_end`, `line_number`) are **1-based, inclusive** matching the original `.LOG` file.
+- **Explicit Uncertainty:** Missing values are serialized as `null` or explicit enum variants (`Unknown`, `NotProvided`) — never defaulted to `0`, `"mm"`, or fabricated handles.
+- **Determinism:** Maps serialized in DTOs use `BTreeMap` or deterministically sorted `Vec` collections so repeated runs produce identical JSON output.
+
+## 4. `DxfAnalyzer` Plug-In Boundary (Layer 3)
+
+`cadl-analysis` defines:
+
+```rust
+pub trait DxfAnalyzer {
+    fn backend_name(&self) -> &'static str;
+    fn analyze(&self, dxf: &cadl_ingest::IngestedDxf) -> Result<GeometrySceneDto, AnalysisError>;
+}
+```
+
+- When no DXF backend is linked yet, `NullDxfAnalyzer` returns `AnalysisError::BackendNotConfigured`, and `cadl-reconstruct` operates cleanly in `.LOG`-only mode (`geometry_correlation_status = "not_provided_log_only"`).
+- When a DXF reader backend (such as CivKit) is added, it implements `DxfAnalyzer` and populates `GeometrySceneDto` with no changes required to `cadl-ingest`, `cadl-log-parser`, `cadl-reconstruct`, or `cadl-docgen`.
+
+## 5. CLI Contract (`cadl-cli`)
+
+`cadl` writes valid JSON (or Markdown for `export-md`) to `--out <path>` or `stdout`, and human-readable errors to `stderr` with non-zero exit codes on failure:
+
+- `cadl ingest --log <path> [--dxf <path>] [--out <json>]`
+- `cadl parse-log --log <path> [--allow-win1252] [--out <json>]`
+- `cadl reconstruct --log <path> [--scene <geometry_scene.json>] [--out <json>]`
+- `cadl export-md --log <path> [--scene <geometry_scene.json>] [--out <lesson.md>] [--lesson-json <lesson.json>]`
