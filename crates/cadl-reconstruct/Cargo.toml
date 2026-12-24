@@ -1,7 +1,7 @@
 # Licensed under the Apache License, Version 2.0 (see LICENSE).
 [package]
 name = "cadl-reconstruct"
-description = "CADL Layer 4: Drawing-process reconstruction with explicit epistemic uncertainty"
+description = "CADL Layer 4: Deterministic AutoCAD drawing-process reconstruction with explicit epistemic tags"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+cadl-analysis.workspace = true
+cadl-log-parser.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -1,7 +1,7 @@
 # Licensed under the Apache License, Version 2.0 (see LICENSE).
 [package]
 name = "cadl-analysis"
-description = "CADL Layer 3: Deterministic DXF geometric analysis"
+description = "CADL Layer 3: Backend-agnostic DXF geometry contract and analyzer boundary"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+cadl-ingest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

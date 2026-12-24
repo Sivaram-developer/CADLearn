@@ -1,7 +1,7 @@
 # Licensed under the Apache License, Version 2.0 (see LICENSE).
 [package]
 name = "cadl-docgen"
-description = "CADL Layer 6: Format-agnostic teaching-document generation (PDF and UI deferred)"
+description = "CADL Layer 6: Editable teaching-document IR and deterministic exporters"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,11 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+cadl-analysis.workspace = true
+cadl-log-parser.workspace = true
+cadl-reconstruct.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -1,19 +1,515 @@
-//! CADL Layer 6: Teaching-document generation.
+//! CADL Layer 6: Editable teaching-document IR and deterministic exporters.
 //!
 //! Licensed under the Apache License, Version 2.0.
 //!
 //! # Responsibilities
-//! - Define a versioned, human-editable teaching-document intermediate representation
-//!   supporting review, reordering, deletion, and supplementation of steps before export.
-//! - Generate deterministic vector illustrations from analysed geometry (Layer 3), clearly
-//!   labeling any intermediate view that cannot be proven from the log or final DXF.
-//! - Expose a format-independent exporter interface so PDF is produced first without coupling
-//!   document structure to a single renderer (HTML/DOCX may follow later).
+//! - Convert a Layer 4 [`ReconstructedProcessDto`] into an editable [`LessonDto`]
+//!   (`cadl.docgen.lesson` `1.0.0`) keeping immutable log/geometry provenance separate from
+//!   instructor edits.
+//! - Render deterministic, student-friendly Markdown lessons with zero AI dependencies.
 //!
-//! # Deferred Decisions
-//! - **PDF engine:** Deferred until the core command-analysis and drawing-reconstruction
-//!   pipeline is validated (per Phase 0b decision `DEC-004`).
-//! - **UI framework:** Deferred until the core pipeline is validated (`DEC-004`).
-//!
-//! # Status
-//! Boundary scaffold established in Phase 0b. Implementation begins in Phase 5.
+//! # Boundaries
+//! - Upstream: Layer 4 (`cadl-reconstruct`) and optional Layer 5 (`cadl-explainer`).
+//! - Purely deterministic; makes no network or AI calls.
+
+pub mod dto;
+pub mod markdown;
+
+use cadl_reconstruct::{
+    EpistemicTag, ReconstructedProcessDto, ReconstructedStepDto, StepLifecycle, TypedOperation,
+};
+
+pub use dto::{
+    LESSON_SCHEMA_ID, LESSON_SCHEMA_VERSION, LessonDto, LessonParamDto, LessonSectionDto,
+    LessonStepDto,
+};
+pub use markdown::{MarkdownOptions, render_markdown};
+
+/// Options controlling how a [`LessonDto`] is built from a reconstructed process.
+#[derive(Debug, Clone)]
+pub struct LessonBuildOptions {
+    /// Lesson title override (defaults to file-derived or generic title).
+    pub title: Option<String>,
+    /// Optional subtitle or learning objective.
+    pub subtitle: Option<String>,
+}
+
+impl Default for LessonBuildOptions {
+    fn default() -> Self {
+        Self {
+            title: None,
+            subtitle: Some(
+                "Generated deterministically from AutoCAD command-log evidence.".to_owned(),
+            ),
+        }
+    }
+}
+
+/// Builds an editable [`LessonDto`] from a Layer 4 [`ReconstructedProcessDto`].
+#[must_use]
+pub fn build_lesson(process: &ReconstructedProcessDto, options: &LessonBuildOptions) -> LessonDto {
+    let title = options.title.clone().unwrap_or_else(|| {
+        process.source_log.as_ref().map_or_else(
+            || "AutoCAD Drawing Process Lesson".to_owned(),
+            |s| format!("AutoCAD Drawing Lesson: {}", s.file_name),
+        )
+    });
+
+    let sections = process
+        .stages
+        .iter()
+        .map(|st| LessonSectionDto {
+            section_id: st.stage_id.clone(),
+            title: st.title.clone(),
+            epistemic: st.epistemic,
+            step_ids: st.step_ids.clone(),
+        })
+        .collect();
+
+    let steps = process
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(idx, step)| build_lesson_step(idx, step))
+        .collect();
+
+    LessonDto {
+        schema: LESSON_SCHEMA_ID.to_owned(),
+        schema_version: LESSON_SCHEMA_VERSION.to_owned(),
+        title,
+        subtitle: options.subtitle.clone(),
+        autocad_verified: process.autocad_verified,
+        geometry_correlation_status: process.geometry_correlation_status,
+        source_log: process.source_log.clone(),
+        source_dxf: process.source_dxf.clone(),
+        sections,
+        steps,
+        gaps: process.gaps.clone(),
+        limitations: process.limitations.clone(),
+    }
+}
+
+fn build_lesson_step(display_order: usize, step: &ReconstructedStepDto) -> LessonStepDto {
+    let command = step
+        .normalized_command
+        .clone()
+        .or_else(|| step.raw_command.clone())
+        .unwrap_or_else(|| "UNKNOWN".to_owned());
+
+    let visible = step.lifecycle == StepLifecycle::Active
+        && !matches!(step.operation, TypedOperation::UndoOrRedo { .. });
+
+    let parameters = extract_lesson_params(&step.operation, step.epistemic);
+    let geometry_refs = step
+        .geometry_matches
+        .iter()
+        .map(|m| match &m.entity_handle {
+            Some(h) => format!(
+                "{} (handle `{}`, layer `{}`): {}",
+                m.entity_type, h, m.layer, m.match_reason
+            ),
+            None => format!(
+                "{} (layer `{}`): {}",
+                m.entity_type, m.layer, m.match_reason
+            ),
+        })
+        .collect();
+
+    LessonStepDto {
+        step_id: step.step_id.clone(),
+        command,
+        line_start: step.line_start,
+        line_end: step.line_end,
+        lifecycle: step.lifecycle,
+        epistemic: step.epistemic,
+        auto_summary: step.summary.clone(),
+        instructor_note: None,
+        visible,
+        display_order,
+        parameters,
+        geometry_refs,
+        caveats: step.notes.clone(),
+    }
+}
+
+fn extract_lesson_params(
+    op: &TypedOperation,
+    fallback_epistemic: EpistemicTag,
+) -> Vec<LessonParamDto> {
+    let mut out = Vec::new();
+    match op {
+        TypedOperation::Line { points, closed } => {
+            for (i, p) in points.iter().enumerate() {
+                out.push(LessonParamDto {
+                    label: format!("Point {}", i + 1),
+                    value: p.raw.clone(),
+                    line_number: Some(p.line_number),
+                    epistemic: p.epistemic,
+                });
+            }
+            if *closed {
+                out.push(LessonParamDto {
+                    label: "Closure".to_owned(),
+                    value: "Close".to_owned(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::Pline {
+            points,
+            closed,
+            arc_mode_used,
+            width_specified,
+        } => {
+            for (i, p) in points.iter().enumerate() {
+                out.push(LessonParamDto {
+                    label: format!("Vertex {}", i + 1),
+                    value: p.raw.clone(),
+                    line_number: Some(p.line_number),
+                    epistemic: p.epistemic,
+                });
+            }
+            if *closed {
+                out.push(LessonParamDto {
+                    label: "Closure".to_owned(),
+                    value: "Close".to_owned(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+            if *arc_mode_used {
+                out.push(LessonParamDto {
+                    label: "Arc segments".to_owned(),
+                    value: "Used".to_owned(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+            if *width_specified {
+                out.push(LessonParamDto {
+                    label: "Width".to_owned(),
+                    value: "Specified".to_owned(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::Circle {
+            center,
+            radius,
+            diameter,
+            mode,
+        } => {
+            if let Some(c) = center {
+                out.push(LessonParamDto {
+                    label: "Center".to_owned(),
+                    value: c.raw.clone(),
+                    line_number: Some(c.line_number),
+                    epistemic: c.epistemic,
+                });
+            }
+            if let Some(r) = radius {
+                out.push(LessonParamDto {
+                    label: "Radius".to_owned(),
+                    value: r.raw.clone(),
+                    line_number: Some(r.line_number),
+                    epistemic: r.epistemic,
+                });
+            }
+            if let Some(d) = diameter {
+                out.push(LessonParamDto {
+                    label: "Diameter".to_owned(),
+                    value: d.raw.clone(),
+                    line_number: Some(d.line_number),
+                    epistemic: d.epistemic,
+                });
+            }
+            if let Some(m) = mode {
+                out.push(LessonParamDto {
+                    label: "Mode".to_owned(),
+                    value: m.clone(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::Offset {
+            distance,
+            through_mode,
+            ..
+        } => {
+            if let Some(d) = distance {
+                out.push(LessonParamDto {
+                    label: "Distance".to_owned(),
+                    value: d.raw.clone(),
+                    line_number: Some(d.line_number),
+                    epistemic: d.epistemic,
+                });
+            } else if *through_mode {
+                out.push(LessonParamDto {
+                    label: "Mode".to_owned(),
+                    value: "Through".to_owned(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::Fillet { radius, .. } => {
+            if let Some(r) = radius {
+                out.push(LessonParamDto {
+                    label: "Radius".to_owned(),
+                    value: r.raw.clone(),
+                    line_number: Some(r.line_number),
+                    epistemic: r.epistemic,
+                });
+            }
+        }
+        TypedOperation::Chamfer {
+            distances,
+            angle_deg,
+            ..
+        } => {
+            for (i, d) in distances.iter().enumerate() {
+                out.push(LessonParamDto {
+                    label: format!("Distance {}", i + 1),
+                    value: d.raw.clone(),
+                    line_number: Some(d.line_number),
+                    epistemic: d.epistemic,
+                });
+            }
+            if let Some(a) = angle_deg {
+                out.push(LessonParamDto {
+                    label: "Angle (deg)".to_owned(),
+                    value: a.raw.clone(),
+                    line_number: Some(a.line_number),
+                    epistemic: a.epistemic,
+                });
+            }
+        }
+        TypedOperation::Rectang {
+            first_corner,
+            second_corner,
+            dimensions,
+            ..
+        } => {
+            if let Some(c) = first_corner {
+                out.push(LessonParamDto {
+                    label: "First corner".to_owned(),
+                    value: c.raw.clone(),
+                    line_number: Some(c.line_number),
+                    epistemic: c.epistemic,
+                });
+            }
+            if let Some(c) = second_corner {
+                out.push(LessonParamDto {
+                    label: "Second corner".to_owned(),
+                    value: c.raw.clone(),
+                    line_number: Some(c.line_number),
+                    epistemic: c.epistemic,
+                });
+            }
+            if let Some((w, h)) = dimensions {
+                out.push(LessonParamDto {
+                    label: "Dimensions".to_owned(),
+                    value: format!("{} x {}", w.raw, h.raw),
+                    line_number: Some(w.line_number),
+                    epistemic: w.epistemic,
+                });
+            }
+        }
+        TypedOperation::Rotate {
+            base_point,
+            angle_deg,
+            ..
+        } => {
+            if let Some(b) = base_point {
+                out.push(LessonParamDto {
+                    label: "Base point".to_owned(),
+                    value: b.raw.clone(),
+                    line_number: Some(b.line_number),
+                    epistemic: b.epistemic,
+                });
+            }
+            if let Some(a) = angle_deg {
+                out.push(LessonParamDto {
+                    label: "Angle (deg)".to_owned(),
+                    value: a.raw.clone(),
+                    line_number: Some(a.line_number),
+                    epistemic: a.epistemic,
+                });
+            }
+        }
+        TypedOperation::Mirror {
+            first_point,
+            second_point,
+            erase_source,
+        } => {
+            if let Some(p) = first_point {
+                out.push(LessonParamDto {
+                    label: "Mirror point 1".to_owned(),
+                    value: p.raw.clone(),
+                    line_number: Some(p.line_number),
+                    epistemic: p.epistemic,
+                });
+            }
+            if let Some(p) = second_point {
+                out.push(LessonParamDto {
+                    label: "Mirror point 2".to_owned(),
+                    value: p.raw.clone(),
+                    line_number: Some(p.line_number),
+                    epistemic: p.epistemic,
+                });
+            }
+            if let Some(erase) = erase_source {
+                out.push(LessonParamDto {
+                    label: "Erase source".to_owned(),
+                    value: if *erase { "Yes" } else { "No" }.to_owned(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::Layer {
+            target_layer,
+            options,
+        } => {
+            if let Some(name) = target_layer {
+                out.push(LessonParamDto {
+                    label: "Layer".to_owned(),
+                    value: name.clone(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+            if !options.is_empty() {
+                out.push(LessonParamDto {
+                    label: "Options".to_owned(),
+                    value: options.join(", "),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::Hatch { pattern, .. } => {
+            if let Some(p) = pattern {
+                out.push(LessonParamDto {
+                    label: "Pattern".to_owned(),
+                    value: p.clone(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::Generic { raw_inputs, .. } => {
+            if !raw_inputs.is_empty() {
+                out.push(LessonParamDto {
+                    label: "Inputs".to_owned(),
+                    value: raw_inputs.join(", "),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::Arc {
+            points,
+            radius,
+            angle_deg,
+            ..
+        } => {
+            for (i, p) in points.iter().enumerate() {
+                out.push(LessonParamDto {
+                    label: format!("Point {}", i + 1),
+                    value: p.raw.clone(),
+                    line_number: Some(p.line_number),
+                    epistemic: p.epistemic,
+                });
+            }
+            if let Some(r) = radius {
+                out.push(LessonParamDto {
+                    label: "Radius".to_owned(),
+                    value: r.raw.clone(),
+                    line_number: Some(r.line_number),
+                    epistemic: r.epistemic,
+                });
+            }
+            if let Some(a) = angle_deg {
+                out.push(LessonParamDto {
+                    label: "Angle (deg)".to_owned(),
+                    value: a.raw.clone(),
+                    line_number: Some(a.line_number),
+                    epistemic: a.epistemic,
+                });
+            }
+        }
+        TypedOperation::Copy {
+            base_point,
+            displacements,
+            ..
+        } => {
+            if let Some(b) = base_point {
+                out.push(LessonParamDto {
+                    label: "Base point".to_owned(),
+                    value: b.raw.clone(),
+                    line_number: Some(b.line_number),
+                    epistemic: b.epistemic,
+                });
+            }
+            for (i, d) in displacements.iter().enumerate() {
+                out.push(LessonParamDto {
+                    label: format!("Target {}", i + 1),
+                    value: d.raw.clone(),
+                    line_number: Some(d.line_number),
+                    epistemic: d.epistemic,
+                });
+            }
+        }
+        TypedOperation::Move {
+            base_point,
+            displacement,
+        } => {
+            if let Some(b) = base_point {
+                out.push(LessonParamDto {
+                    label: "Base point".to_owned(),
+                    value: b.raw.clone(),
+                    line_number: Some(b.line_number),
+                    epistemic: b.epistemic,
+                });
+            }
+            if let Some(d) = displacement {
+                out.push(LessonParamDto {
+                    label: "Displacement".to_owned(),
+                    value: d.raw.clone(),
+                    line_number: Some(d.line_number),
+                    epistemic: d.epistemic,
+                });
+            }
+        }
+        TypedOperation::Dimension {
+            points,
+            text_override,
+            ..
+        } => {
+            for (i, p) in points.iter().enumerate() {
+                out.push(LessonParamDto {
+                    label: format!("Point {}", i + 1),
+                    value: p.raw.clone(),
+                    line_number: Some(p.line_number),
+                    epistemic: p.epistemic,
+                });
+            }
+            if let Some(txt) = text_override {
+                out.push(LessonParamDto {
+                    label: "Text override".to_owned(),
+                    value: txt.clone(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::Trim { .. }
+        | TypedOperation::UndoOrRedo { .. }
+        | TypedOperation::Erase { .. } => {}
+    }
+    out
+}

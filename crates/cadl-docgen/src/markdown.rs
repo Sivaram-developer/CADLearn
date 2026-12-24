@@ -1,0 +1,248 @@
+//! Deterministic no-AI Markdown renderer over [`LessonDto`].
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use cadl_reconstruct::{EpistemicTag, GeometryCorrelationStatus, StepLifecycle};
+
+use crate::dto::{LessonDto, LessonStepDto};
+
+/// Configuration for deterministic Markdown export.
+#[derive(Debug, Clone)]
+pub struct MarkdownOptions {
+    /// Include epistemic provenance badges (`[Observed]`, `[Geometry]`, `[Inferred]`, `[Unknown]`).
+    pub show_epistemic_badges: bool,
+    /// Include a collapsible/appendix section listing cancelled, undone, or filtered steps.
+    pub include_non_active_appendix: bool,
+}
+
+impl Default for MarkdownOptions {
+    fn default() -> Self {
+        Self {
+            show_epistemic_badges: true,
+            include_non_active_appendix: true,
+        }
+    }
+}
+
+/// Renders a [`LessonDto`] into clean, deterministic, student-friendly Markdown with zero AI calls.
+#[must_use]
+pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String {
+    let mut out = String::new();
+
+    let _ = writeln!(out, "# {}", lesson.title);
+    if let Some(sub) = &lesson.subtitle {
+        let _ = writeln!(out, "\n_{sub}_");
+    }
+    let _ = writeln!(out);
+
+    // Provenance & verification summary table
+    let _ = writeln!(out, "## Session Provenance & Verification Status");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "| Property | Value |");
+    let _ = writeln!(out, "| --- | --- |");
+    if let Some(log) = &lesson.source_log {
+        let _ = writeln!(
+            out,
+            "| Command Log | `{}` ({} bytes, SHA-256 `{}...`) |",
+            log.file_name,
+            log.byte_len,
+            &log.sha256[..log.sha256.len().min(12)]
+        );
+    } else {
+        let _ = writeln!(out, "| Command Log | Inline / in-memory transcript |");
+    }
+    let corr_label = match lesson.geometry_correlation_status {
+        GeometryCorrelationStatus::NotProvidedLogOnly => {
+            "Command-log only (no DXF geometry supplied)"
+        }
+        GeometryCorrelationStatus::Correlated => "Correlated with DXF geometry scene",
+    };
+    let _ = writeln!(out, "| Geometry Correlation | {corr_label} |");
+    let _ = writeln!(
+        out,
+        "| AutoCAD 2024–2027 Verified | {} |",
+        if lesson.autocad_verified {
+            "Yes"
+        } else {
+            "No (rules not yet calibrated on real AutoCAD captures)"
+        }
+    );
+    let _ = writeln!(out);
+
+    // Map step_id -> LessonStepDto for fast lookup
+    let step_map: BTreeMap<&str, &LessonStepDto> = lesson
+        .steps
+        .iter()
+        .map(|s| (s.step_id.as_str(), s))
+        .collect();
+
+    let mut rendered_step_ids: Vec<&str> = Vec::new();
+
+    // Render ordered sections and their visible steps
+    for (sec_idx, section) in lesson.sections.iter().enumerate() {
+        let mut section_steps: Vec<&LessonStepDto> = section
+            .step_ids
+            .iter()
+            .filter_map(|id| step_map.get(id.as_str()).copied())
+            .filter(|s| s.visible)
+            .collect();
+        section_steps.sort_by_key(|s| s.display_order);
+
+        if section_steps.is_empty() {
+            continue;
+        }
+
+        let badge = if options.show_epistemic_badges {
+            format!(" {}", epistemic_badge(section.epistemic))
+        } else {
+            String::new()
+        };
+        let _ = writeln!(out, "## {}. {}{badge}", sec_idx + 1, section.title);
+        let _ = writeln!(out);
+
+        for (i, step) in section_steps.iter().enumerate() {
+            rendered_step_ids.push(step.step_id.as_str());
+            write_step(&mut out, i + 1, step, options);
+        }
+    }
+
+    // Any visible active steps not assigned to a section
+    let mut unsectioned: Vec<&LessonStepDto> = lesson
+        .steps
+        .iter()
+        .filter(|s| s.visible && !rendered_step_ids.contains(&s.step_id.as_str()))
+        .collect();
+    unsectioned.sort_by_key(|s| s.display_order);
+
+    if !unsectioned.is_empty() {
+        let _ = writeln!(out, "## Additional Steps");
+        let _ = writeln!(out);
+        for (i, step) in unsectioned.iter().enumerate() {
+            write_step(&mut out, i + 1, step, options);
+        }
+    }
+
+    // Gaps & Uncertainty
+    if !lesson.gaps.is_empty() {
+        let _ = writeln!(out, "## Gaps & Unknowns");
+        let _ = writeln!(out);
+        for gap in &lesson.gaps {
+            let badge = if options.show_epistemic_badges {
+                format!("{} ", epistemic_badge(gap.epistemic))
+            } else {
+                String::new()
+            };
+            let loc = match (gap.line_start, gap.line_end) {
+                (Some(s), Some(e)) => format!(" (log lines {s}–{e})"),
+                _ => String::new(),
+            };
+            let _ = writeln!(out, "- {badge}`{}`{loc}: {}", gap.code, gap.message);
+        }
+        let _ = writeln!(out);
+    }
+
+    // Non-active appendix (cancelled, undone, filtered, errored, truncated)
+    if options.include_non_active_appendix {
+        let non_active: Vec<&LessonStepDto> = lesson
+            .steps
+            .iter()
+            .filter(|s| s.lifecycle != StepLifecycle::Active)
+            .collect();
+        if !non_active.is_empty() {
+            let _ = writeln!(out, "## Appendix: Undone, Cancelled, or Filtered Commands");
+            let _ = writeln!(out);
+            let _ = writeln!(out, "| Step | Command | Lines | Status | Summary |");
+            let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+            for step in non_active {
+                let _ = writeln!(
+                    out,
+                    "| `{}` | `{}` | {}–{} | `{}` | {} |",
+                    step.step_id,
+                    step.command,
+                    step.line_start,
+                    step.line_end,
+                    lifecycle_label(step.lifecycle),
+                    step.auto_summary.replace('|', "\\|")
+                );
+            }
+            let _ = writeln!(out);
+        }
+    }
+
+    // Limitations
+    if !lesson.limitations.is_empty() {
+        let _ = writeln!(out, "## Limitations");
+        let _ = writeln!(out);
+        for item in &lesson.limitations {
+            let _ = writeln!(out, "- {item}");
+        }
+    }
+
+    out
+}
+
+fn write_step(
+    out: &mut String,
+    display_num: usize,
+    step: &LessonStepDto,
+    options: &MarkdownOptions,
+) {
+    let badge = if options.show_epistemic_badges {
+        format!(" {}", epistemic_badge(step.epistemic))
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        out,
+        "### Step {display_num}: `{}` — {}{badge}",
+        step.command, step.auto_summary
+    );
+    let _ = writeln!(
+        out,
+        "- **Source:** `{}` (log lines {}–{})",
+        step.step_id, step.line_start, step.line_end
+    );
+    if !step.parameters.is_empty() {
+        let _ = writeln!(out, "- **Parameters:**");
+        for param in &step.parameters {
+            let line_ref = param
+                .line_number
+                .map_or_else(String::new, |n| format!(" (line {n})"));
+            let _ = writeln!(out, "  - {}: `{}`{line_ref}", param.label, param.value);
+        }
+    }
+    if !step.geometry_refs.is_empty() {
+        let _ = writeln!(out, "- **Verified DXF Geometry:**");
+        for g in &step.geometry_refs {
+            let _ = writeln!(out, "  - `[Geometry]` {g}");
+        }
+    }
+    if let Some(note) = &step.instructor_note {
+        let _ = writeln!(out, "- **Instructor Note:** {note}");
+    }
+    for caveat in &step.caveats {
+        let _ = writeln!(out, "- _Note:_ {caveat}");
+    }
+    let _ = writeln!(out);
+}
+
+fn epistemic_badge(tag: EpistemicTag) -> &'static str {
+    match tag {
+        EpistemicTag::ObservedLog => "`[Observed]`",
+        EpistemicTag::EstablishedGeometry => "`[Geometry]`",
+        EpistemicTag::Inferred => "`[Inferred]`",
+        EpistemicTag::Unknown => "`[Unknown]`",
+    }
+}
+
+fn lifecycle_label(lc: StepLifecycle) -> &'static str {
+    match lc {
+        StepLifecycle::Active => "active",
+        StepLifecycle::Cancelled => "cancelled",
+        StepLifecycle::SupersededByUndo => "undone",
+        StepLifecycle::ErrorReported => "error",
+        StepLifecycle::Truncated => "truncated",
+        StepLifecycle::FilteredNavigation => "filtered",
+    }
+}

@@ -5,10 +5,34 @@ version = 4
 [[package]]
 name = "cadl-analysis"
 version = "0.1.0"
+dependencies = [
+ "cadl-ingest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cadl-cli"
+version = "0.1.0"
+dependencies = [
+ "cadl-analysis",
+ "cadl-docgen",
+ "cadl-ingest",
+ "cadl-log-parser",
+ "cadl-reconstruct",
+ "serde_json",
+]
 
 [[package]]
 name = "cadl-docgen"
 version = "0.1.0"
+dependencies = [
+ "cadl-analysis",
+ "cadl-log-parser",
+ "cadl-reconstruct",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "cadl-explainer"
@@ -34,6 +58,12 @@ dependencies = [
 [[package]]
 name = "cadl-reconstruct"
 version = "0.1.0"
+dependencies = [
+ "cadl-analysis",
+ "cadl-log-parser",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "itoa"

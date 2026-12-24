@@ -16,10 +16,11 @@ CADL converts AutoCAD drawing sessions (command logs from `LOGFILEON` plus optio
 | --- | --- | --- | --- |
 | 1. Command-log ingestion | `crates/cadl-ingest` | Raw `.LOG`, `.DXF`, asset intake, encoding & SHA-256 provenance (`cadl.ingest.session` `1.0.0`) | Implemented (synthetic-tested) |
 | 2. Command parsing & normalisation | `crates/cadl-log-parser` | AutoCAD CLI command parsing, alias mapping, params/coords, non-destructive filtering (`cadl.log_parser.transcript` `1.0.0`) | Implemented (synthetic-tested) |
-| 3. Geometric analysis | `crates/cadl-analysis` | Backend-agnostic `GeometryScene` contract & `DxfAnalyzer` trait (ready for DXF backend plug-in) | Phase 1A target |
-| 4. Drawing-process reconstruction | `crates/cadl-reconstruct` | Deterministic `.LOG`-only & optional-DXF reconstruction with epistemic tags | Phase 1A target |
+| 3. Geometric analysis | `crates/cadl-analysis` | Backend-agnostic `GeometryScene` contract & `DxfAnalyzer` trait (ready for DXF backend plug-in) | Phase 1A implemented |
+| 4. Drawing-process reconstruction | `crates/cadl-reconstruct` | Deterministic `.LOG`-only & optional-DXF reconstruction with epistemic tags (`cadl.reconstruct.process` `1.0.0`) | Phase 1A implemented |
 | 5. AI-assisted explanation | `crates/cadl-explainer` | Optional AI / agent boundary + numeric anti-fabrication verifier | Post-Phase 1 AI Gate |
-| 6. Teaching-document generation | `crates/cadl-docgen` | Editable Lesson IR & deterministic Markdown/HTML/SVG exporters | Phase 1A target |
+| 6. Teaching-document generation | `crates/cadl-docgen` | Editable Lesson IR (`cadl.docgen.lesson` `1.0.0`) & deterministic no-AI Markdown exporter | Phase 1A implemented |
+| CLI | `crates/cadl-cli` | `cadl` CLI (`ingest`, `parse-log`, `reconstruct`, `export-md`) | Phase 1A implemented |
 
 ## Documentation & Methodology
 

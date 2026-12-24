@@ -6,8 +6,8 @@ CADLearn follows a three-phase roadmap governed by *Evidence-Gated Development* 
 
 | Milestone | Phase | Target Outcome | Status |
 | --- | --- | --- | --- |
-| **M0 — Baseline & Governance** | Slice 0 | Clean public Apache-2.0 repo, docs, CI, and engineering standards | Active |
-| **M1 — Engine Core (.LOG + Contracts + CLI)** | Phase 1A | `cadl-analysis` contract, `cadl-reconstruct` typed 2D steps + UNDO/cancel + stages, `cadl-docgen` Lesson IR + deterministic Markdown, `cadl-cli` | Planned |
+| **M0 — Baseline & Governance** | Slice 0 | Clean public Apache-2.0 repo, docs, CI, and engineering standards | Verified (`0113d6c`) |
+| **M1 — Engine Core (.LOG + Contracts + CLI)** | Phase 1A | `cadl-analysis` contract, `cadl-reconstruct` typed 2D steps + UNDO/cancel + stages, `cadl-docgen` Lesson IR + deterministic Markdown, `cadl-cli` | Active (synthetic-verified; AutoCAD 2024–2027 captures pending) |
 | **M2 — Real AutoCAD Calibration & CivKit Plug-in** | Phase 1B | 3–5 real AutoCAD 2024–2027 `.LOG` + `.DXF` benchmark sessions green; co-creator CivKit DXF backend wired behind `DxfAnalyzer`; G5 pass | Planned |
 | **M3 — AI Strategy Gate** | End of Phase 1 | Evidence-based choice between (a) packed local AI, (b) external agent/MCP integration, or (c) pure deterministic mode | Planned |
 | **M4 — Desktop Application** | Phase 2 | Tauri 2 + React/TS desktop app (`apps/desktop/`) with editable Lesson IR and Markdown / HTML / PDF export | Planned |

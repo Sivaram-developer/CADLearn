@@ -9,6 +9,7 @@ members = [
     "crates/cadl-reconstruct",
     "crates/cadl-explainer",
     "crates/cadl-docgen",
+    "crates/cadl-cli",
 ]
 
 [workspace.package]
@@ -22,6 +23,10 @@ publish = false
 
 [workspace.dependencies]
 cadl-ingest = { path = "crates/cadl-ingest" }
+cadl-log-parser = { path = "crates/cadl-log-parser" }
+cadl-analysis = { path = "crates/cadl-analysis" }
+cadl-reconstruct = { path = "crates/cadl-reconstruct" }
+cadl-docgen = { path = "crates/cadl-docgen" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

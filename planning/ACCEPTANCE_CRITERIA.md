@@ -16,11 +16,11 @@ Adapted from *Evidence-Gated Development* (Standard profile). Every gate uses on
 
 ## Phase 1A Exit Checklist (Current Build Target)
 
-- [ ] `cadl-analysis` exports versioned `GeometrySceneDto` (`1.0.0`), `DxfAnalyzer` trait, `NullDxfAnalyzer`, and JSON loader with unit tests.
-- [ ] `cadl-reconstruct` exports versioned `ReconstructedProcessDto` (`1.0.0`) covering ~15 core 2D commands, `UNDO`/`OOPS`/cancel tracking, stage grouping, epistemic tags, `.LOG`-only disclosure, and optional DXF correlation with gap reporting.
-- [ ] Numeric preservation tests verify exact parameters (e.g. `OFFSET 10`, `CIRCLE` radius, coordinates) and fail loudly on altered values or non-finite numbers.
-- [ ] `cadl-docgen` exports versioned `LessonDto` (`1.0.0`) supporting instructor edit overlays plus deterministic no-AI Markdown export.
-- [ ] `cadl-cli` runs `ingest`, `parse-log`, `reconstruct`, and `export-md` end-to-end with integration tests.
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass locally and in GitHub Actions CI.
-- [ ] `git ls-files` contains zero `internal/` files, zero `AI_HANDOVER*` files, and zero secrets.
-- [ ] Phase 1A explicitly retains `autocad_verified: false` until Phase 1B real AutoCAD benchmark captures pass G5.
+- [x] `cadl-analysis` exports versioned `GeometrySceneDto` (`1.0.0`), `DxfAnalyzer` trait, `NullDxfAnalyzer`, and JSON loader with unit tests.
+- [x] `cadl-reconstruct` exports versioned `ReconstructedProcessDto` (`1.0.0`) covering ~15 core 2D commands, `UNDO`/`OOPS`/cancel tracking, stage grouping, epistemic tags, `.LOG`-only disclosure, and optional DXF correlation with gap reporting.
+- [x] Numeric preservation tests verify exact parameters (e.g. `OFFSET 10`, `CIRCLE` radius, coordinates) and fail loudly on altered values or non-finite numbers.
+- [x] `cadl-docgen` exports versioned `LessonDto` (`1.0.0`) supporting instructor edit overlays plus deterministic no-AI Markdown export.
+- [x] `cadl-cli` runs `ingest`, `parse-log`, `reconstruct`, and `export-md` end-to-end with integration tests.
+- [x] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass locally and in GitHub Actions CI.
+- [x] `git ls-files` contains zero `internal/` files, zero `AI_HANDOVER*` files, and zero secrets.
+- [x] Phase 1A explicitly retains `autocad_verified: false` until Phase 1B real AutoCAD benchmark captures pass G5.
