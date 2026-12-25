@@ -15,7 +15,7 @@ description: >-
 1. **Verify host CLR before building/loading:**
    - AutoCAD `2025` (`R25.0`) and `2026.0`–`2026.1.1`: build `net8.0-windows` (`AutoCAD.NET` `25.x`).
    - AutoCAD `2026.1.2+` and `2027` (`R26.0`): build `net10.0-windows` (`AutoCAD.NET` `26.0.x`).
-   - Never load a `net8.0-windows` DLL into a `.NET 10` `accoreconsole.exe` host (or vice versa); verify `accoreconsole.runtimeconfig.json` and matching `<YourAssembly>.runtimeconfig.json` beside the DLL.
+   - Never load a `net8.0-windows` DLL into a `.NET 10` `accoreconsole.exe` host (or vice versa); AutoCAD `2025–2027` stores its host runtime config at `acdbmgd.runtimeconfig.json` (not `accoreconsole.runtimeconfig.json`), checked via `resolve_host_runtimeconfig_path()` alongside the worker DLL's `.runtimeconfig.json`.
 2. **Never pass an original or currently open `.DWG`/`.DXF` directly to `accoreconsole.exe`.** Always copy inputs into a fresh per-job scratch directory (`<job_dir>/working_copy.dwg`).
 3. Verify `Cadl.Autocad.Core.dll` references **only** `AcCoreMgd.dll` and `AcDbMgd.dll` (`<Private>false</Private>`). Any reference to `AcMgd.dll`, WPF, or WinForms will fail assembly load inside `accoreconsole.exe`.
 

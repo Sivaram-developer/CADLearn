@@ -65,15 +65,46 @@ public sealed class HeadlessJobRunner
                 {
                     SortedDictionary<string, CanonicalEntityRecordDto> entities =
                         CanonicalSerializer.SnapshotModelSpace(doc.Database);
+                    var sceneEntities = new List<Dictionary<string, object?>>(entities.Count);
+                    foreach (CanonicalEntityRecordDto e in entities.Values)
+                    {
+                        sceneEntities.Add(new Dictionary<string, object?>
+                        {
+                            ["handle"] = e.Handle,
+                            ["entity_type"] = e.EntityType,
+                            ["layer"] = e.Layer,
+                            ["origin"] = "dxf_stored",
+                            ["bbox_2d"] = null,
+                            ["center"] = e.Center,
+                            ["start"] = e.Start,
+                            ["end"] = e.End,
+                            ["radius"] = e.Radius,
+                            ["length"] = null,
+                            ["area"] = null,
+                            ["text_value"] = e.TextValue,
+                            ["block_name"] = e.BlockName,
+                            ["color_aci"] = e.ColorAci,
+                            ["true_color"] = e.TrueColor,
+                            ["linetype"] = e.Linetype,
+                            ["lineweight"] = e.Lineweight,
+                            ["extrusion"] = e.Extrusion,
+                            ["detail"] = e.Detail,
+                        });
+                    }
+                    int insunits = Convert.ToInt32(Application.GetSystemVariable("INSUNITS") ?? 0);
+                    object unitsObj = insunits > 0
+                        ? new { status = "known", insunits_code = insunits, unit_name = $"insunits_{insunits}" }
+                        : new { status = "unknown", reason = "INSUNITS is 0 (unitless or unspecified)." };
                     var scene = new Dictionary<string, object?>
                     {
                         ["schema"] = CadlContracts.GeometrySceneSchemaId,
                         ["schema_version"] = CadlContracts.GeometrySceneSchemaVersion,
                         ["backend"] = "autocad_core_console",
+                        ["source"] = null,
                         ["acadver"] = acadVersion,
-                        ["units"] = new { status = "unknown", reason = "See INSUNITS in host header." },
+                        ["units"] = unitsObj,
                         ["layers"] = Array.Empty<object>(),
-                        ["entities"] = new List<CanonicalEntityRecordDto>(entities.Values),
+                        ["entities"] = sceneEntities,
                         ["blocks"] = Array.Empty<object>(),
                         ["unsupported_entities"] = new Dictionary<string, int>(),
                         ["diagnostics"] = Array.Empty<object>(),
@@ -113,25 +144,35 @@ public sealed class HeadlessJobRunner
         }
         catch (System.Exception ex)
         {
+            Application.DocumentManager.MdiActiveDocument?.Editor
+                .WriteMessage($"\n[CADL_ERROR] {ex.GetType().Name}: {ex.Message}\n");
             if (job is null)
             {
                 return;
             }
-            AtomicProtocol.WriteReceipt(jobDir, new JobReceiptDto
+            try
             {
-                JobId = job.JobId,
-                Status = "failed",
-                HostClr = CadlContracts.CurrentHostClr,
-                AutocadVersion = Application.GetSystemVariable("ACADVER")?.ToString() ?? "unknown",
-                WorkerDllSha256 = workerSha,
-                InputDrawingSha256 = job.InputDrawingSha256,
-                Dbmod = Convert.ToInt32(Application.GetSystemVariable("DBMOD") ?? 0),
-                Error = new BridgeErrorDetailDto
+                AtomicProtocol.WriteReceipt(jobDir, new JobReceiptDto
                 {
-                    Code = "WORKER_EXCEPTION",
-                    Message = ex.Message,
-                },
-            });
+                    JobId = job.JobId,
+                    Status = "failed",
+                    HostClr = CadlContracts.CurrentHostClr,
+                    AutocadVersion = Application.GetSystemVariable("ACADVER")?.ToString() ?? "unknown",
+                    WorkerDllSha256 = workerSha,
+                    InputDrawingSha256 = job.InputDrawingSha256,
+                    Dbmod = Convert.ToInt32(Application.GetSystemVariable("DBMOD") ?? 0),
+                    Error = new BridgeErrorDetailDto
+                    {
+                        Code = "WORKER_EXCEPTION",
+                        Message = ex.Message,
+                    },
+                });
+            }
+            catch (System.Exception recEx)
+            {
+                Application.DocumentManager.MdiActiveDocument?.Editor
+                    .WriteMessage($"\n[CADL_RECEIPT_ERROR] {recEx.GetType().Name}: {recEx.Message}\n");
+            }
         }
     }
 }

@@ -22,7 +22,7 @@ use cadl_trace::HostClrTarget;
 
 pub use clr::{
     assert_clr_compatible, detect_clr_from_runtimeconfig, parse_runtimeconfig_clr,
-    sibling_runtimeconfig_path,
+    resolve_host_runtimeconfig_path, sibling_runtimeconfig_path,
 };
 pub use job_dir::{JobDirectory, assert_not_locked_by_autocad, write_synced_bytes};
 pub use live::{LiveSessionReader, LoadedLiveSession, SESSION_MANIFEST_FILE};

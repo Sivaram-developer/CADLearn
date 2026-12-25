@@ -72,6 +72,26 @@ pub fn sibling_runtimeconfig_path(binary_path: &Path) -> PathBuf {
         .join(format!("{stem}.runtimeconfig.json"))
 }
 
+/// Resolves the host CLR `.runtimeconfig.json` for an `accoreconsole.exe` or `acad.exe` path.
+///
+/// Checks `<exe_stem>.runtimeconfig.json` first (supports custom/mock hosts), then falls back
+/// to AutoCAD 2025–2027's actual managed host runtime config (`acdbmgd.runtimeconfig.json`).
+#[must_use]
+pub fn resolve_host_runtimeconfig_path(executable_path: &Path) -> PathBuf {
+    let sibling = sibling_runtimeconfig_path(executable_path);
+    if sibling.is_file() {
+        return sibling;
+    }
+    let parent = executable_path.parent().unwrap_or_else(|| Path::new("."));
+    for candidate in ["acdbmgd.runtimeconfig.json", "AcDbMgd.runtimeconfig.json"] {
+        let p = parent.join(candidate);
+        if p.is_file() {
+            return p;
+        }
+    }
+    sibling
+}
+
 /// Ensures host executable CLR and worker DLL CLR match exactly and are verified (`Net8` or `Net10`).
 pub fn assert_clr_compatible(
     host_clr: &HostClrTarget,

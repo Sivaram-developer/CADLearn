@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use cadl_trace::HostClrTarget;
 
 use crate::clr::{
-    assert_clr_compatible, detect_clr_from_runtimeconfig, sibling_runtimeconfig_path,
+    assert_clr_compatible, detect_clr_from_runtimeconfig, resolve_host_runtimeconfig_path,
+    sibling_runtimeconfig_path,
 };
 use crate::job_dir::{JobDirectory, write_synced_bytes};
 use crate::{
@@ -70,6 +71,7 @@ impl JobExecutor for ProcessAccoreExecutor {
         })?;
 
         let mut child = Command::new(&self.accore_executable)
+            .current_dir(job_dir.path())
             .arg("/i")
             .arg(&working_copy)
             .arg("/s")
@@ -169,7 +171,7 @@ impl AccoreSupervisor {
             });
         }
 
-        let host_rc = sibling_runtimeconfig_path(accore_executable);
+        let host_rc = resolve_host_runtimeconfig_path(accore_executable);
         let worker_rc = sibling_runtimeconfig_path(worker_dll_path);
         let host_clr = detect_clr_from_runtimeconfig(&host_rc)?;
         let worker_clr = detect_clr_from_runtimeconfig(&worker_rc)?;

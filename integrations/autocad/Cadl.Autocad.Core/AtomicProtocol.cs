@@ -41,7 +41,12 @@ public static class AtomicProtocol
 
     public static string Sha256FileHex(string path)
     {
-        using FileStream stream = File.OpenRead(path);
+        // accoreconsole.exe /i holds the active working copy open; allow shared read/write/delete.
+        using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
         byte[] hash = SHA256.HashData(stream);
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
@@ -78,7 +83,7 @@ public static class AtomicProtocol
     public static HeadlessJobDto ClaimJob(string jobDir)
     {
         string lockPath = Path.Combine(jobDir, TransitionLockFile);
-        using FileStream _ = new(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        FileStream? lockStream = new(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try
         {
             string claimed = Path.Combine(jobDir, JobClaimedFile);
@@ -104,6 +109,8 @@ public static class AtomicProtocol
         }
         finally
         {
+            lockStream?.Dispose();
+            lockStream = null;
             try { File.Delete(lockPath); } catch (IOException) { }
         }
     }
@@ -111,7 +118,7 @@ public static class AtomicProtocol
     public static void WriteReceipt(string jobDir, JobReceiptDto receipt)
     {
         string lockPath = Path.Combine(jobDir, TransitionLockFile);
-        using FileStream _ = new(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        FileStream? lockStream = new(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try
         {
             if (!File.Exists(Path.Combine(jobDir, JobClaimedFile)))
@@ -127,6 +134,8 @@ public static class AtomicProtocol
         }
         finally
         {
+            lockStream?.Dispose();
+            lockStream = null;
             try { File.Delete(lockPath); } catch (IOException) { }
         }
     }

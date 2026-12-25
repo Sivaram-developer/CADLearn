@@ -315,3 +315,22 @@ fn live_session_reader_verifies_paired_hashes_and_tails_read_only() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn resolves_real_autocad_acdbmgd_runtimeconfig_fallback() {
+    let root = temp_dir("rc_fallback");
+    let exe = root.join("accoreconsole.exe");
+    let acdb_rc = root.join("acdbmgd.runtimeconfig.json");
+    let dll = root.join("Cadl.Autocad.Core.dll");
+    let dll_rc = root.join("Cadl.Autocad.Core.runtimeconfig.json");
+    let rc10 = r#"{"runtimeOptions":{"tfm":"net10.0","frameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}"#;
+    fs::write(&exe, b"exe").expect("exe");
+    fs::write(&acdb_rc, rc10).expect("acdb rc");
+    fs::write(&dll, b"dll").expect("dll");
+    fs::write(&dll_rc, rc10).expect("dll rc");
+
+    let qual = AccoreSupervisor::qualify_runtime(&exe, &dll).expect("qualify via acdbmgd");
+    assert!(qual.qualified);
+    assert_eq!(qual.host_clr, HostClrTarget::Net10Windows);
+    let _ = fs::remove_dir_all(&root);
+}
