@@ -1,27 +1,35 @@
-//! CADL CLI binary (`cadl`) exposing deterministic ingestion, parsing, reconstruction,
-//! and no-AI Markdown lesson export.
+//! CADL CLI binary (`cadl`) exposing deterministic ingestion, parsing, DXF geometry/feature/defect
+//! analysis, reconstruction, and no-AI Markdown lesson export.
 //!
 //! Licensed under the Apache License, Version 2.0.
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use cadl_analysis::GeometrySceneDto;
+use cadl_analysis::{
+    CivKitDxfAnalyzer, DefectDetector, DxfAnalyzer, FeatureGraphExtractor, GeometrySceneDto,
+};
 use cadl_docgen::{LessonBuildOptions, MarkdownOptions, build_lesson, render_markdown};
-use cadl_ingest::{IngestOptions, SessionRequest, ingest_log_file, ingest_session_with_assets};
+use cadl_ingest::{
+    IngestOptions, SessionRequest, ingest_dxf_file, ingest_log_file, ingest_session_with_assets,
+};
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingested_log};
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
 
+const ANALYSIS_BUNDLE_SCHEMA_ID: &str = "cadl.analysis.bundle";
+const ANALYSIS_BUNDLE_SCHEMA_VERSION: &str = "1.0.0";
+
 const USAGE: &str = "\
-cadl — CADLearn deterministic AutoCAD command-log engine CLI
+cadl — CADLearn deterministic AutoCAD command-log and DXF analysis CLI
 
 USAGE:
   cadl ingest --log <path> [--dxf <path>] [--allow-win1252] [--out <json>]
   cadl parse-log --log <path> [--allow-win1252] [--no-filter] [--out <json>]
-  cadl reconstruct --log <path> [--scene <scene.json>] [--allow-win1252] [--no-filter] [--out <json>]
-  cadl export-md --log <path> [--scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <lesson.md>] [--lesson-json <lesson.json>]
+  cadl analyze (--dxf <path> | --scene <scene.json>) [--feature-graph] [--defects] [--all] [--out <json>]
+  cadl reconstruct --log <path> [--dxf <path> | --scene <scene.json>] [--allow-win1252] [--no-filter] [--out <json>]
+  cadl export-md --log <path> [--dxf <path> | --scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <lesson.md>] [--lesson-json <lesson.json>]
   cadl --help | --version
 ";
 
@@ -53,6 +61,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "ingest" => cmd_ingest(&args[1..]),
         "parse-log" => cmd_parse_log(&args[1..]),
+        "analyze" => cmd_analyze(&args[1..]),
         "reconstruct" => cmd_reconstruct(&args[1..]),
         "export-md" => cmd_export_md(&args[1..]),
         other => Err(format!(
@@ -71,6 +80,9 @@ struct ParsedArgs {
     title: Option<String>,
     allow_win1252: bool,
     no_filter: bool,
+    feature_graph: bool,
+    defects: bool,
+    all: bool,
 }
 
 fn parse_flags(args: &[String]) -> Result<ParsedArgs, String> {
@@ -99,6 +111,9 @@ fn parse_flags(args: &[String]) -> Result<ParsedArgs, String> {
             }
             "--allow-win1252" => parsed.allow_win1252 = true,
             "--no-filter" => parsed.no_filter = true,
+            "--feature-graph" => parsed.feature_graph = true,
+            "--defects" => parsed.defects = true,
+            "--all" => parsed.all = true,
             other => return Err(format!("unrecognized flag '{other}'")),
         }
         i += 1;
@@ -141,14 +156,29 @@ fn parse_options(no_filter: bool) -> ParserOptions {
     }
 }
 
-fn load_optional_scene(path: Option<&PathBuf>) -> Result<Option<GeometrySceneDto>, String> {
-    let Some(p) = path else {
-        return Ok(None);
-    };
-    let text = fs::read_to_string(p)
-        .map_err(|err| format!("failed to read scene '{}': {err}", p.display()))?;
-    let scene = GeometrySceneDto::from_json_str(&text).map_err(|err| err.to_string())?;
-    Ok(Some(scene))
+fn analyze_dxf_path(path: &Path, allow_win1252: bool) -> Result<GeometrySceneDto, String> {
+    let ingested =
+        ingest_dxf_file(path, &ingest_options(allow_win1252)).map_err(|err| err.to_string())?;
+    CivKitDxfAnalyzer::default()
+        .analyze(&ingested)
+        .map_err(|err| err.to_string())
+}
+
+fn load_scene_path(path: &Path) -> Result<GeometrySceneDto, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|err| format!("failed to read scene '{}': {err}", path.display()))?;
+    GeometrySceneDto::from_json_str(&text).map_err(|err| err.to_string())
+}
+
+fn resolve_optional_scene(opts: &ParsedArgs) -> Result<Option<GeometrySceneDto>, String> {
+    match (opts.dxf.as_deref(), opts.scene.as_deref()) {
+        (Some(_), Some(_)) => {
+            Err("pass either --dxf <path> or --scene <scene.json>, not both".to_owned())
+        }
+        (Some(dxf_path), None) => Ok(Some(analyze_dxf_path(dxf_path, opts.allow_win1252)?)),
+        (None, Some(scene_path)) => Ok(Some(load_scene_path(scene_path)?)),
+        (None, None) => Ok(None),
+    }
 }
 
 fn cmd_ingest(args: &[String]) -> Result<(), String> {
@@ -185,15 +215,47 @@ fn cmd_parse_log(args: &[String]) -> Result<(), String> {
     write_output(opts.out.as_ref(), &format!("{json}\n"))
 }
 
+fn cmd_analyze(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let scene = resolve_optional_scene(&opts)?.ok_or_else(|| {
+        "`cadl analyze` requires either --dxf <path> or --scene <scene.json>".to_owned()
+    })?;
+
+    let json = if opts.all || (opts.feature_graph && opts.defects) {
+        let feature_graph = FeatureGraphExtractor::default().extract(&scene);
+        let defects = DefectDetector::default().detect(&scene);
+        let bundle = serde_json::json!({
+            "schema": ANALYSIS_BUNDLE_SCHEMA_ID,
+            "schema_version": ANALYSIS_BUNDLE_SCHEMA_VERSION,
+            "scene": scene,
+            "feature_graph": feature_graph,
+            "defects": defects,
+        });
+        serde_json::to_string_pretty(&bundle)
+            .map_err(|err| format!("bundle serialization failed: {err}"))?
+    } else if opts.feature_graph {
+        let graph = FeatureGraphExtractor::default().extract(&scene);
+        graph.to_json_pretty().map_err(|err| err.to_string())?
+    } else if opts.defects {
+        let defects = DefectDetector::default().detect(&scene);
+        defects.to_json_pretty().map_err(|err| err.to_string())?
+    } else {
+        scene.to_json_pretty().map_err(|err| err.to_string())?
+    };
+
+    write_output(opts.out.as_ref(), &format!("{json}\n"))
+}
+
 fn cmd_reconstruct(args: &[String]) -> Result<(), String> {
     let opts = parse_flags(args)?;
     let log_path = opts
         .log
+        .as_ref()
         .ok_or_else(|| "`cadl reconstruct` requires --log <path>".to_owned())?;
-    let ingested = ingest_log_file(&log_path, &ingest_options(opts.allow_win1252))
+    let scene = resolve_optional_scene(&opts)?;
+    let ingested = ingest_log_file(log_path, &ingest_options(opts.allow_win1252))
         .map_err(|e| e.to_string())?;
     let transcript = parse_ingested_log(&ingested, &parse_options(opts.no_filter));
-    let scene = load_optional_scene(opts.scene.as_ref())?;
     let process = reconstruct_process(
         transcript.as_dto(),
         scene.as_ref(),
@@ -208,11 +270,12 @@ fn cmd_export_md(args: &[String]) -> Result<(), String> {
     let opts = parse_flags(args)?;
     let log_path = opts
         .log
+        .as_ref()
         .ok_or_else(|| "`cadl export-md` requires --log <path>".to_owned())?;
-    let ingested = ingest_log_file(&log_path, &ingest_options(opts.allow_win1252))
+    let scene = resolve_optional_scene(&opts)?;
+    let ingested = ingest_log_file(log_path, &ingest_options(opts.allow_win1252))
         .map_err(|e| e.to_string())?;
     let transcript = parse_ingested_log(&ingested, &parse_options(opts.no_filter));
-    let scene = load_optional_scene(opts.scene.as_ref())?;
     let process = reconstruct_process(
         transcript.as_dto(),
         scene.as_ref(),

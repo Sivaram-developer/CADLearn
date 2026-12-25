@@ -31,6 +31,8 @@ fn geometry_scene_round_trips_json_and_preserves_unknown_units() {
         off: Some(false),
         frozen: Some(false),
         color_raw: Some(7),
+        linetype: None,
+        lineweight: None,
     });
     scene.entities.push(EntitySummaryDto {
         handle: None,
@@ -51,6 +53,12 @@ fn geometry_scene_round_trips_json_and_preserves_unknown_units() {
         area: None,
         text_value: None,
         block_name: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: None,
     });
 
     let json = scene.to_json_pretty().expect("serialize valid scene");
@@ -81,6 +89,12 @@ fn geometry_scene_rejects_non_finite_and_schema_mismatch() {
         area: None,
         text_value: None,
         block_name: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: None,
     });
 
     let err = bad.validate().expect_err("NaN center must fail validation");

@@ -11,7 +11,7 @@ CADLearn follows a three-phase roadmap governed by *Evidence-Gated Development* 
 | **M2 — Real AutoCAD Calibration & CivKit Plug-in** | Phase 1B | Real AutoCAD 2027 (`R26.0`) `.LOG` + `.DXF` benchmark `s01` captured & calibrated (`autocad_verified: true`); additional captures & co-creator CivKit DXF backend pending | Active (s01 calibrated; CivKit DXF plug-in pending) |
 | **M3 — AI Strategy Gate** | End of Phase 1 | Evidence-based choice between (a) packed local AI, (b) external agent/MCP integration, or (c) pure deterministic mode | Planned |
 | **M4 — Desktop Application** | Phase 2 | Tauri 2 + React/TS desktop app (`apps/desktop/`) with editable Lesson IR and Markdown / HTML / PDF export | Planned |
-| **M5 — AutoCAD Guided Coach Plugin** | Phase 3 | Thin AutoCAD .NET (`net10.0`, C#) `PaletteSet` (`integrations/autocad/`) talking to local Rust engine for live step-by-step student coaching | Planned |
+| **M5 — AutoCAD Guided Coach Plugin** | Phase 3 | Thin AutoCAD .NET (`net10.0-windows` for `2026.1.2+`/`2027`; `net8.0-windows` for `2025`–`2026.1.1`, C#) `PaletteSet` (`integrations/autocad/`) talking to local Rust engine for live step-by-step student coaching | Planned |
 
 ---
 
@@ -52,5 +52,5 @@ Evaluate deterministic Markdown output on real benchmark sessions and choose:
 
 ## Phase 3 — AutoCAD Plugin & Interactive Guided Coach (`integrations/autocad/`)
 
-- Thin native AutoCAD .NET (`net10.0`, C#) `PaletteSet` plugin talking to the local Rust engine over localhost IPC.
+- Thin native AutoCAD .NET (`net10.0-windows` for AutoCAD `2026.1.2+`/`2027`; `net8.0-windows` for AutoCAD `2025`–`2026.1.1`, C#) `PaletteSet` plugin talking to the local Rust engine over localhost IPC. Independent `.LOG` + ASCII `.DXF` ingestion remains compatible with AutoCAD `2024–2027`.
 - **Guided Coach Mode (Read-Only by Default):** Student describes what they want to build -> CADL produces a verified step-by-step AutoCAD plan -> plugin observes live `CommandWillStart`, `CommandEnded`, `CommandCancelled`, and `ObjectAppended`/`ObjectModified` events -> Rust engine verifies each step against expected commands/tolerances and guides the student forward.

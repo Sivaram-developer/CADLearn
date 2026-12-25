@@ -20,7 +20,7 @@ CADLearn/
 ├── apps/
 │   └── desktop/                # Phase 2: Separate Tauri 2 + React/TypeScript workspace
 ├── integrations/
-│   └── autocad/                # Phase 3: Thin AutoCAD .NET (C#, net10.0) PaletteSet plugin
+│   └── autocad/                # Phase 3: Thin AutoCAD .NET (C#, net10.0-windows / net8.0-windows) bridges
 ├── docs/                       # Public architecture, engineering standards, API contracts
 ├── planning/                   # Public roadmap, scope, acceptance criteria, reference case index
 └── tests/fixtures/sessions/    # Real paired AutoCAD .LOG + ASCII .DXF benchmark sessions
@@ -51,4 +51,4 @@ flowchart LR
 ## 3. Phase 2 & Phase 3 Integration Surfaces
 
 - **Phase 2 (`apps/desktop/`):** Tauri 2 Rust backend imports `crates/cadl-*` directly in-process and exposes typed Tauri commands to a React/TypeScript editor/preview UI.
-- **Phase 3 (`integrations/autocad/`):** Thin AutoCAD .NET (`net10.0`, C#) `PaletteSet` plugin subscribes to live AutoCAD events (`CommandWillStart`, `CommandEnded`, `CommandCancelled`, `ObjectAppended`, `ObjectModified`) and streams normalized events to the local Rust CADL engine over localhost IPC. All verification rules and coaching logic live in Rust, keeping the AutoCAD plugin thin and auditable.
+- **Phase 3 (`integrations/autocad/`):** Thin AutoCAD .NET (C#) integration targeting the verified host CLR for both `acad.exe` and `accoreconsole.exe`: `net10.0-windows` for AutoCAD `2026.1.2+` and `2027` (`R26.0`, `AutoCAD.NET 26.0.x`), and `net8.0-windows` for AutoCAD `2025` (`R25.0`) through `2026.1.1`. AutoCAD `2024` (`R24.3`, `.NET Framework 4.8`) remains independently supported via `.LOG` + ASCII `.DXF` ingestion. Subscribes to live AutoCAD events (`CommandWillStart`, `CommandEnded`, `CommandCancelled`, `ObjectAppended`, `ObjectModified`) and streams normalized events to the local Rust CADL engine. All verification rules and coaching logic live in Rust, keeping the AutoCAD plugin thin and auditable.

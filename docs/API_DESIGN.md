@@ -9,7 +9,10 @@ Every layer boundary exposes versioned, self-describing JSON DTOs decoupled from
 | L1 | `cadl-ingest` | `cadl.ingest.session` | `1.0.0` | Implemented |
 | L1 (Error) | `cadl-ingest` | `cadl.ingest.error` | `1.0.0` | Implemented |
 | L2 | `cadl-log-parser` | `cadl.log_parser.transcript` | `1.0.0` | Implemented |
-| L3 | `cadl-analysis` | `cadl.analysis.geometry_scene` | `1.0.0` | Phase 1A Contract |
+| L3 | `cadl-analysis` | `cadl.analysis.geometry_scene` | `1.1.0` | Slice A Implemented (backward-compatible with `1.0.0` JSON) |
+| L3 | `cadl-analysis` | `cadl.analysis.feature_graph` | `1.0.0` | Slice A Implemented |
+| L3 | `cadl-analysis` | `cadl.analysis.defects` | `1.0.0` | Slice A Implemented |
+| L3 | `cadl-analysis` / CLI | `cadl.analysis.bundle` | `1.0.0` | Slice A Implemented |
 | L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.0.0` | Phase 1A Target |
 | L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.0.0` | Phase 1A Target |
 
@@ -46,5 +49,6 @@ pub trait DxfAnalyzer {
 
 - `cadl ingest --log <path> [--dxf <path>] [--out <json>]`
 - `cadl parse-log --log <path> [--allow-win1252] [--out <json>]`
-- `cadl reconstruct --log <path> [--scene <geometry_scene.json>] [--out <json>]`
-- `cadl export-md --log <path> [--scene <geometry_scene.json>] [--out <lesson.md>] [--lesson-json <lesson.json>]`
+- `cadl analyze (--dxf <path> | --scene <scene.json>) [--feature-graph] [--defects] [--all] [--out <json>]`
+- `cadl reconstruct --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <json>]`
+- `cadl export-md --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <lesson.md>] [--lesson-json <lesson.json>]`

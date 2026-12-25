@@ -8,7 +8,7 @@ CADL converts AutoCAD drawing sessions (command logs from `LOGFILEON` plus optio
 
 1. **Phase 1 — Core Engine (`crates/`):** Deterministic `.LOG` ingestion, AutoCAD CLI parsing, backend-agnostic DXF geometry contract (`DxfAnalyzer`), typed 2D process reconstruction, editable Lesson IR, deterministic no-AI Markdown export, and `cadl` CLI — culminating in an evidence-gated **AI Strategy Decision** (local AI / external AI agents / no AI).
 2. **Phase 2 — Desktop Application (`apps/desktop/`):** Tauri 2 + React/TypeScript desktop app calling the Rust engine in-process to inspect, filter, edit, and export lessons to Markdown, standalone HTML, and PDF.
-3. **Phase 3 — AutoCAD Plugin & Interactive Tutor (`integrations/autocad/`):** Thin AutoCAD .NET (`net10.0`, C#) docked `PaletteSet` in **Guided Coach** mode — students describe what they want to build and CADL verifies each step live as they draw.
+3. **Phase 3 — AutoCAD Plugin & Interactive Tutor (`integrations/autocad/`):** Thin AutoCAD .NET (`net10.0-windows` for AutoCAD `2026.1.2+`/`2027`; `net8.0-windows` for AutoCAD `2025`–`2026.1.1`, C#) docked `PaletteSet` in **Guided Coach** mode — students describe what they want to build and CADL verifies each step live as they draw. Independent `.LOG` and ASCII `.DXF` ingestion remains compatible with AutoCAD `2024–2027`.
 
 ## Workspace Layout
 
