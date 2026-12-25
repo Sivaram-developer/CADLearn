@@ -213,7 +213,17 @@ name = "cadl-docgen"
 version = "0.1.0"
 dependencies = [
  "cadl-analysis",
+ "cadl-explainer",
  "cadl-log-parser",
+ "cadl-reconstruct",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cadl-explainer"
+version = "0.1.0"
+dependencies = [
  "cadl-reconstruct",
  "serde",
  "serde_json",

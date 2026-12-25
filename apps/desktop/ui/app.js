@@ -26,6 +26,7 @@ const state = {
   playTimer: null,
   playSpeed: 1,
   timelineIndex: -1,
+  timelineActive: false,
   timelineIncludeFiltered: false,
   checkpointDiff: null,
   searchQuery: "",
@@ -256,6 +257,7 @@ async function loadSession(logPath, dxfPath, preserveEdits = false) {
     if (!preserveEdits) {
       state.svgZoom = 1.0;
       state.timelineIndex = -1;
+      state.timelineActive = false;
       state.checkpointDiff = null;
       stopPlayback();
     }
@@ -287,6 +289,7 @@ async function loadSampleSession() {
     state.selectedStepId = firstActive?.step_id ?? null;
     state.svgZoom = 1.0;
     state.timelineIndex = -1;
+    state.timelineActive = false;
     state.checkpointDiff = null;
     stopPlayback();
     setDirty(false);
@@ -528,6 +531,12 @@ function activateRightTab(tabName) {
   });
 }
 
+function syncTimelineToSelection() {
+  const tlIdx = getTimelineSteps().findIndex((s) => s.step_id === state.selectedStepId);
+  if (tlIdx >= 0) state.timelineIndex = tlIdx;
+  renderTimeline();
+}
+
 function jumpToLog(step) {
   if (state.rightCollapsed) {
     state.rightCollapsed = false;
@@ -535,6 +544,8 @@ function jumpToLog(step) {
     persistPrefs();
   }
   state.selectedStepId = step.step_id;
+  state.timelineActive = false;
+  syncTimelineToSelection();
   activateRightTab("log");
   highlightSelectedStep();
 }
@@ -649,9 +660,8 @@ function renderStepCard(step, displayNum) {
   card.addEventListener("click", (ev) => {
     if (ev.target.closest("button, textarea, input, select")) return;
     state.selectedStepId = step.step_id;
-    const tlIdx = getTimelineSteps().findIndex((s) => s.step_id === step.step_id);
-    if (tlIdx >= 0) state.timelineIndex = tlIdx;
-    renderTimeline();
+    state.timelineActive = false;
+    syncTimelineToSelection();
     highlightSelectedStep();
   });
 
@@ -987,6 +997,8 @@ function renderSvg() {
       const curPos = owning.indexOf(state.selectedStepId);
       const nextStepId = owning[(curPos + 1) % owning.length];
       state.selectedStepId = nextStepId;
+      state.timelineActive = false;
+      syncTimelineToSelection();
       highlightSelectedStep();
       const card = el.stepsContainer.querySelector(`.step-card[data-step-id="${nextStepId}"]`);
       if (card) card.scrollIntoView({ block: "nearest", behavior: "auto" });
@@ -1175,7 +1187,7 @@ function highlightSelectedStep() {
   const candHandles = new Set(state.payload.candidate_handles?.[state.selectedStepId] || []);
   const tlSteps = getTimelineSteps();
   const revealedHandles = new Set();
-  const useCumulative = state.timelineIndex >= 0 && tlSteps.length > 0;
+  const useCumulative = state.timelineActive && state.timelineIndex >= 0 && tlSteps.length > 0;
   if (useCumulative) {
     for (let i = 0; i <= Math.min(state.timelineIndex, tlSteps.length - 1); i += 1) {
       const sid = tlSteps[i].step_id;
@@ -1252,6 +1264,7 @@ function renderTimeline() {
 function setTimelineStep(idx) {
   const steps = getTimelineSteps();
   if (!steps.length) return;
+  state.timelineActive = true;
   state.timelineIndex = Math.min(steps.length - 1, Math.max(0, idx));
   const cur = steps[state.timelineIndex];
   state.selectedStepId = cur.step_id;
@@ -1729,6 +1742,8 @@ function wireEvents() {
       if (nextIdx >= 0 && cards[nextIdx]) {
         e.preventDefault();
         state.selectedStepId = cards[nextIdx].dataset.stepId;
+        state.timelineActive = false;
+        syncTimelineToSelection();
         highlightSelectedStep();
         cards[nextIdx].scrollIntoView({ block: "nearest" });
       }
