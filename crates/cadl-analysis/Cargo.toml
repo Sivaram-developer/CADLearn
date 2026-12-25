@@ -12,6 +12,8 @@ publish.workspace = true
 
 [dependencies]
 cadl-ingest.workspace = true
+civkit-drawing.workspace = true
+civkit-geometry.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

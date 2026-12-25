@@ -7,18 +7,23 @@
 //! - Define the [`DxfAnalyzer`] trait boundary so any DXF reader backend (such as CivKit)
 //!   can plug in cleanly without changing `cadl-ingest`, `cadl-log-parser`, `cadl-reconstruct`,
 //!   or `cadl-docgen`.
-//! - Provide [`NullDxfAnalyzer`] when running in `.LOG`-only mode before a DXF backend is wired.
+//! - Provide [`CivKitDxfAnalyzer`] backed by the vendored Apache-2.0 CivKit DXF reader crates
+//!   and [`NullDxfAnalyzer`] when running in `.LOG`-only mode.
 //!
 //! # Boundaries
 //! - Upstream: Layer 1 (`cadl-ingest`).
 //! - Downstream: Layer 4 (`cadl-reconstruct`) and Layer 6 (`cadl-docgen`).
 //! - Purely deterministic; makes no AI or network calls.
 
+mod bbox;
+mod civkit;
 pub mod dto;
 
 use std::fmt;
 
 use cadl_ingest::IngestedDxf;
+
+pub use civkit::CivKitDxfAnalyzer;
 
 pub use dto::{
     AnalysisDiagnosticDto, AnalysisDiagnosticSeverity, BBox2Dto, BlockSummaryDto, EntitySummaryDto,
