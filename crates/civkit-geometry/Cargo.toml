@@ -1,0 +1,20 @@
+# Provenance: Claude Opus 5.5 (claude-opus-5-5) · first drafted 2026-11-25 10:54 IST · last edited 2026-11-25 18:37 IST
+# Modified 2026-12-21 for CADL migration: explicit crate-level Apache-2.0 metadata retaining upstream attribution.
+[package]
+name = "civkit-geometry"
+description = "CivKit geometry: 2D/3D primitives and algorithms"
+version = "0.3.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+repository = "https://github.com/gowtham-sivarajan/civkit"
+authors = ["CivKit contributors"]
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

@@ -3,6 +3,8 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/civkit-geometry",
+    "crates/civkit-drawing",
     "crates/cadl-ingest",
     "crates/cadl-log-parser",
     "crates/cadl-analysis",
@@ -10,6 +12,9 @@ members = [
     "crates/cadl-explainer",
     "crates/cadl-docgen",
     "crates/cadl-cli",
+]
+exclude = [
+    "crates/civkit-drawing/fuzz",
 ]
 
 [workspace.package]
@@ -22,6 +27,8 @@ repository = "https://github.com/Sivaram-developer/CADLearn"
 publish = false
 
 [workspace.dependencies]
+civkit-geometry = { path = "crates/civkit-geometry" }
+civkit-drawing = { path = "crates/civkit-drawing" }
 cadl-ingest = { path = "crates/cadl-ingest" }
 cadl-log-parser = { path = "crates/cadl-log-parser" }
 cadl-analysis = { path = "crates/cadl-analysis" }
