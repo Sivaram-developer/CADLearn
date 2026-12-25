@@ -13,11 +13,6 @@ pub const COACH_PLAN_SCHEMA_ID: &str = "cadl.coach.plan";
 /// Schema version for guided-coach plans.
 pub const COACH_PLAN_SCHEMA_VERSION: &str = "1.0.0";
 
-/// Schema identifier for normalized live CAD events.
-pub const COACH_EVENT_SCHEMA_ID: &str = "cadl.coach.event";
-/// Schema version for live CAD events.
-pub const COACH_EVENT_SCHEMA_VERSION: &str = "1.0.0";
-
 /// Schema identifier for coaching feedback responses.
 pub const COACH_FEEDBACK_SCHEMA_ID: &str = "cadl.coach.feedback";
 /// Schema version for coaching feedback responses.
