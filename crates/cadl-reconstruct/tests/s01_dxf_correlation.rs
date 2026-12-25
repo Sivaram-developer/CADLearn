@@ -86,6 +86,63 @@ fn correlates_real_autocad_2027_s01_dxf_with_session_log() {
         assert!(step.geometry_matches[0].entity_handle.is_some());
     }
 
+    // Both closed PLINEs (outer 160x100 rect and arc-mode slot) match their DXF LWPOLYLINEs.
+    let pline_matches: Vec<_> = process
+        .steps
+        .iter()
+        .filter(|s| {
+            s.lifecycle == StepLifecycle::Active
+                && matches!(s.operation, TypedOperation::Pline { .. })
+        })
+        .collect();
+    assert_eq!(pline_matches.len(), 2);
+    for step in pline_matches {
+        assert_eq!(step.geometry_matches.len(), 1);
+        assert_eq!(step.geometry_matches[0].entity_type, "LWPOLYLINE");
+        assert!(step.geometry_matches[0].entity_handle.is_some());
+    }
+
+    // 3-point ARC, ANSI31 HATCH, and DIMLINEAR=160 each match their DXF entities.
+    for (label, expected_type, pred) in [
+        (
+            "ARC",
+            "ARC",
+            (|op: &TypedOperation| matches!(op, TypedOperation::Arc { .. }))
+                as fn(&TypedOperation) -> bool,
+        ),
+        (
+            "HATCH",
+            "HATCH",
+            (|op: &TypedOperation| matches!(op, TypedOperation::Hatch { .. }))
+                as fn(&TypedOperation) -> bool,
+        ),
+        (
+            "DIMENSION",
+            "DIMENSION",
+            (|op: &TypedOperation| matches!(op, TypedOperation::Dimension { .. }))
+                as fn(&TypedOperation) -> bool,
+        ),
+    ] {
+        let step = process
+            .steps
+            .iter()
+            .find(|s| s.lifecycle == StepLifecycle::Active && pred(&s.operation))
+            .unwrap_or_else(|| panic!("active {label} step present"));
+        assert_eq!(step.geometry_matches.len(), 1, "{label} match count");
+        assert_eq!(step.geometry_matches[0].entity_type, expected_type);
+        assert!(step.geometry_matches[0].entity_handle.is_some());
+    }
+
+    // All 11 model-space entities in s01 drawing.dxf are accounted for (zero unmatched DXF entities).
+    assert!(
+        !process
+            .gaps
+            .iter()
+            .any(|g| g.code == "DXF_ENTITY_WITHOUT_LOG_MATCH"),
+        "expected all 11 supported s01 DXF entities to correlate: {:?}",
+        process.gaps
+    );
+
     // Re-running reconstruction yields byte-identical JSON.
     let process_repeat =
         reconstruct_process(&transcript, Some(&scene), &ReconstructOptions::default());

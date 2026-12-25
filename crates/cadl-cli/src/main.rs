@@ -8,20 +8,23 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use cadl_analysis::GeometrySceneDto;
+use cadl_analysis::{CivKitDxfAnalyzer, DxfAnalyzer, GeometrySceneDto};
 use cadl_docgen::{LessonBuildOptions, MarkdownOptions, build_lesson, render_markdown};
-use cadl_ingest::{IngestOptions, SessionRequest, ingest_log_file, ingest_session_with_assets};
+use cadl_ingest::{
+    IngestOptions, SessionRequest, ingest_dxf_file, ingest_log_file, ingest_session_with_assets,
+};
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingested_log};
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
 
 const USAGE: &str = "\
-cadl — CADLearn deterministic AutoCAD command-log engine CLI
+cadl — CADLearn deterministic AutoCAD command-log and DXF engine CLI
 
 USAGE:
   cadl ingest --log <path> [--dxf <path>] [--allow-win1252] [--out <json>]
   cadl parse-log --log <path> [--allow-win1252] [--no-filter] [--out <json>]
-  cadl reconstruct --log <path> [--scene <scene.json>] [--allow-win1252] [--no-filter] [--out <json>]
-  cadl export-md --log <path> [--scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <lesson.md>] [--lesson-json <lesson.json>]
+  cadl analyze-dxf --dxf <path> [--out <scene.json>]
+  cadl reconstruct --log <path> [--dxf <path> | --scene <scene.json>] [--allow-win1252] [--no-filter] [--out <json>]
+  cadl export-md --log <path> [--dxf <path> | --scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <lesson.md>] [--lesson-json <lesson.json>]
   cadl --help | --version
 ";
 
@@ -53,6 +56,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "ingest" => cmd_ingest(&args[1..]),
         "parse-log" => cmd_parse_log(&args[1..]),
+        "analyze-dxf" => cmd_analyze_dxf(&args[1..]),
         "reconstruct" => cmd_reconstruct(&args[1..]),
         "export-md" => cmd_export_md(&args[1..]),
         other => Err(format!(
@@ -141,14 +145,43 @@ fn parse_options(no_filter: bool) -> ParserOptions {
     }
 }
 
-fn load_optional_scene(path: Option<&PathBuf>) -> Result<Option<GeometrySceneDto>, String> {
-    let Some(p) = path else {
+fn load_optional_scene(
+    dxf_path: Option<&PathBuf>,
+    scene_path: Option<&PathBuf>,
+    allow_win1252: bool,
+) -> Result<Option<GeometrySceneDto>, String> {
+    if dxf_path.is_some() && scene_path.is_some() {
+        return Err("pass either --dxf <path> or --scene <scene.json>, not both".to_owned());
+    }
+    if let Some(p) = dxf_path {
+        let ingested =
+            ingest_dxf_file(p, &ingest_options(allow_win1252)).map_err(|e| e.to_string())?;
+        let scene = CivKitDxfAnalyzer::default()
+            .analyze(&ingested)
+            .map_err(|e| e.to_string())?;
+        return Ok(Some(scene));
+    }
+    let Some(p) = scene_path else {
         return Ok(None);
     };
     let text = fs::read_to_string(p)
         .map_err(|err| format!("failed to read scene '{}': {err}", p.display()))?;
     let scene = GeometrySceneDto::from_json_str(&text).map_err(|err| err.to_string())?;
     Ok(Some(scene))
+}
+
+fn cmd_analyze_dxf(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let dxf_path = opts
+        .dxf
+        .ok_or_else(|| "`cadl analyze-dxf` requires --dxf <path>".to_owned())?;
+    let ingested = ingest_dxf_file(&dxf_path, &ingest_options(opts.allow_win1252))
+        .map_err(|e| e.to_string())?;
+    let scene = CivKitDxfAnalyzer::default()
+        .analyze(&ingested)
+        .map_err(|e| e.to_string())?;
+    let json = scene.to_json_pretty().map_err(|e| e.to_string())?;
+    write_output(opts.out.as_ref(), &format!("{json}\n"))
 }
 
 fn cmd_ingest(args: &[String]) -> Result<(), String> {
@@ -193,7 +226,7 @@ fn cmd_reconstruct(args: &[String]) -> Result<(), String> {
     let ingested = ingest_log_file(&log_path, &ingest_options(opts.allow_win1252))
         .map_err(|e| e.to_string())?;
     let transcript = parse_ingested_log(&ingested, &parse_options(opts.no_filter));
-    let scene = load_optional_scene(opts.scene.as_ref())?;
+    let scene = load_optional_scene(opts.dxf.as_ref(), opts.scene.as_ref(), opts.allow_win1252)?;
     let process = reconstruct_process(
         transcript.as_dto(),
         scene.as_ref(),
@@ -212,7 +245,7 @@ fn cmd_export_md(args: &[String]) -> Result<(), String> {
     let ingested = ingest_log_file(&log_path, &ingest_options(opts.allow_win1252))
         .map_err(|e| e.to_string())?;
     let transcript = parse_ingested_log(&ingested, &parse_options(opts.no_filter));
-    let scene = load_optional_scene(opts.scene.as_ref())?;
+    let scene = load_optional_scene(opts.dxf.as_ref(), opts.scene.as_ref(), opts.allow_win1252)?;
     let process = reconstruct_process(
         transcript.as_dto(),
         scene.as_ref(),

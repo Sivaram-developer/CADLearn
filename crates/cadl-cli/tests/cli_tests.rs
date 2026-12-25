@@ -82,3 +82,58 @@ fn cli_rejects_unknown_subcommand_and_missing_required_flags() {
         .expect("run cadl parse-log without --log");
     assert!(!out2.status.success());
 }
+
+#[test]
+fn cli_paired_log_and_dxf_correlation_on_real_autocad_2027_s01() {
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/sessions/s01_autocad2027_2d_plate");
+    let log_path = base.join("session.log");
+    let dxf_path = base.join("drawing.dxf");
+
+    // 1. analyze-dxf -> valid GeometrySceneDto JSON
+    let dxf_out = Command::new(cadl_bin())
+        .args(["analyze-dxf", "--dxf"])
+        .arg(&dxf_path)
+        .output()
+        .expect("run cadl analyze-dxf");
+    assert!(
+        dxf_out.status.success(),
+        "analyze-dxf failed: {}",
+        String::from_utf8_lossy(&dxf_out.stderr)
+    );
+    let scene_json: serde_json::Value =
+        serde_json::from_slice(&dxf_out.stdout).expect("valid scene json");
+    assert_eq!(scene_json["schema"], "cadl.analysis.geometry_scene");
+    assert_eq!(scene_json["backend"], "civkit");
+
+    // 2. export-md with --log and --dxf -> correlated Markdown with verified DXF geometry
+    let md_out = Command::new(cadl_bin())
+        .args(["export-md", "--log"])
+        .arg(&log_path)
+        .arg("--dxf")
+        .arg(&dxf_path)
+        .output()
+        .expect("run cadl export-md with --dxf");
+    assert!(
+        md_out.status.success(),
+        "export-md --dxf failed: {}",
+        String::from_utf8_lossy(&md_out.stderr)
+    );
+    let md = String::from_utf8_lossy(&md_out.stdout);
+    assert!(md.contains("Correlated with DXF geometry scene"));
+    assert!(md.contains("**Verified DXF Geometry:**"));
+    assert!(!md.contains("DXF_NOT_PROVIDED"));
+    assert!(!md.contains("DXF_ENTITY_WITHOUT_LOG_MATCH"));
+
+    // 3. Reject passing both --dxf and --scene together
+    let conflict = Command::new(cadl_bin())
+        .args(["reconstruct", "--log"])
+        .arg(&log_path)
+        .arg("--dxf")
+        .arg(&dxf_path)
+        .arg("--scene")
+        .arg(&dxf_path)
+        .output()
+        .expect("run conflicting flags");
+    assert!(!conflict.status.success());
+}

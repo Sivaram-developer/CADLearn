@@ -46,5 +46,6 @@ pub trait DxfAnalyzer {
 
 - `cadl ingest --log <path> [--dxf <path>] [--out <json>]`
 - `cadl parse-log --log <path> [--allow-win1252] [--out <json>]`
-- `cadl reconstruct --log <path> [--scene <geometry_scene.json>] [--out <json>]`
-- `cadl export-md --log <path> [--scene <geometry_scene.json>] [--out <lesson.md>] [--lesson-json <lesson.json>]`
+- `cadl analyze-dxf --dxf <path> [--out <scene.json>]`
+- `cadl reconstruct --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <json>]`
+- `cadl export-md --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <lesson.md>] [--lesson-json <lesson.json>]`
