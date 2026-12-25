@@ -8,6 +8,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod coach;
+
 use cadl_analysis::{CivKitDxfAnalyzer, DxfAnalyzer, GeometrySceneDto};
 use cadl_docgen::{
     HtmlOptions, LessonBuildOptions, MarkdownOptions, build_lesson, render_html, render_markdown,
@@ -28,6 +30,9 @@ USAGE:
   cadl reconstruct --log <path> [--dxf <path> | --scene <scene.json>] [--allow-win1252] [--no-filter] [--out <json>]
   cadl export-md --log <path> [--dxf <path> | --scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <lesson.md>] [--lesson-json <lesson.json>]
   cadl export-html --log <path> [--dxf <path> | --scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <lesson.html>] [--lesson-json <lesson.json>]
+  cadl coach-plan --log <path> [--dxf <path> | --scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <plan.json>]
+  cadl coach-verify --plan <plan.json> --events <events.jsonl> [--out <feedback.jsonl>]
+  cadl coach-stdio --plan <plan.json>
   cadl --help | --version
 ";
 
@@ -63,6 +68,9 @@ fn run(args: &[String]) -> Result<(), String> {
         "reconstruct" => cmd_reconstruct(&args[1..]),
         "export-md" => cmd_export_md(&args[1..]),
         "export-html" => cmd_export_html(&args[1..]),
+        "coach-plan" => cmd_coach_plan(&args[1..]),
+        "coach-verify" => cmd_coach_verify(&args[1..]),
+        "coach-stdio" => cmd_coach_stdio(&args[1..]),
         other => Err(format!(
             "unknown subcommand '{other}'. Run `cadl --help` for usage."
         )),
@@ -74,6 +82,8 @@ struct ParsedArgs {
     log: Option<PathBuf>,
     dxf: Option<PathBuf>,
     scene: Option<PathBuf>,
+    plan: Option<PathBuf>,
+    events: Option<PathBuf>,
     out: Option<PathBuf>,
     lesson_json: Option<PathBuf>,
     title: Option<String>,
@@ -94,6 +104,12 @@ fn parse_flags(args: &[String]) -> Result<ParsedArgs, String> {
             }
             "--scene" => {
                 parsed.scene = Some(PathBuf::from(next_value(args, &mut i, "--scene")?));
+            }
+            "--plan" => {
+                parsed.plan = Some(PathBuf::from(next_value(args, &mut i, "--plan")?));
+            }
+            "--events" => {
+                parsed.events = Some(PathBuf::from(next_value(args, &mut i, "--events")?));
             }
             "--out" => {
                 parsed.out = Some(PathBuf::from(next_value(args, &mut i, "--out")?));
@@ -282,4 +298,63 @@ fn cmd_export_doc(args: &[String], as_html: bool) -> Result<(), String> {
         render_markdown(&lesson, &MarkdownOptions::default())
     };
     write_output(opts.out.as_ref(), &rendered)
+}
+
+fn cmd_coach_plan(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let log_path = opts
+        .log
+        .ok_or_else(|| "`cadl coach-plan` requires --log <path>".to_owned())?;
+    let ingested = ingest_log_file(&log_path, &ingest_options(opts.allow_win1252))
+        .map_err(|e| e.to_string())?;
+    let transcript = parse_ingested_log(&ingested, &parse_options(opts.no_filter));
+    let scene = load_optional_scene(opts.dxf.as_ref(), opts.scene.as_ref(), opts.allow_win1252)?;
+    let process = reconstruct_process(
+        transcript.as_dto(),
+        scene.as_ref(),
+        &ReconstructOptions::default(),
+    );
+    let plan = coach::build_coach_plan(&process, opts.title);
+    let json = serde_json::to_string_pretty(&plan)
+        .map_err(|err| format!("coach plan serialization failed: {err}"))?;
+    write_output(opts.out.as_ref(), &format!("{json}\n"))
+}
+
+fn load_coach_plan(path: &PathBuf) -> Result<coach::CoachPlanDto, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|err| format!("failed to read coach plan '{}': {err}", path.display()))?;
+    let plan: coach::CoachPlanDto = serde_json::from_str(&text)
+        .map_err(|err| format!("invalid coach plan '{}': {err}", path.display()))?;
+    if plan.schema != coach::COACH_PLAN_SCHEMA_ID {
+        return Err(format!(
+            "unsupported coach plan schema '{}'; expected '{}'",
+            plan.schema,
+            coach::COACH_PLAN_SCHEMA_ID
+        ));
+    }
+    Ok(plan)
+}
+
+fn cmd_coach_verify(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let plan_path = opts
+        .plan
+        .ok_or_else(|| "`cadl coach-verify` requires --plan <plan.json>".to_owned())?;
+    let events_path = opts
+        .events
+        .ok_or_else(|| "`cadl coach-verify` requires --events <events.jsonl>".to_owned())?;
+    let plan = load_coach_plan(&plan_path)?;
+    let events_text = fs::read_to_string(&events_path)
+        .map_err(|err| format!("failed to read events '{}': {err}", events_path.display()))?;
+    let feedback_jsonl = coach::replay_events_jsonl(&plan, &events_text)?;
+    write_output(opts.out.as_ref(), &feedback_jsonl)
+}
+
+fn cmd_coach_stdio(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let plan_path = opts
+        .plan
+        .ok_or_else(|| "`cadl coach-stdio` requires --plan <plan.json>".to_owned())?;
+    let plan = load_coach_plan(&plan_path)?;
+    coach::run_stdio_loop(&plan)
 }
