@@ -1,12 +1,14 @@
 // CADLearn Desktop Studio — zero-build vanilla ES module controller.
-// Communicates solely with in-process Rust Tauri 2 commands via window.__TAURI__.
+// Talks exclusively to in-process Rust Tauri 2 commands via window.__TAURI__.
 
 const tauriCore = window.__TAURI__?.core;
 const tauriEvent = window.__TAURI__?.event;
+const tauriWindow = window.__TAURI__?.window;
 
 const state = {
-  payload: null,            // DesktopSessionPayload from Rust
-  selectedStepId: null,     // Currently inspected step_id
+  payload: null,              // DesktopSessionPayload (or lesson-only payload from Open .JSON)
+  selectedStepId: null,
+  dirty: false,
   useDefaultFilter: true,
   allowWin1252: false,
   excludeCommands: new Set(),
@@ -14,13 +16,31 @@ const state = {
   showHiddenInEditor: true,
   showEpistemicBadges: true,
   includeAppendix: true,
-  previewMode: "html",      // "html" | "md"
+  previewMode: "html",
   svgZoom: 1.0,
+  searchQuery: "",
   lastExports: null,
   previewTimer: null,
+  prefs: null,
+  // Manual overrides preserved across non-destructive command filter reloads.
+  manualEdits: emptyManualEdits(),
 };
 
+function emptyManualEdits() {
+  return {
+    title: null,
+    subtitle: undefined,
+    sectionTitles: new Map(),
+    notes: new Map(),
+    visibleOverrides: new Map(),
+    displayOrder: new Map(),
+    attachments: new Map(),
+  };
+}
+
 const el = {
+  workspace: document.getElementById("workspace"),
+  dirtyIndicator: document.getElementById("dirty-indicator"),
   statusBar: document.getElementById("status-bar"),
   dropzone: document.getElementById("dropzone"),
   metaLog: document.getElementById("meta-log"),
@@ -38,6 +58,10 @@ const el = {
   gapsList: document.getElementById("gaps-list"),
   editorEmpty: document.getElementById("editor-empty"),
   editorContent: document.getElementById("editor-content"),
+  recentWrap: document.getElementById("recent-session-wrap"),
+  btnRestoreRecent: document.getElementById("btn-restore-recent"),
+  inpSearch: document.getElementById("inp-search"),
+  searchCount: document.getElementById("search-count"),
   inpTitle: document.getElementById("inp-title"),
   inpSubtitle: document.getElementById("inp-subtitle"),
   stepsContainer: document.getElementById("steps-container"),
@@ -45,6 +69,7 @@ const el = {
   svgStage: document.getElementById("svg-stage"),
   svgHover: document.getElementById("svg-hover"),
   logInfo: document.getElementById("log-info"),
+  logMatchInfo: document.getElementById("log-match-info"),
   rawLogViewer: document.getElementById("raw-log-viewer"),
   htmlPreviewFrame: document.getElementById("html-preview-frame"),
   mdPreviewPre: document.getElementById("md-preview-pre"),
@@ -53,6 +78,8 @@ const el = {
   btnExportHtml: document.getElementById("btn-export-html"),
   btnExportJson: document.getElementById("btn-export-json"),
   btnPrintPdf: document.getElementById("btn-print-pdf"),
+  splitterLeft: document.getElementById("splitter-left"),
+  splitterRight: document.getElementById("splitter-right"),
 };
 
 function setStatus(message, tone = "") {
@@ -60,40 +87,107 @@ function setStatus(message, tone = "") {
   el.statusBar.className = tone ? `status-bar ${tone}` : "status-bar";
 }
 
+function setDirty(flag) {
+  state.dirty = flag;
+  el.dirtyIndicator.classList.toggle("hidden", !flag);
+}
+
 async function invoke(cmd, args = {}) {
   if (!tauriCore?.invoke) {
-    throw new Error("Tauri runtime unavailable. Launch this UI via `cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml`.");
+    throw new Error("Tauri runtime unavailable. Run `cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml`.");
   }
   return tauriCore.invoke(cmd, args);
 }
 
-function captureInstructorEdits() {
-  if (!state.payload?.lesson) return null;
-  const notes = new Map();
-  for (const s of state.payload.lesson.steps) {
-    if (s.instructor_note) notes.set(s.step_id, s.instructor_note);
+async function confirmDiscardIfDirty(actionLabel) {
+  if (!state.dirty) return true;
+  try {
+    return await invoke("confirm_discard_cmd", {
+      message: `Discard unsaved edits before ${actionLabel}?`,
+    });
+  } catch {
+    return window.confirm(`Discard unsaved edits before ${actionLabel}?`);
   }
-  return {
-    title: state.payload.lesson.title,
-    subtitle: state.payload.lesson.subtitle,
-    notes,
-  };
 }
 
-function reapplyInstructorEdits(saved) {
-  if (!saved || !state.payload?.lesson) return;
-  state.payload.lesson.title = saved.title;
-  state.payload.lesson.subtitle = saved.subtitle;
-  for (const step of state.payload.lesson.steps) {
-    if (saved.notes.has(step.step_id)) {
-      step.instructor_note = saved.notes.get(step.step_id);
+function applyManualEditsToLesson(lesson) {
+  const m = state.manualEdits;
+  if (m.title !== null) lesson.title = m.title;
+  if (m.subtitle !== undefined) lesson.subtitle = m.subtitle;
+  for (const sec of lesson.sections) {
+    if (m.sectionTitles.has(sec.section_id)) {
+      sec.title = m.sectionTitles.get(sec.section_id);
+    }
+  }
+  for (const step of lesson.steps) {
+    if (m.notes.has(step.step_id)) {
+      step.instructor_note = m.notes.get(step.step_id);
+    }
+    if (m.visibleOverrides.has(step.step_id)) {
+      step.visible = m.visibleOverrides.get(step.step_id);
+    }
+    if (m.displayOrder.has(step.step_id)) {
+      step.display_order = m.displayOrder.get(step.step_id);
+    }
+    if (m.attachments.has(step.step_id)) {
+      step.attachments = m.attachments.get(step.step_id);
     }
   }
 }
 
+function applyPaneWidths(leftW, rightW) {
+  const l = Math.min(420, Math.max(220, Math.round(leftW)));
+  const r = Math.min(640, Math.max(300, Math.round(rightW)));
+  document.documentElement.style.setProperty("--pane-left-w", `${l}px`);
+  document.documentElement.style.setProperty("--pane-right-w", `${r}px`);
+  if (state.prefs) {
+    state.prefs.pane_left_w = l;
+    state.prefs.pane_right_w = r;
+  }
+}
+
+function persistPrefs() {
+  if (!tauriCore?.invoke) return;
+  const prefs = {
+    last_log_path: state.payload?.log_path || state.prefs?.last_log_path || null,
+    last_dxf_path: state.payload?.dxf_path || state.prefs?.last_dxf_path || null,
+    last_lesson_path: state.prefs?.last_lesson_path || null,
+    pane_left_w: state.prefs?.pane_left_w ?? 272,
+    pane_right_w: state.prefs?.pane_right_w ?? 440,
+    use_default_filter: state.useDefaultFilter,
+    show_epistemic_badges: state.showEpistemicBadges,
+    include_non_active_appendix: state.includeAppendix,
+  };
+  state.prefs = prefs;
+  invoke("save_prefs_cmd", { prefs }).catch(() => {});
+}
+
+async function initPrefs() {
+  if (!tauriCore?.invoke) return;
+  try {
+    const prefs = await invoke("load_prefs_cmd");
+    state.prefs = prefs;
+    state.useDefaultFilter = prefs.use_default_filter;
+    state.showEpistemicBadges = prefs.show_epistemic_badges;
+    state.includeAppendix = prefs.include_non_active_appendix;
+    el.chkDefaultFilter.checked = state.useDefaultFilter;
+    el.chkBadges.checked = state.showEpistemicBadges;
+    el.chkAppendix.checked = state.includeAppendix;
+    applyPaneWidths(prefs.pane_left_w, prefs.pane_right_w);
+    if (prefs.last_log_path) {
+      el.recentWrap.classList.remove("hidden");
+      const base = prefs.last_log_path.split(/[\\/]/).pop();
+      el.btnRestoreRecent.textContent = base || prefs.last_log_path;
+      el.btnRestoreRecent.title = prefs.last_log_path;
+    }
+  } catch {
+    // Ignore missing/unreadable prefs on first launch.
+  }
+}
+
 async function loadSession(logPath, dxfPath, preserveEdits = false) {
-  const saved = preserveEdits ? captureInstructorEdits() : null;
-  setStatus(`Loading session: ${logPath}...`);
+  if (!preserveEdits && !(await confirmDiscardIfDirty("opening another session"))) return;
+  setStatus(`Loading session: ${logPath}`);
   try {
     const payload = await invoke("load_session_cmd", {
       request: {
@@ -105,16 +199,24 @@ async function loadSession(logPath, dxfPath, preserveEdits = false) {
         allow_win1252: state.allowWin1252,
       },
     });
+    if (!preserveEdits) {
+      state.manualEdits = emptyManualEdits();
+      setDirty(false);
+    } else {
+      applyManualEditsToLesson(payload.lesson);
+    }
     state.payload = payload;
-    reapplyInstructorEdits(saved);
+    const prevSelected = preserveEdits ? state.selectedStepId : null;
+    const keepSelected = prevSelected && payload.lesson.steps.some((s) => s.step_id === prevSelected);
     const firstActive = payload.lesson.steps.find((s) => s.visible) || payload.lesson.steps[0];
-    state.selectedStepId = firstActive ? firstActive.step_id : null;
-    state.svgZoom = 1.0;
+    state.selectedStepId = keepSelected ? prevSelected : (firstActive?.step_id ?? null);
+    if (!preserveEdits) state.svgZoom = 1.0;
     renderAll();
     await refreshExports();
+    persistPrefs();
     setStatus(
       `Loaded ${payload.lesson.steps.length} steps` +
-        (payload.scene ? ` · ${payload.scene.entities.length} DXF entities correlated` : " · command-log only"),
+        (payload.scene ? ` · ${payload.scene.entities.length} DXF entities correlated` : " · command log only"),
       "ok"
     );
   } catch (err) {
@@ -123,25 +225,59 @@ async function loadSession(logPath, dxfPath, preserveEdits = false) {
 }
 
 async function loadSampleSession() {
-  setStatus("Loading bundled AutoCAD 2027 s01 sample...");
+  if (!(await confirmDiscardIfDirty("loading the sample"))) return;
+  setStatus("Loading AutoCAD 2027 s01 sample");
   try {
     const payload = await invoke("load_sample_session_cmd");
-    state.payload = payload;
+    state.manualEdits = emptyManualEdits();
     state.useDefaultFilter = true;
     state.excludeCommands.clear();
     state.includeCommands.clear();
     el.chkDefaultFilter.checked = true;
+    state.payload = payload;
     const firstActive = payload.lesson.steps.find((s) => s.visible) || payload.lesson.steps[0];
-    state.selectedStepId = firstActive ? firstActive.step_id : null;
+    state.selectedStepId = firstActive?.step_id ?? null;
     state.svgZoom = 1.0;
+    setDirty(false);
     renderAll();
     await refreshExports();
     setStatus(
-      `Loaded real AutoCAD 2027 sample (${payload.lesson.steps.length} steps, ${payload.scene?.entities.length ?? 0} DXF entities).`,
+      `Loaded AutoCAD 2027 sample (${payload.lesson.steps.length} steps, ${payload.scene?.entities.length ?? 0} DXF entities)`,
       "ok"
     );
   } catch (err) {
     setStatus(`Sample load failed: ${err}`, "error");
+  }
+}
+
+async function openLessonJson(path) {
+  if (!(await confirmDiscardIfDirty("opening a saved lesson"))) return;
+  setStatus(`Opening lesson IR: ${path}`);
+  try {
+    const lesson = await invoke("open_lesson_json_cmd", { path });
+    state.manualEdits = emptyManualEdits();
+    state.payload = {
+      log_path: "",
+      dxf_path: null,
+      lesson,
+      scene: null,
+      scene_svg: null,
+      step_handles: {},
+      raw_lines: [],
+      observed_commands: Array.from(new Set(lesson.steps.map((s) => s.command))).sort(),
+      default_filtered_commands: [],
+    };
+    const firstActive = lesson.steps.find((s) => s.visible) || lesson.steps[0];
+    state.selectedStepId = firstActive?.step_id ?? null;
+    state.svgZoom = 1.0;
+    if (state.prefs) state.prefs.last_lesson_path = path;
+    setDirty(false);
+    renderAll();
+    await refreshExports();
+    persistPrefs();
+    setStatus(`Opened saved lesson (${lesson.steps.length} steps) — attach original .LOG/.DXF to inspect raw lines or geometry`, "ok");
+  } catch (err) {
+    setStatus(`Open lesson failed: ${err}`, "error");
   }
 }
 
@@ -191,22 +327,23 @@ function renderAll() {
   renderSvg();
   renderRawLog();
   highlightSelectedStep();
+  applySearchFilter();
 }
 
 function renderMetadata() {
   const { lesson, scene } = state.payload;
   if (lesson.source_log) {
-    el.metaLog.textContent = `${lesson.source_log.file_name} (${lesson.source_log.byte_len} B · ${lesson.source_log.sha256.slice(0, 10)}…)`;
+    el.metaLog.textContent = `${lesson.source_log.file_name} (${lesson.source_log.byte_len} B · ${lesson.source_log.sha256.slice(0, 10)})`;
   } else {
-    el.metaLog.textContent = state.payload.log_path;
+    el.metaLog.textContent = state.payload.log_path || "None (loaded from .JSON)";
   }
   if (lesson.source_dxf) {
     el.metaDxf.textContent = `${lesson.source_dxf.file_name} (${lesson.source_dxf.byte_len} B)`;
   } else {
-    el.metaDxf.textContent = "None attached";
+    el.metaDxf.textContent = "None";
   }
   if (!scene) {
-    el.metaUnits.textContent = "Not provided";
+    el.metaUnits.textContent = "Not loaded";
   } else if (scene.units.status === "known") {
     el.metaUnits.textContent = `${scene.units.unit_name} ($INSUNITS=${scene.units.insunits_code})`;
   } else if (scene.units.status === "conflicting") {
@@ -215,9 +352,9 @@ function renderMetadata() {
     el.metaUnits.textContent = "Unknown";
   }
   el.metaCorr.textContent =
-    lesson.geometry_correlation_status === "correlated" ? "Correlated with DXF" : "Command-log only";
+    lesson.geometry_correlation_status === "correlated" ? "Correlated with DXF" : "Command log only";
   el.metaVerified.textContent = lesson.autocad_verified
-    ? "Verified (AutoCAD 2027 R26.0)"
+    ? "AutoCAD 2027 verified"
     : "Unverified";
 }
 
@@ -233,9 +370,10 @@ function isCommandFiltered(cmd) {
 function renderFilterChips() {
   el.cmdChips.innerHTML = "";
   el.cmdChips.classList.remove("muted");
+  const canRefilter = Boolean(state.payload.log_path);
   const cmds = state.payload.observed_commands;
   if (!cmds.length) {
-    el.cmdChips.textContent = "No commands parsed.";
+    el.cmdChips.textContent = "No commands parsed";
     return;
   }
   for (const cmd of cmds) {
@@ -244,7 +382,10 @@ function renderFilterChips() {
     btn.type = "button";
     btn.className = filtered ? "cmd-chip filtered" : "cmd-chip";
     btn.textContent = cmd;
-    btn.title = filtered ? `Click to include ${cmd}` : `Click to filter out ${cmd}`;
+    btn.disabled = !canRefilter;
+    btn.title = canRefilter
+      ? (filtered ? `Include ${cmd}` : `Filter out ${cmd}`)
+      : "Open original .LOG to re-run command filters";
     btn.addEventListener("click", () => {
       const inDefaults = state.payload.default_filtered_commands.includes(cmd);
       if (filtered) {
@@ -267,7 +408,7 @@ function renderGaps() {
   if (!gaps.length) {
     const li = document.createElement("li");
     li.className = "muted";
-    li.textContent = "No gaps or unknowns reported.";
+    li.textContent = "No gaps reported";
     el.gapsList.appendChild(li);
     return;
   }
@@ -302,8 +443,22 @@ function makeBadge(tag) {
   return span;
 }
 
+function stepMatchesQuery(step, q) {
+  if (!q) return true;
+  const hay = [
+    step.step_id,
+    step.command,
+    step.auto_summary,
+    step.instructor_note || "",
+    ...step.parameters.map((p) => `${p.label} ${p.value}`),
+    ...step.geometry_refs,
+  ].join(" ").toLowerCase();
+  return hay.includes(q);
+}
+
 function renderEditor() {
   const lesson = state.payload.lesson;
+  const q = state.searchQuery.trim().toLowerCase();
   el.inpTitle.value = lesson.title;
   el.inpSubtitle.value = lesson.subtitle ?? "";
   el.stepsContainer.innerHTML = "";
@@ -311,12 +466,11 @@ function renderEditor() {
   const stepMap = new Map(lesson.steps.map((s) => [s.step_id, s]));
   const rendered = new Set();
 
-  // Order sections by their earliest step's display_order
   const sections = lesson.sections
     .map((sec, idx) => {
       const steps = sec.step_ids
         .map((id) => stepMap.get(id))
-        .filter((s) => s && (state.showHiddenInEditor || s.visible))
+        .filter((s) => s && (state.showHiddenInEditor || s.visible) && stepMatchesQuery(s, q))
         .sort((a, b) => a.display_order - b.display_order);
       return { sec, idx, steps };
     })
@@ -324,19 +478,43 @@ function renderEditor() {
     .sort((a, b) => a.steps[0].display_order - b.steps[0].display_order || a.idx - b.idx);
 
   let visibleCounter = 0;
+  let shownCount = 0;
 
-  const appendSection = (heading, epistemic, steps) => {
+  const appendSection = (secObj, numLabel, epistemic, steps) => {
     const secEl = document.createElement("div");
     secEl.className = "section-block";
 
-    const h = document.createElement("h3");
-    h.className = "section-heading";
-    h.textContent = heading;
-    if (epistemic) h.appendChild(makeBadge(epistemic));
-    secEl.appendChild(h);
+    const head = document.createElement("div");
+    head.className = "section-head-row";
+
+    if (secObj) {
+      const idxSpan = document.createElement("span");
+      idxSpan.className = "section-index";
+      idxSpan.textContent = `${numLabel}.`;
+      const titleInp = document.createElement("input");
+      titleInp.type = "text";
+      titleInp.className = "section-title-input";
+      titleInp.value = secObj.title;
+      titleInp.ariaLabel = `Section ${numLabel} title`;
+      titleInp.addEventListener("input", () => {
+        secObj.title = titleInp.value;
+        state.manualEdits.sectionTitles.set(secObj.section_id, titleInp.value);
+        setDirty(true);
+        scheduleExportRefresh();
+      });
+      head.append(idxSpan, titleInp);
+    } else {
+      const span = document.createElement("span");
+      span.className = "panel-title";
+      span.textContent = "Unassigned and non-active commands";
+      head.appendChild(span);
+    }
+    if (epistemic) head.appendChild(makeBadge(epistemic));
+    secEl.appendChild(head);
 
     for (const step of steps) {
       rendered.add(step.step_id);
+      shownCount += 1;
       if (step.visible) visibleCounter += 1;
       secEl.appendChild(renderStepCard(step, step.visible ? visibleCounter : null));
     }
@@ -344,15 +522,17 @@ function renderEditor() {
   };
 
   sections.forEach((g, i) => {
-    appendSection(`${i + 1}. ${g.sec.title}`, g.sec.epistemic, g.steps);
+    appendSection(g.sec, i + 1, g.sec.epistemic, g.steps);
   });
 
   const remaining = lesson.steps
-    .filter((s) => !rendered.has(s.step_id) && (state.showHiddenInEditor || s.visible))
+    .filter((s) => !rendered.has(s.step_id) && (state.showHiddenInEditor || s.visible) && stepMatchesQuery(s, q))
     .sort((a, b) => a.display_order - b.display_order);
   if (remaining.length) {
-    appendSection("Unassigned / Non-Active Commands", null, remaining);
+    appendSection(null, "", null, remaining);
   }
+
+  el.searchCount.textContent = q ? `${shownCount} step match${shownCount === 1 ? "" : "es"}` : `${lesson.steps.length} total`;
 }
 
 function renderStepCard(step, displayNum) {
@@ -417,6 +597,8 @@ function renderStepCard(step, displayNum) {
   btnVis.textContent = step.visible ? "Visible" : "Hidden";
   btnVis.addEventListener("click", () => {
     step.visible = !step.visible;
+    state.manualEdits.visibleOverrides.set(step.step_id, step.visible);
+    setDirty(true);
     renderEditor();
     highlightSelectedStep();
     scheduleExportRefresh();
@@ -433,7 +615,7 @@ function renderStepCard(step, displayNum) {
 
   const src = document.createElement("div");
   src.className = "step-source";
-  src.textContent = `${step.step_id} · log lines ${step.line_start}–${step.line_end}`;
+  src.textContent = `${step.step_id} · lines ${step.line_start}–${step.line_end}`;
   card.appendChild(src);
 
   if (step.parameters.length) {
@@ -459,18 +641,90 @@ function renderStepCard(step, displayNum) {
     card.appendChild(ul);
   }
 
+  const footer = document.createElement("div");
+  footer.className = "step-footer-row";
+
   const note = document.createElement("textarea");
-  note.className = "note-input";
-  note.placeholder = "Add instructor teaching tip (does not alter raw log/geometry provenance)...";
+  note.className = step.instructor_note ? "note-input has-text" : "note-input";
+  note.placeholder = "Instructor note";
   note.value = step.instructor_note ?? "";
   note.addEventListener("input", () => {
     const v = note.value.trim();
     step.instructor_note = v ? note.value : null;
+    note.classList.toggle("has-text", Boolean(v));
+    state.manualEdits.notes.set(step.step_id, step.instructor_note);
+    setDirty(true);
     scheduleExportRefresh();
   });
-  card.appendChild(note);
+
+  const btnAttach = document.createElement("button");
+  btnAttach.type = "button";
+  btnAttach.className = "btn-xs";
+  btnAttach.textContent = "Attach image";
+  btnAttach.addEventListener("click", () => attachScreenshotToStep(step));
+
+  footer.append(note, btnAttach);
+  card.appendChild(footer);
+
+  const attachments = step.attachments || [];
+  if (attachments.length) {
+    const list = document.createElement("div");
+    list.className = "attachments-grid";
+    attachments.forEach((att, idx) => {
+      const row = document.createElement("div");
+      row.className = "att-card";
+
+      const img = document.createElement("img");
+      img.src = att.data_url;
+      img.alt = att.caption || att.file_name;
+
+      const cap = document.createElement("input");
+      cap.type = "text";
+      cap.className = "att-caption-input";
+      cap.placeholder = att.file_name;
+      cap.value = att.caption ?? "";
+      cap.addEventListener("input", () => {
+        att.caption = cap.value.trim() ? cap.value : null;
+        state.manualEdits.attachments.set(step.step_id, [...step.attachments]);
+        setDirty(true);
+        scheduleExportRefresh();
+      });
+
+      const btnDel = document.createElement("button");
+      btnDel.type = "button";
+      btnDel.className = "btn-xs";
+      btnDel.textContent = "Remove";
+      btnDel.addEventListener("click", () => {
+        step.attachments.splice(idx, 1);
+        state.manualEdits.attachments.set(step.step_id, [...step.attachments]);
+        setDirty(true);
+        renderEditor();
+        scheduleExportRefresh();
+      });
+
+      row.append(img, cap, btnDel);
+      list.appendChild(row);
+    });
+    card.appendChild(list);
+  }
 
   return card;
+}
+
+async function attachScreenshotToStep(step) {
+  try {
+    const att = await invoke("attach_screenshot_cmd", { caption: null });
+    if (!att) return;
+    if (!Array.isArray(step.attachments)) step.attachments = [];
+    step.attachments.push(att);
+    state.manualEdits.attachments.set(step.step_id, [...step.attachments]);
+    setDirty(true);
+    renderEditor();
+    scheduleExportRefresh();
+    setStatus(`Attached ${att.file_name} to ${step.step_id}`, "ok");
+  } catch (err) {
+    setStatus(`Attach image failed: ${err}`, "error");
+  }
 }
 
 function moveStep(stepId, delta) {
@@ -481,7 +735,9 @@ function moveStep(stepId, delta) {
   [ordered[idx], ordered[target]] = [ordered[target], ordered[idx]];
   ordered.forEach((s, i) => {
     s.display_order = i;
+    state.manualEdits.displayOrder.set(s.step_id, i);
   });
+  setDirty(true);
   renderEditor();
   highlightSelectedStep();
   scheduleExportRefresh();
@@ -491,8 +747,8 @@ function renderSvg() {
   const { scene, scene_svg } = state.payload;
   el.svgStage.innerHTML = "";
   if (!scene_svg) {
-    el.svgInfo.textContent = "No DXF geometry attached";
-    el.svgStage.innerHTML = '<div class="muted center-msg">Attach an ASCII .DXF file to preview verified 2D geometry.</div>';
+    el.svgInfo.textContent = "No DXF attached";
+    el.svgStage.innerHTML = '<div class="muted center-msg">Attach an ASCII .DXF file to preview verified geometry</div>';
     return;
   }
   el.svgInfo.textContent = `${scene.entities.length} entities · ${scene.layers.length} layers`;
@@ -514,8 +770,12 @@ function renderSvg() {
 
 function renderRawLog() {
   const lines = state.payload.raw_lines;
-  el.logInfo.textContent = `${lines.length} raw transcript records`;
+  el.logInfo.textContent = lines.length ? `${lines.length} raw lines` : "No raw log loaded";
   el.rawLogViewer.innerHTML = "";
+  if (!lines.length) {
+    el.rawLogViewer.innerHTML = '<div class="muted center-msg">Open the original .LOG to inspect raw lines</div>';
+    return;
+  }
   const frag = document.createDocumentFragment();
   for (const line of lines) {
     const row = document.createElement("div");
@@ -540,6 +800,19 @@ function renderRawLog() {
   el.rawLogViewer.appendChild(frag);
 }
 
+function applySearchFilter() {
+  if (!state.payload) return;
+  const q = state.searchQuery.trim().toLowerCase();
+  let logHits = 0;
+  el.rawLogViewer.querySelectorAll(".log-row").forEach((row) => {
+    const text = row.textContent.toLowerCase();
+    const hit = Boolean(q && text.includes(q));
+    row.classList.toggle("search-hit", hit);
+    if (hit) logHits += 1;
+  });
+  el.logMatchInfo.textContent = q ? `${logHits} log hit${logHits === 1 ? "" : "s"}` : "";
+}
+
 function highlightSelectedStep() {
   if (!state.payload) return;
   const step = state.payload.lesson.steps.find((s) => s.step_id === state.selectedStepId);
@@ -548,7 +821,6 @@ function highlightSelectedStep() {
     c.classList.toggle("selected", c.dataset.stepId === state.selectedStepId);
   });
 
-  // Highlight correlated DXF entities in SVG
   const handles = new Set(state.payload.step_handles[state.selectedStepId] || []);
   el.svgStage.querySelectorAll(".cad-entity").forEach((node) => {
     const h = node.getAttribute("data-handle");
@@ -556,11 +828,10 @@ function highlightSelectedStep() {
   });
   if (step) {
     el.svgHover.textContent = handles.size
-      ? `${step.step_id} (${step.command}) matched handles: ${Array.from(handles).join(", ")}`
-      : `${step.step_id} (${step.command}) · no direct DXF entity handle matched`;
+      ? `${step.step_id} (${step.command}) · handles ${Array.from(handles).join(", ")}`
+      : `${step.step_id} (${step.command}) · no matched DXF handle`;
   }
 
-  // Highlight raw log lines and scroll first matching line into view
   let firstMatch = null;
   el.rawLogViewer.querySelectorAll(".log-row").forEach((row) => {
     const ls = Number(row.dataset.lineStart);
@@ -570,7 +841,7 @@ function highlightSelectedStep() {
     if (hit && !firstMatch) firstMatch = row;
   });
   if (firstMatch) {
-    firstMatch.scrollIntoView({ block: "center", behavior: "smooth" });
+    firstMatch.scrollIntoView({ block: "center", behavior: "auto" });
   }
 }
 
@@ -589,7 +860,12 @@ async function runExportDialog(format) {
       },
     });
     if (savedPath) {
-      setStatus(`Exported to ${savedPath}`, "ok");
+      if (format === "lesson_json") {
+        setDirty(false);
+        if (state.prefs) state.prefs.last_lesson_path = savedPath;
+        persistPrefs();
+      }
+      setStatus(`Saved ${savedPath}`, "ok");
     }
   } catch (err) {
     setStatus(`Export failed: ${err}`, "error");
@@ -600,14 +876,31 @@ async function triggerPrintPdf() {
   if (!state.payload) return;
   await refreshExports();
   if (!state.lastExports?.html) return;
-  // Extract the rendered standalone HTML body & embedded CSS into the dedicated print sheet.
   const parser = new DOMParser();
   const doc = parser.parseFromString(state.lastExports.html, "text/html");
-  const styleText = doc.querySelector("style")?.textContent || "";
+  const rawCss = doc.querySelector("style")?.textContent || "";
   const mainHtml = doc.querySelector("main")?.outerHTML || "";
+
+  // Scope embedded print CSS strictly inside .print-sheet to prevent leaking into the live studio DOM.
+  const scopedCss = rawCss
+    .replace(/:root\s*\{[^}]*\}/g, "")
+    .replace(/@media\s+print\s*\{[\s\S]*\}/g, "")
+    .replace(/(^|\})\s*([^{}]+)\{/g, (_, brace, sel) => {
+      const s = sel.trim();
+      if (!s || s.startsWith("@")) return `${brace} ${s} {`;
+      const prefixed = s
+        .split(",")
+        .map((part) => {
+          const p = part.trim();
+          return p === "body" || p === "*" ? `.print-sheet ${p === "body" ? ".doc" : "*"}` : `.print-sheet ${p}`;
+        })
+        .join(", ");
+      return `${brace}\n${prefixed} {`;
+    });
+
   el.printSheet.innerHTML = "";
   const styleEl = document.createElement("style");
-  styleEl.textContent = styleText;
+  styleEl.textContent = `@media print { ${scopedCss} }`;
   el.printSheet.appendChild(styleEl);
   const wrap = document.createElement("div");
   wrap.innerHTML = mainHtml;
@@ -616,11 +909,7 @@ async function triggerPrintPdf() {
     el.printSheet.innerHTML = "";
   };
   window.addEventListener("afterprint", cleanup, { once: true });
-  try {
-    window.print();
-  } finally {
-    setTimeout(cleanup, 500);
-  }
+  window.print();
 }
 
 async function handlePickFile(kind) {
@@ -629,10 +918,12 @@ async function handlePickFile(kind) {
     if (!path) return;
     if (kind === "dxf") {
       if (!state.payload?.log_path) {
-        setStatus("Select a .LOG file first before attaching a .DXF drawing.", "error");
+        setStatus("Open a .LOG file before attaching a .DXF drawing", "error");
         return;
       }
       await loadSession(state.payload.log_path, path, true);
+    } else if (kind === "lesson_json") {
+      await openLessonJson(path);
     } else {
       await loadSession(path, state.payload?.dxf_path || null, false);
     }
@@ -641,12 +932,71 @@ async function handlePickFile(kind) {
   }
 }
 
+function wireSplitter(handle, side) {
+  let active = false;
+  let startX = 0;
+  let startW = 0;
+
+  const getCurrent = () => {
+    const val = getComputedStyle(document.documentElement).getPropertyValue(
+      side === "left" ? "--pane-left-w" : "--pane-right-w"
+    );
+    return parseInt(val, 10) || (side === "left" ? 272 : 440);
+  };
+
+  handle.addEventListener("pointerdown", (e) => {
+    active = true;
+    startX = e.clientX;
+    startW = getCurrent();
+    handle.classList.add("dragging");
+    handle.setPointerCapture(e.pointerId);
+  });
+
+  handle.addEventListener("pointermove", (e) => {
+    if (!active) return;
+    const dx = e.clientX - startX;
+    const next = side === "left" ? startW + dx : startW - dx;
+    const leftW = side === "left" ? next : (state.prefs?.pane_left_w ?? 272);
+    const rightW = side === "right" ? next : (state.prefs?.pane_right_w ?? 440);
+    applyPaneWidths(leftW, rightW);
+  });
+
+  const finish = () => {
+    if (!active) return;
+    active = false;
+    handle.classList.remove("dragging");
+    persistPrefs();
+  };
+  handle.addEventListener("pointerup", finish);
+  handle.addEventListener("pointercancel", finish);
+
+  handle.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const step = e.key === "ArrowRight" ? 16 : -16;
+    const cur = getCurrent();
+    const next = side === "left" ? cur + step : cur - step;
+    applyPaneWidths(
+      side === "left" ? next : (state.prefs?.pane_left_w ?? 272),
+      side === "right" ? next : (state.prefs?.pane_right_w ?? 440)
+    );
+    persistPrefs();
+  });
+}
+
 function wireEvents() {
   document.getElementById("btn-open-log").addEventListener("click", () => handlePickFile("log"));
   document.getElementById("btn-empty-log").addEventListener("click", () => handlePickFile("log"));
   document.getElementById("btn-open-dxf").addEventListener("click", () => handlePickFile("dxf"));
+  document.getElementById("btn-open-json").addEventListener("click", () => handlePickFile("lesson_json"));
+  document.getElementById("btn-empty-json").addEventListener("click", () => handlePickFile("lesson_json"));
   document.getElementById("btn-load-sample").addEventListener("click", loadSampleSession);
   document.getElementById("btn-empty-sample").addEventListener("click", loadSampleSession);
+  el.btnRestoreRecent.addEventListener("click", () => {
+    if (state.prefs?.last_log_path) {
+      loadSession(state.prefs.last_log_path, state.prefs.last_dxf_path || null, false);
+    }
+  });
 
   el.btnExportMd.addEventListener("click", () => runExportDialog("markdown"));
   el.btnExportHtml.addEventListener("click", () => runExportDialog("html"));
@@ -655,11 +1005,12 @@ function wireEvents() {
 
   el.chkDefaultFilter.addEventListener("change", () => {
     state.useDefaultFilter = el.chkDefaultFilter.checked;
-    if (state.payload) loadSession(state.payload.log_path, state.payload.dxf_path, true);
+    persistPrefs();
+    if (state.payload?.log_path) loadSession(state.payload.log_path, state.payload.dxf_path, true);
   });
   el.chkWin1252.addEventListener("change", () => {
     state.allowWin1252 = el.chkWin1252.checked;
-    if (state.payload) loadSession(state.payload.log_path, state.payload.dxf_path, true);
+    if (state.payload?.log_path) loadSession(state.payload.log_path, state.payload.dxf_path, true);
   });
   el.chkShowHidden.addEventListener("change", () => {
     state.showHiddenInEditor = el.chkShowHidden.checked;
@@ -667,23 +1018,37 @@ function wireEvents() {
   });
   el.chkBadges.addEventListener("change", () => {
     state.showEpistemicBadges = el.chkBadges.checked;
+    persistPrefs();
     scheduleExportRefresh();
   });
   el.chkAppendix.addEventListener("change", () => {
     state.includeAppendix = el.chkAppendix.checked;
+    persistPrefs();
     scheduleExportRefresh();
   });
 
   el.inpTitle.addEventListener("input", () => {
     if (!state.payload) return;
     state.payload.lesson.title = el.inpTitle.value;
+    state.manualEdits.title = el.inpTitle.value;
+    setDirty(true);
     scheduleExportRefresh();
   });
   el.inpSubtitle.addEventListener("input", () => {
     if (!state.payload) return;
     const v = el.inpSubtitle.value.trim();
-    state.payload.lesson.subtitle = v ? el.inpSubtitle.value : null;
+    const val = v ? el.inpSubtitle.value : null;
+    state.payload.lesson.subtitle = val;
+    state.manualEdits.subtitle = val;
+    setDirty(true);
     scheduleExportRefresh();
+  });
+
+  el.inpSearch.addEventListener("input", () => {
+    state.searchQuery = el.inpSearch.value;
+    renderEditor();
+    highlightSelectedStep();
+    applySearchFilter();
   });
 
   // Right pane tabs
@@ -729,7 +1094,62 @@ function wireEvents() {
   document.getElementById("btn-zoom-out").addEventListener("click", () => applyZoom(state.svgZoom - 0.25));
   document.getElementById("btn-zoom-fit").addEventListener("click", () => applyZoom(1.0));
 
-  // Native Tauri drag-and-drop (.LOG and/or .DXF)
+  // Resizable splitters
+  wireSplitter(el.splitterLeft, "left");
+  wireSplitter(el.splitterRight, "right");
+
+  // Keyboard shortcuts
+  window.addEventListener("keydown", (e) => {
+    const typing = Boolean(e.target.closest("input, textarea, select"));
+    if (e.ctrlKey || e.metaKey) {
+      const k = e.key.toLowerCase();
+      if (k === "o") {
+        e.preventDefault();
+        handlePickFile("log");
+      } else if (k === "s" && state.payload) {
+        e.preventDefault();
+        runExportDialog("lesson_json");
+      } else if (k === "p" && state.payload) {
+        e.preventDefault();
+        triggerPrintPdf();
+      } else if (k === "f" && state.payload) {
+        e.preventDefault();
+        el.inpSearch.focus();
+        el.inpSearch.select();
+      }
+      return;
+    }
+    if (!typing && state.payload && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      const cards = Array.from(el.stepsContainer.querySelectorAll(".step-card"));
+      if (!cards.length) return;
+      const curIdx = cards.findIndex((c) => c.dataset.stepId === state.selectedStepId);
+      const nextIdx = e.key === "ArrowDown"
+        ? Math.min(cards.length - 1, curIdx + 1)
+        : Math.max(0, curIdx - 1);
+      if (nextIdx >= 0 && cards[nextIdx]) {
+        e.preventDefault();
+        state.selectedStepId = cards[nextIdx].dataset.stepId;
+        highlightSelectedStep();
+        cards[nextIdx].scrollIntoView({ block: "nearest" });
+      }
+    }
+  });
+
+  // Unsaved-changes guard on OS window close
+  if (tauriWindow?.getCurrentWindow) {
+    const win = tauriWindow.getCurrentWindow();
+    win.onCloseRequested(async (event) => {
+      if (!state.dirty) return;
+      event.preventDefault();
+      const ok = await confirmDiscardIfDirty("closing CADLearn");
+      if (ok) {
+        setDirty(false);
+        await win.close();
+      }
+    }).catch(() => {});
+  }
+
+  // Native Tauri drag-and-drop (.LOG, .DXF, .JSON)
   if (tauriEvent?.listen) {
     tauriEvent.listen("tauri://drag-enter", () => el.dropzone.classList.add("drag-over"));
     tauriEvent.listen("tauri://drag-leave", () => el.dropzone.classList.remove("drag-over"));
@@ -738,20 +1158,27 @@ function wireEvents() {
       const paths = event.payload?.paths || [];
       let droppedLog = null;
       let droppedDxf = null;
+      let droppedJson = null;
       for (const p of paths) {
         const lower = String(p).toLowerCase();
         if (lower.endsWith(".log") || lower.endsWith(".txt")) droppedLog = p;
-        if (lower.endsWith(".dxf")) droppedDxf = p;
+        else if (lower.endsWith(".dxf")) droppedDxf = p;
+        else if (lower.endsWith(".json")) droppedJson = p;
+      }
+      if (droppedJson && !droppedLog) {
+        openLessonJson(droppedJson);
+        return;
       }
       const nextLog = droppedLog || state.payload?.log_path;
       const nextDxf = droppedDxf || (droppedLog ? null : state.payload?.dxf_path);
       if (nextLog) {
         loadSession(nextLog, nextDxf, !droppedLog);
       } else {
-        setStatus("Drop an AutoCAD .LOG file (with optional .DXF) to start a session.", "error");
+        setStatus("Drop an AutoCAD .LOG (with optional .DXF) or a saved .JSON lesson", "error");
       }
     });
   }
 }
 
 wireEvents();
+initPrefs();

@@ -20,7 +20,8 @@ use civkit_geometry::{
 use crate::bbox::{BBox2, ellipse_local_bbox, entity_local_bbox, spline_control_hull_bbox};
 use crate::{
     AnalysisDiagnosticDto, AnalysisDiagnosticSeverity, AnalysisError, BlockSummaryDto, DxfAnalyzer,
-    EntitySummaryDto, GeometrySceneDto, LayerSummaryDto, Point2Dto, UnitsStatusDto, ValueOrigin,
+    EntitySummaryDto, GeometrySceneDto, HatchBoundaryDto, HatchEdgeDto, HatchPathDto,
+    LayerSummaryDto, Point2Dto, PolylineVertexDto, UnitsStatusDto, ValueOrigin,
     source_from_ingested,
 };
 
@@ -503,6 +504,14 @@ fn base_summary(
         area: None,
         text_value: None,
         block_name: None,
+        closed: None,
+        vertices: None,
+        hatch_pattern: None,
+        hatch_scale: None,
+        hatch_angle_deg: None,
+        hatch_solid: None,
+        hatch_paths: None,
+        dimension_type: None,
     }
 }
 
@@ -630,6 +639,18 @@ fn convert_entity(
             dto.block_name = Some(drawing.name(ins.block).to_owned());
         }
         EntityKind::Hatch(hatch) => {
+            dto.hatch_pattern = Some(drawing.name(hatch.pattern).to_owned());
+            dto.hatch_solid = Some(hatch.solid);
+            dto.hatch_scale = hatch
+                .pattern_scale
+                .and_then(|v| finite_opt(v, "hatch_scale", entity_type, handle, diagnostics));
+            dto.hatch_angle_deg = hatch
+                .pattern_angle_deg
+                .and_then(|v| finite_opt(v, "hatch_angle_deg", entity_type, handle, diagnostics));
+            let paths = extract_hatch_paths(hatch);
+            if !paths.is_empty() {
+                dto.hatch_paths = Some(paths);
+            }
             dto.area = compute_hatch_area(hatch, handle, max_validity_pairs, diagnostics);
         }
         EntityKind::Dimension(dim) => {
@@ -649,6 +670,21 @@ fn populate_polyline(
     dto: &mut EntitySummaryDto,
     diagnostics: &mut Vec<AnalysisDiagnosticDto>,
 ) {
+    dto.closed = Some(poly.closed);
+    let verts_dto: Vec<PolylineVertexDto> = poly
+        .vertices
+        .iter()
+        .filter(|v| v.x.is_finite() && v.y.is_finite() && v.bulge.is_finite())
+        .map(|v| PolylineVertexDto {
+            x: v.x,
+            y: v.y,
+            bulge: v.bulge,
+        })
+        .collect();
+    if verts_dto.len() == poly.vertices.len() && !verts_dto.is_empty() {
+        dto.vertices = Some(verts_dto);
+    }
+
     if let Some(first) = poly.vertices.first() {
         dto.start = point2_opt(
             Point3 {
@@ -737,6 +773,114 @@ fn populate_dimension(
         .measurement
         .and_then(|v| finite_opt(v, "length", entity_type, handle, diagnostics));
     dto.text_value = dim.text.as_deref().map(str::to_owned);
+    dto.dimension_type = Some(
+        match dim.dim_type & 0x07 {
+            0 => "linear",
+            1 => "aligned",
+            2 | 5 => "angular",
+            3 => "diameter",
+            4 => "radius",
+            6 => "ordinate",
+            _ => "unknown",
+        }
+        .to_owned(),
+    );
+}
+
+fn extract_hatch_paths(hatch: &Hatch) -> Vec<HatchPathDto> {
+    let mut out = Vec::new();
+    for path in hatch.paths.iter() {
+        let source_handles: Vec<String> = path
+            .source_handles
+            .as_ref()
+            .map(|hs| hs.iter().map(|h| format!("{h:X}")).collect())
+            .unwrap_or_default();
+        let boundary = match &path.boundary {
+            Boundary::Polyline { vertices, closed } => {
+                let mut vs = Vec::with_capacity(vertices.len());
+                let mut all_finite = true;
+                for v in vertices.iter() {
+                    if v.x.is_finite() && v.y.is_finite() && v.bulge.is_finite() {
+                        vs.push(PolylineVertexDto {
+                            x: v.x,
+                            y: v.y,
+                            bulge: v.bulge,
+                        });
+                    } else {
+                        all_finite = false;
+                        break;
+                    }
+                }
+                if !all_finite || vs.len() < 2 {
+                    continue;
+                }
+                HatchBoundaryDto::Polyline {
+                    vertices: vs,
+                    closed: *closed,
+                }
+            }
+            Boundary::Edges(edges) => {
+                let mut es = Vec::with_capacity(edges.len());
+                let mut all_finite = true;
+                for edge in edges.iter() {
+                    match *edge {
+                        Edge::Line { start, end }
+                            if start.x.is_finite()
+                                && start.y.is_finite()
+                                && end.x.is_finite()
+                                && end.y.is_finite() =>
+                        {
+                            es.push(HatchEdgeDto::Line {
+                                start: Point2Dto {
+                                    x: start.x,
+                                    y: start.y,
+                                },
+                                end: Point2Dto { x: end.x, y: end.y },
+                            });
+                        }
+                        Edge::Arc {
+                            center,
+                            radius,
+                            start_deg,
+                            end_deg,
+                            counter_clockwise,
+                        } if center.x.is_finite()
+                            && center.y.is_finite()
+                            && radius.is_finite()
+                            && radius >= 0.0
+                            && start_deg.is_finite()
+                            && end_deg.is_finite() =>
+                        {
+                            es.push(HatchEdgeDto::Arc {
+                                center: Point2Dto {
+                                    x: center.x,
+                                    y: center.y,
+                                },
+                                radius,
+                                start_deg,
+                                end_deg,
+                                counter_clockwise,
+                            });
+                        }
+                        _ => {
+                            all_finite = false;
+                            break;
+                        }
+                    }
+                }
+                if !all_finite || es.is_empty() {
+                    continue;
+                }
+                HatchBoundaryDto::Edges { edges: es }
+            }
+            Boundary::NotSupported { .. } => continue,
+        };
+        out.push(HatchPathDto {
+            boundary,
+            source_handles,
+        });
+    }
+    out
 }
 
 fn compute_hatch_area(

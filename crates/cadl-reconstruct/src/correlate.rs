@@ -18,7 +18,7 @@ pub(crate) fn correlate_with_scene(
     gaps: &mut Vec<GapItemDto>,
 ) {
     let mut matched_entities = vec![false; scene.entities.len()];
-    let mut last_closed_entity_area: Option<f64> = None;
+    let mut closed_boundaries: Vec<(Option<String>, Option<f64>)> = Vec::new();
 
     for step in steps.iter_mut() {
         if step.lifecycle != StepLifecycle::Active {
@@ -47,7 +47,7 @@ pub(crate) fn correlate_with_scene(
                         find_matching_circle(&scene.entities, &matched_entities, tc, tr)
                     {
                         matched_entities[idx] = true;
-                        last_closed_entity_area = entity.area;
+                        closed_boundaries.push((entity.handle.clone(), entity.area));
                         step.geometry_matches.push(GeometryMatchDto {
                             entity_index: idx,
                             entity_handle: entity.handle.clone(),
@@ -130,7 +130,7 @@ pub(crate) fn correlate_with_scene(
                 ) {
                     matched_entities[idx] = true;
                     if *closed {
-                        last_closed_entity_area = entity.area;
+                        closed_boundaries.push((entity.handle.clone(), entity.area));
                     }
                     step.geometry_matches.push(GeometryMatchDto {
                         entity_index: idx,
@@ -152,6 +152,44 @@ pub(crate) fn correlate_with_scene(
                         line_end: Some(step.line_end),
                         entity_handle: None,
                     });
+                }
+            }
+            TypedOperation::Rectang {
+                first_corner: Some(p1),
+                second_corner: Some(p2),
+                ..
+            } => {
+                let pts = resolve_point_chain(&[p1.clone(), p2.clone()]);
+                if pts.len() == 2 {
+                    let hull = BBox2Dto {
+                        min_x: pts[0].x.min(pts[1].x),
+                        min_y: pts[0].y.min(pts[1].y),
+                        max_x: pts[0].x.max(pts[1].x),
+                        max_y: pts[0].y.max(pts[1].y),
+                    };
+                    let perim = 2.0 * ((hull.max_x - hull.min_x) + (hull.max_y - hull.min_y));
+                    if let Some((idx, entity)) =
+                        find_matching_rect(&scene.entities, &matched_entities, hull, perim)
+                    {
+                        matched_entities[idx] = true;
+                        closed_boundaries.push((entity.handle.clone(), entity.area));
+                        step.geometry_matches.push(GeometryMatchDto {
+                            entity_index: idx,
+                            entity_handle: entity.handle.clone(),
+                            entity_type: entity.entity_type.clone(),
+                            layer: entity.layer.clone(),
+                            confidence: EpistemicTag::EstablishedGeometry,
+                            match_reason: format!(
+                                "Matched DXF {} bbox ({:.2}, {:.2})..({:.2}, {:.2}) and perimeter {:.2}",
+                                entity.entity_type,
+                                hull.min_x,
+                                hull.min_y,
+                                hull.max_x,
+                                hull.max_y,
+                                perim
+                            ),
+                        });
+                    }
                 }
             }
             TypedOperation::Arc { points, .. } if points.len() == 3 => {
@@ -195,17 +233,27 @@ pub(crate) fn correlate_with_scene(
                     }
                 }
             }
-            TypedOperation::Hatch { .. } => {
-                if let Some((idx, entity, reason)) =
-                    find_matching_hatch(&scene.entities, &matched_entities, last_closed_entity_area)
-                {
+            TypedOperation::Hatch {
+                pattern,
+                scale,
+                angle_deg,
+                ..
+            } => {
+                if let Some((idx, entity, confidence, reason)) = find_matching_hatch(
+                    &scene.entities,
+                    &matched_entities,
+                    pattern.as_deref(),
+                    scale.as_ref().map(|s| s.value),
+                    angle_deg.as_ref().map(|a| a.value),
+                    &closed_boundaries,
+                ) {
                     matched_entities[idx] = true;
                     step.geometry_matches.push(GeometryMatchDto {
                         entity_index: idx,
                         entity_handle: entity.handle.clone(),
                         entity_type: entity.entity_type.clone(),
                         layer: entity.layer.clone(),
-                        confidence: EpistemicTag::Inferred,
+                        confidence,
                         match_reason: reason,
                     });
                 }
@@ -216,17 +264,23 @@ pub(crate) fn correlate_with_scene(
                 measured_text,
                 ..
             } => {
+                let resolved = resolve_point_chain(points);
                 let target_len = measured_text
                     .as_deref()
                     .and_then(|s| s.trim().parse::<f64>().ok())
                     .filter(|v| v.is_finite())
                     .or_else(|| {
-                        let resolved = resolve_point_chain(points);
                         (resolved.len() >= 2).then(|| segment_len(resolved[0], resolved[1]))
                     });
-                if let Some((idx, entity, reason)) = find_matching_dimension(
+                let ext_pts = if resolved.len() >= 2 {
+                    Some((resolved[0], resolved[1]))
+                } else {
+                    None
+                };
+                if let Some((idx, entity, confidence, reason)) = find_matching_dimension(
                     &scene.entities,
                     &matched_entities,
+                    ext_pts,
                     target_len,
                     text_override.as_deref(),
                 ) {
@@ -236,9 +290,75 @@ pub(crate) fn correlate_with_scene(
                         entity_handle: entity.handle.clone(),
                         entity_type: entity.entity_type.clone(),
                         layer: entity.layer.clone(),
-                        confidence: EpistemicTag::EstablishedGeometry,
+                        confidence,
                         match_reason: reason,
                     });
+                }
+            }
+            TypedOperation::Text {
+                command,
+                insertion_point,
+                text_value,
+            } => {
+                let target_pt = insertion_point.as_ref().and_then(|p| match &p.value {
+                    CoordinateInput::AbsoluteCartesian { x, y, .. } => {
+                        Some(Point2Dto { x: *x, y: *y })
+                    }
+                    _ => None,
+                });
+                if let Some((idx, entity)) = scene.entities.iter().enumerate().find(|(idx, e)| {
+                    !matched_entities[*idx]
+                        && (e.entity_type == "TEXT" || e.entity_type == "MTEXT")
+                        && target_pt
+                            .is_some_and(|p| e.start.is_some_and(|s| points_close_derived(s, p)))
+                        && text_value.as_deref().is_none_or(|tv| {
+                            e.text_value
+                                .as_deref()
+                                .is_some_and(|ev| ev.trim() == tv.trim())
+                        })
+                }) {
+                    matched_entities[idx] = true;
+                    step.geometry_matches.push(GeometryMatchDto {
+                        entity_index: idx,
+                        entity_handle: entity.handle.clone(),
+                        entity_type: entity.entity_type.clone(),
+                        layer: entity.layer.clone(),
+                        confidence: EpistemicTag::EstablishedGeometry,
+                        match_reason: format!(
+                            "Matched DXF {command} insertion point and text content"
+                        ),
+                    });
+                }
+            }
+            TypedOperation::Insert {
+                block_name: Some(name),
+                insertion_point: Some(pt),
+                ..
+            } => {
+                if let CoordinateInput::AbsoluteCartesian { x, y, .. } = &pt.value {
+                    let target_pt = Point2Dto { x: *x, y: *y };
+                    if let Some((idx, entity)) =
+                        scene.entities.iter().enumerate().find(|(idx, e)| {
+                            !matched_entities[*idx]
+                                && e.entity_type == "INSERT"
+                                && e.block_name
+                                    .as_deref()
+                                    .is_some_and(|bn| bn.eq_ignore_ascii_case(name))
+                                && e.center.is_some_and(|c| points_close_derived(c, target_pt))
+                        })
+                    {
+                        matched_entities[idx] = true;
+                        step.geometry_matches.push(GeometryMatchDto {
+                            entity_index: idx,
+                            entity_handle: entity.handle.clone(),
+                            entity_type: entity.entity_type.clone(),
+                            layer: entity.layer.clone(),
+                            confidence: EpistemicTag::EstablishedGeometry,
+                            match_reason: format!(
+                                "Matched DXF INSERT block '{name}' at ({x:.2}, {y:.2})"
+                            ),
+                        });
+                    }
                 }
             }
             _ => {}
@@ -444,23 +564,95 @@ fn find_matching_arc<'a>(
     })
 }
 
+fn find_matching_rect<'a>(
+    entities: &'a [EntitySummaryDto],
+    matched: &[bool],
+    hull: BBox2Dto,
+    perim: f64,
+) -> Option<(usize, &'a EntitySummaryDto)> {
+    entities.iter().enumerate().find(|(idx, e)| {
+        !matched[*idx]
+            && (e.entity_type == "LWPOLYLINE" || e.entity_type == "POLYLINE")
+            && e.closed == Some(true)
+            && e.bbox_2d.is_some_and(|b| bbox_close(b, hull))
+            && e.length.is_some_and(|l| approx_derived(l, perim))
+    })
+}
+
 fn find_matching_hatch<'a>(
     entities: &'a [EntitySummaryDto],
     matched: &[bool],
-    boundary_area: Option<f64>,
-) -> Option<(usize, &'a EntitySummaryDto, String)> {
-    if let Some(area) = boundary_area
-        && let Some((idx, entity)) = entities.iter().enumerate().find(|(idx, e)| {
+    pattern: Option<&str>,
+    scale: Option<f64>,
+    angle_deg: Option<f64>,
+    closed_boundaries: &[(Option<String>, Option<f64>)],
+) -> Option<(usize, &'a EntitySummaryDto, EpistemicTag, String)> {
+    let pattern_ok = |e: &EntitySummaryDto| {
+        pattern.is_none_or(|p| {
+            e.hatch_pattern
+                .as_deref()
+                .is_some_and(|ep| ep.eq_ignore_ascii_case(p))
+        })
+    };
+    let scale_ok = |e: &EntitySummaryDto| {
+        scale.is_none_or(|s| e.hatch_scale.is_none_or(|es| (es - s).abs() <= 1e-4))
+    };
+    let angle_ok = |e: &EntitySummaryDto| {
+        angle_deg.is_none_or(|a| e.hatch_angle_deg.is_none_or(|ea| (ea - a).abs() <= 1e-3))
+    };
+
+    // Prefer exact DXF associative source boundary handle match (group 330) across prior loops.
+    for (bh_opt, _) in closed_boundaries.iter().rev() {
+        let Some(bh) = bh_opt.as_deref() else {
+            continue;
+        };
+        if let Some((idx, entity)) = entities.iter().enumerate().find(|(idx, e)| {
             !matched[*idx]
                 && e.entity_type == "HATCH"
-                && e.area.is_some_and(|a| (a - area).abs() <= 1e-3)
-        })
-    {
-        return Some((
-            idx,
-            entity,
-            format!("Matched DXF HATCH area ({area:.4}) to preceding closed boundary"),
-        ));
+                && pattern_ok(e)
+                && scale_ok(e)
+                && angle_ok(e)
+                && e.hatch_paths.as_deref().is_some_and(|paths| {
+                    paths
+                        .iter()
+                        .any(|p| p.source_handles.iter().any(|h| h == bh))
+                })
+        }) {
+            return Some((
+                idx,
+                entity,
+                EpistemicTag::EstablishedGeometry,
+                format!("Matched DXF HATCH associative source handle '{bh}'"),
+            ));
+        }
+    }
+
+    // Fallback: match by pattern/scale/angle + area against any recent closed loop when unambiguous.
+    for (_, area_opt) in closed_boundaries.iter().rev() {
+        let Some(area) = area_opt else {
+            continue;
+        };
+        let candidates: Vec<(usize, &'a EntitySummaryDto)> = entities
+            .iter()
+            .enumerate()
+            .filter(|(idx, e)| {
+                !matched[*idx]
+                    && e.entity_type == "HATCH"
+                    && pattern_ok(e)
+                    && scale_ok(e)
+                    && angle_ok(e)
+                    && e.area.is_some_and(|a| (a - area).abs() <= 1e-3)
+            })
+            .collect();
+        if candidates.len() == 1 {
+            let (idx, entity) = candidates[0];
+            return Some((
+                idx,
+                entity,
+                EpistemicTag::Inferred,
+                format!("Matched DXF HATCH area ({area:.4}) to prior closed boundary"),
+            ));
+        }
     }
     None
 }
@@ -468,22 +660,62 @@ fn find_matching_hatch<'a>(
 fn find_matching_dimension<'a>(
     entities: &'a [EntitySummaryDto],
     matched: &[bool],
+    ext_pts: Option<(Point2Dto, Point2Dto)>,
     target_len: Option<f64>,
     text_override: Option<&str>,
-) -> Option<(usize, &'a EntitySummaryDto, String)> {
+) -> Option<(usize, &'a EntitySummaryDto, EpistemicTag, String)> {
+    let text_ok = |e: &EntitySummaryDto| {
+        text_override.is_none_or(|ov| e.text_value.as_deref().is_some_and(|tv| tv.trim() == ov))
+    };
+
+    // Prefer exact extension-point match (handles rounded Dimension text = 78.1 vs exact 78.1025).
+    if let Some((a, b)) = ext_pts
+        && let Some((idx, entity)) = entities.iter().enumerate().find(|(idx, e)| {
+            !matched[*idx]
+                && e.entity_type == "DIMENSION"
+                && text_ok(e)
+                && match (e.start, e.end) {
+                    (Some(s), Some(t)) => {
+                        (points_close_derived(s, a) && points_close_derived(t, b))
+                            || (points_close_derived(s, b) && points_close_derived(t, a))
+                    }
+                    _ => false,
+                }
+        })
+    {
+        return Some((
+            idx,
+            entity,
+            EpistemicTag::EstablishedGeometry,
+            format!(
+                "Matched DXF DIMENSION extension points ({:.2}, {:.2}) <-> ({:.2}, {:.2})",
+                a.x, a.y, b.x, b.y
+            ),
+        ));
+    }
+
+    // Fallback: match by measurement + text_override only when unambiguous.
     let target = target_len?;
-    let (idx, entity) = entities.iter().enumerate().find(|(idx, e)| {
-        !matched[*idx]
-            && e.entity_type == "DIMENSION"
-            && e.length.is_some_and(|l| approx_derived(l, target))
-            && text_override
-                .is_none_or(|ov| e.text_value.as_deref().is_some_and(|tv| tv.trim() == ov))
-    })?;
-    Some((
-        idx,
-        entity,
-        format!("Matched DXF DIMENSION measurement ({target:.4}) within tolerance"),
-    ))
+    let candidates: Vec<(usize, &'a EntitySummaryDto)> = entities
+        .iter()
+        .enumerate()
+        .filter(|(idx, e)| {
+            !matched[*idx]
+                && e.entity_type == "DIMENSION"
+                && text_ok(e)
+                && e.length.is_some_and(|l| approx_derived(l, target))
+        })
+        .collect();
+    if candidates.len() == 1 {
+        let (idx, entity) = candidates[0];
+        return Some((
+            idx,
+            entity,
+            EpistemicTag::Inferred,
+            format!("Matched unambiguous DXF DIMENSION measurement ({target:.4})"),
+        ));
+    }
+    None
 }
 
 fn resolve_point_chain(points: &[crate::dto::CoordParamDto]) -> Vec<Point2Dto> {

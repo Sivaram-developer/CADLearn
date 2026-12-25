@@ -1,0 +1,189 @@
+[ AutoCAD - Fri Dec 25 14:41:59 2026  ]----------------------------------------
+
+Command: LOGFILENAME
+
+LOGFILENAME = "C:\cadlearnsessions\s02_modify_undo_recovery\Drawing1_165ad2849.log" (read only)
+Command: LIMITS
+
+Reset Model space limits:
+Specify lower left corner or [ON/OFF] <0.0000,0.0000>: 0,0
+
+Specify upper right corner <420.0000,297.0000>: 250,200
+
+Command: RECTANG
+
+Specify first corner point or [Chamfer/Elevation/Fillet/Thickness/Width]: 0,0
+
+Specify other corner point or [Area/Dimensions/Rotation]: 100,60
+
+Command: ZOOM
+
+Specify corner of window, enter a scale factor (nX or nXP), or 
+[All/Center/Dynamic/Extents/Previous/Scale/Window/Object] <real time>: E
+
+Command: OFFSET
+
+Current settings: Erase source=No  Layer=Source  OFFSETGAPTYPE=0
+Specify offset distance or [Through/Erase/Layer] <Through>: 10
+
+Select object to offset or [Exit/Undo] <Exit>: 50,0
+
+Specify point on side to offset or [Exit/Multiple/Undo] <Exit>: 50,10
+
+Select object to offset or [Exit/Undo] <Exit>: 
+
+Command: LINE
+
+Specify first point: 0,30
+
+Specify next point or [Undo]: 120,30
+
+Specify next point or [Undo]: 
+
+Command: TRIM
+
+Current settings: Projection=UCS, Edge=None, Mode=Standard
+Select cutting edges ...
+Select objects or [mOde] <select all>: 
+
+Select object to trim or shift-select to extend or
+ [cuTting edges/Fence/Crossing/mOde/Project/Edge/eRase]: F
+
+Specify first fence point or pick/drag cursor: 110,25
+
+Specify next fence point or [Undo]: 110,35
+
+Specify next fence point or [Undo]: 
+
+
+Select object to trim or shift-select to extend or
+ [cuTting edges/Fence/Crossing/mOde/Project/Edge/eRase/Undo]: 
+
+Command: FILLET
+
+Current settings: Mode = TRIM, Radius = 0.0000
+Select first object or [uNdo/Polyline/Radius/Trim/mUltiple]: R
+Specify fillet radius <0.0000>: 8
+
+Command: FILLET
+
+Current settings: Mode = TRIM, Radius = 8.0000
+Select first object or [uNdo/Polyline/Radius/Trim/mUltiple]: P
+Select 2D polyline or [Radius]: 0,15
+
+4 lines were filleted
+
+
+Command: CHAMFER
+
+(TRIM mode) Current chamfer Dist1 = 0.0000, Dist2 = 0.0000
+Select first line or [uNdo/Polyline/Distance/Angle/Trim/Method/mUltiple]: D
+Specify first chamfer distance <0.0000>: 5
+Specify second chamfer distance <5.0000>: 5
+
+Command: CHAMFER
+
+(TRIM mode) Current chamfer Dist1 = 5.0000, Dist2 = 5.0000
+Select first line or [uNdo/Polyline/Distance/Angle/Trim/Method/mUltiple]: P
+Select 2D polyline or [Distance/Angle/Method]: 10,15
+
+4 lines were chamfered
+
+
+Command: CIRCLE
+
+Specify center point for circle or [3P/2P/Ttr (tan tan radius)]: 140,30
+
+Specify radius of circle or [Diameter]: 12
+
+Command: ZOOM
+
+Specify corner of window, enter a scale factor (nX or nXP), or 
+[All/Center/Dynamic/Extents/Previous/Scale/Window/Object] <real time>: E
+
+Command: COPY
+
+Select objects: L
+1 found
+
+Select objects: 
+
+Specify base point or [Displacement/Multiple] <Displacement>: 140,30
+
+Specify second point or [Array] <use first point as displacement>: 180,30
+
+Command: MOVE
+
+Select objects: L
+1 found
+
+Select objects: 
+
+Specify base point or [Displacement] <Displacement>: 180,30
+
+Specify second point or <use first point as displacement>: 180,50
+
+Command: ROTATE
+
+Current positive angle in UCS:  ANGDIR=counterclockwise  ANGBASE=0
+
+Select objects: L
+1 found
+
+Select objects: 
+
+Specify base point: 180,50
+
+Specify rotation angle or [Copy/Reference] <0>: 45
+
+Command: MIRROR
+
+Select objects: L
+1 found
+
+Select objects: 
+Specify first point of mirror line: 160,0
+
+Specify second point of mirror line: 160,80
+
+Erase source objects? [Yes/No] <No>: N
+
+Command: CIRCLE
+
+Specify center point for circle or [3P/2P/Ttr (tan tan radius)]: 220,20
+
+Specify radius of circle or [Diameter] <12.0000>: 10
+
+Command: U
+CIRCLE 
+Command: ERASE
+
+Select objects: L
+1 found
+
+Select objects: 
+
+Command: OOPS
+
+Command: CIRCLE
+
+Specify center point for circle or [3P/2P/Ttr (tan tan radius)]: 220,80
+
+Specify radius of circle or [Diameter] <12.0000>: 6
+
+Command: UNDO
+Current settings: Auto = On, Control = All, Combine = Yes, Layer = Yes
+Enter the number of operations to undo or [Auto/Control/BEgin/End/Mark/Back] <1>: 1
+CIRCLE 
+Command: REDO
+CIRCLE 
+Everything has been redone
+
+Command: ERASE
+
+Select objects: L
+1 found
+
+Select objects: 
+
+Command: LOGFILEOFF

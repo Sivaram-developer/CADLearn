@@ -14,13 +14,14 @@ Adapted from *Evidence-Gated Development* (Standard profile). Every gate uses on
 | **G6** | Package & Release | Reproducible build from tagged revision, smoke test of shipped artifact (CLI binary, Tauri installer, or AutoCAD `.dll` bundle), explicit limitations & release notes reviewed. |
 | **G7** | Operate, Learn, Close | Published release verified, issue triage active, retrospective logged, next phase opened cleanly. |
 
-## Phase 1A Exit Checklist (Current Build Target)
+## Phase 1B & Phase 2 Stabilization Checklist
 
-- [x] `cadl-analysis` exports versioned `GeometrySceneDto` (`1.0.0`), `DxfAnalyzer` trait, `NullDxfAnalyzer`, and JSON loader with unit tests.
-- [x] `cadl-reconstruct` exports versioned `ReconstructedProcessDto` (`1.0.0`) covering ~15 core 2D commands, `UNDO`/`OOPS`/cancel tracking, stage grouping, epistemic tags, `.LOG`-only disclosure, and optional DXF correlation with gap reporting.
-- [x] Numeric preservation tests verify exact parameters (e.g. `OFFSET 10`, `CIRCLE` radius, coordinates) and fail loudly on altered values or non-finite numbers.
-- [x] `cadl-docgen` exports versioned `LessonDto` (`1.0.0`) supporting instructor edit overlays plus deterministic no-AI Markdown export.
-- [x] `cadl-cli` runs `ingest`, `parse-log`, `reconstruct`, and `export-md` end-to-end with integration tests.
-- [x] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass locally and in GitHub Actions CI.
+- [x] `cadl-analysis` exports versioned `GeometrySceneDto` (`1.1.0`, backward-compatible with `1.0.0`) with polyline vertices/bulges, hatch loops/`source_handles`/pattern metadata, and `dimension_type`.
+- [x] `civkit-drawing` handles AutoCAD 2018+ `MTEXT` trailing `101 Embedded Object` blocks cleanly.
+- [x] `cadl-reconstruct` (`1.1.0`) splits extractors by command category (`draw`, `modify`, `setup`, `annotate`), adds typed `TEXT`/`MTEXT` and `INSERT`, matches associative `HATCH` via `source_handles`, and matches `DIMENSION` by extension points before rounded text.
+- [x] All 5 real AutoCAD 2027 paired sessions (`s01–s05`) pass expected assertions, mutation checks, and byte-identical determinism.
+- [x] `cadl-docgen` (`1.1.0`) shares section/lifecycle helpers, renders real SVG polyline/bulge/hatch contours, and embeds validated PNG/JPEG step screenshots offline in HTML.
+- [x] `apps/desktop` preserves all instructor edits across filter toggles, supports `.lesson.json` save/open, dirty-state close/switch guards, search across steps/raw log, editable section titles, keyboard shortcuts, resizable splitters, local prefs, screenshot attachments, strict `sandbox=""` preview, and scoped print CSS.
+- [x] Live `/computer-use` visual verification and `/unslop` Light Drafting-Paper pass completed on `cadl-desktop.exe`.
+- [x] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (core + desktop), and GitHub Actions `CI` + `CodeQL` pass green.
 - [x] `git ls-files` contains zero `internal/` files, zero `AI_HANDOVER*` files, and zero secrets.
-- [x] Phase 1A explicitly retains `autocad_verified: false` until Phase 1B real AutoCAD benchmark captures pass G5.

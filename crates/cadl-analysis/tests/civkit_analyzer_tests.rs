@@ -123,14 +123,34 @@ fn analyzes_real_autocad_2027_s01_fixture_deterministically() {
     );
     let slot_bbox = slot.bbox_2d.expect("slot bbox");
     assert_close(slot_bbox.max_x, 90.0, 1e-4, "slot bulge max_x");
+    assert_eq!(slot.closed, Some(true));
+    let slot_verts = slot.vertices.as_deref().expect("slot vertices exported");
+    assert!(slot_verts.iter().any(|v| v.bulge.abs() > 0.5));
 
-    // HATCH over the slot polyline matches derived area.
+    // HATCH over the slot polyline matches derived area, pattern metadata, and associative handle.
     let hatch = scene
         .entities
         .iter()
         .find(|e| e.entity_type == "HATCH")
         .expect("HATCH entity present");
     assert_eq!(hatch.origin, ValueOrigin::DerivedFromDxf);
+    assert_eq!(hatch.hatch_pattern.as_deref(), Some("ANSI31"));
+    assert_eq!(hatch.hatch_solid, Some(false));
+    assert_close(
+        hatch.hatch_scale.expect("hatch scale"),
+        5.0,
+        1e-6,
+        "hatch scale",
+    );
+    let hatch_paths = hatch.hatch_paths.as_deref().expect("hatch paths exported");
+    assert!(!hatch_paths.is_empty());
+    let slot_handle = slot.handle.as_deref().expect("slot handle");
+    assert!(
+        hatch_paths
+            .iter()
+            .any(|p| p.source_handles.iter().any(|h| h == slot_handle)),
+        "expected HATCH source_handles to reference slot {slot_handle}: {hatch_paths:?}"
+    );
     assert_close(
         hatch.area.expect("HATCH area computed"),
         slot_area,

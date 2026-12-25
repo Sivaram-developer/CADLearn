@@ -178,6 +178,14 @@ Specify radius of circle or [Diameter]: 4";
         area: None,
         text_value: None,
         block_name: None,
+        closed: None,
+        vertices: None,
+        hatch_pattern: None,
+        hatch_scale: None,
+        hatch_angle_deg: None,
+        hatch_solid: None,
+        hatch_paths: None,
+        dimension_type: None,
     });
     scene.entities.push(EntitySummaryDto {
         handle: Some("10B".to_owned()),
@@ -193,6 +201,14 @@ Specify radius of circle or [Diameter]: 4";
         area: None,
         text_value: None,
         block_name: None,
+        closed: None,
+        vertices: None,
+        hatch_pattern: None,
+        hatch_scale: None,
+        hatch_angle_deg: None,
+        hatch_solid: None,
+        hatch_paths: None,
+        dimension_type: None,
     });
     scene.entities.push(EntitySummaryDto {
         handle: Some("10C".to_owned()),
@@ -208,6 +224,14 @@ Specify radius of circle or [Diameter]: 4";
         area: None,
         text_value: None,
         block_name: None,
+        closed: None,
+        vertices: None,
+        hatch_pattern: None,
+        hatch_scale: None,
+        hatch_angle_deg: None,
+        hatch_solid: None,
+        hatch_paths: None,
+        dimension_type: None,
     });
 
     let process = reconstruct_process(&transcript, Some(&scene), &ReconstructOptions::default());
@@ -388,6 +412,14 @@ Command:";
             area: None,
             text_value: None,
             block_name: None,
+            closed: None,
+            vertices: None,
+            hatch_pattern: None,
+            hatch_scale: None,
+            hatch_angle_deg: None,
+            hatch_solid: None,
+            hatch_paths: None,
+            dimension_type: None,
         });
     }
 

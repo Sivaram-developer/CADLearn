@@ -23,11 +23,59 @@ use cadl_reconstruct::{
 
 pub use dto::{
     LESSON_SCHEMA_ID, LESSON_SCHEMA_VERSION, LessonDto, LessonParamDto, LessonSectionDto,
-    LessonStepDto,
+    LessonStepDto, StepAttachmentDto,
 };
 pub use html::{HtmlOptions, render_html};
 pub use markdown::{MarkdownOptions, render_markdown};
 pub use svg::{SvgOptions, render_scene_svg};
+
+/// Returns visible lesson sections ordered by their earliest visible step's `display_order`.
+pub(crate) fn ordered_visible_sections(
+    lesson: &LessonDto,
+) -> Vec<(&LessonSectionDto, Vec<&LessonStepDto>)> {
+    let step_map: std::collections::BTreeMap<&str, &LessonStepDto> = lesson
+        .steps
+        .iter()
+        .map(|s| (s.step_id.as_str(), s))
+        .collect();
+    let mut ordered: Vec<(usize, &LessonSectionDto, Vec<&LessonStepDto>)> = lesson
+        .sections
+        .iter()
+        .enumerate()
+        .filter_map(|(orig_idx, section)| {
+            let mut steps: Vec<&LessonStepDto> = section
+                .step_ids
+                .iter()
+                .filter_map(|id| step_map.get(id.as_str()).copied())
+                .filter(|s| s.visible)
+                .collect();
+            steps.sort_by_key(|s| s.display_order);
+            (!steps.is_empty()).then_some((orig_idx, section, steps))
+        })
+        .collect();
+    ordered.sort_by_key(|(orig_idx, _, steps)| (steps[0].display_order, *orig_idx));
+    ordered
+        .into_iter()
+        .map(|(_, sec, steps)| (sec, steps))
+        .collect()
+}
+
+pub(crate) fn lifecycle_label(lc: StepLifecycle) -> &'static str {
+    match lc {
+        StepLifecycle::Active => "active",
+        StepLifecycle::Cancelled => "cancelled",
+        StepLifecycle::SupersededByUndo => "undone",
+        StepLifecycle::ErrorReported => "error",
+        StepLifecycle::Truncated => "truncated",
+        StepLifecycle::FilteredNavigation => "filtered",
+    }
+}
+
+/// Validates that an embedded attachment URL is strictly PNG or JPEG base64 data.
+#[must_use]
+pub fn is_safe_image_data_url(url: &str) -> bool {
+    url.starts_with("data:image/png;base64,") || url.starts_with("data:image/jpeg;base64,")
+}
 
 /// Options controlling how a [`LessonDto`] is built from a reconstructed process.
 #[derive(Debug, Clone)]
@@ -133,6 +181,7 @@ fn build_lesson_step(display_order: usize, step: &ReconstructedStepDto) -> Lesso
         parameters,
         geometry_refs,
         caveats: step.notes.clone(),
+        attachments: Vec::new(),
     }
 }
 
@@ -558,6 +607,76 @@ fn extract_lesson_params(
                     value: p.raw.clone(),
                     line_number: Some(p.line_number),
                     epistemic: p.epistemic,
+                });
+            }
+        }
+        TypedOperation::Text {
+            insertion_point,
+            text_value,
+            ..
+        } => {
+            if let Some(p) = insertion_point {
+                out.push(LessonParamDto {
+                    label: "Insertion point".to_owned(),
+                    value: p.raw.clone(),
+                    line_number: Some(p.line_number),
+                    epistemic: p.epistemic,
+                });
+            }
+            if let Some(t) = text_value {
+                out.push(LessonParamDto {
+                    label: "Text".to_owned(),
+                    value: t.clone(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+        }
+        TypedOperation::Insert {
+            block_name,
+            insertion_point,
+            scale_x,
+            scale_y,
+            rotation_deg,
+        } => {
+            if let Some(name) = block_name {
+                out.push(LessonParamDto {
+                    label: "Block".to_owned(),
+                    value: name.clone(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+            if let Some(p) = insertion_point {
+                out.push(LessonParamDto {
+                    label: "Insertion point".to_owned(),
+                    value: p.raw.clone(),
+                    line_number: Some(p.line_number),
+                    epistemic: p.epistemic,
+                });
+            }
+            if let Some(sx) = scale_x {
+                out.push(LessonParamDto {
+                    label: "Scale X".to_owned(),
+                    value: sx.raw.clone(),
+                    line_number: Some(sx.line_number),
+                    epistemic: sx.epistemic,
+                });
+            }
+            if let Some(sy) = scale_y {
+                out.push(LessonParamDto {
+                    label: "Scale Y".to_owned(),
+                    value: sy.raw.clone(),
+                    line_number: Some(sy.line_number),
+                    epistemic: sy.epistemic,
+                });
+            }
+            if let Some(rot) = rotation_deg {
+                out.push(LessonParamDto {
+                    label: "Rotation (deg)".to_owned(),
+                    value: rot.raw.clone(),
+                    line_number: Some(rot.line_number),
+                    epistemic: rot.epistemic,
                 });
             }
         }

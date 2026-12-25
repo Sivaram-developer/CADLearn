@@ -4,7 +4,6 @@
 //! 2D SVG preview (when a [`GeometrySceneDto`] is supplied), strict XML/HTML escaping on all
 //! dynamic values, and `@media print` styling for crisp PDF export.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use cadl_analysis::GeometrySceneDto;
@@ -12,6 +11,7 @@ use cadl_reconstruct::{EpistemicTag, GeometryCorrelationStatus, StepLifecycle};
 
 use crate::dto::{LessonDto, LessonStepDto};
 use crate::svg::{SvgOptions, escape_xml, render_scene_svg};
+use crate::{is_safe_image_data_url, lifecycle_label, ordered_visible_sections};
 
 /// Configuration for deterministic standalone HTML export.
 #[derive(Debug, Clone)]
@@ -136,35 +136,11 @@ pub fn render_html(
         let _ = writeln!(out, "  </section>");
     }
 
-    // Ordered sections & visible steps (matching render_markdown ordering semantics)
-    let step_map: BTreeMap<&str, &LessonStepDto> = lesson
-        .steps
-        .iter()
-        .map(|s| (s.step_id.as_str(), s))
-        .collect();
-
+    let ordered_sections = ordered_visible_sections(lesson);
     let mut rendered_step_ids: Vec<&str> = Vec::new();
     let mut step_counter = 0usize;
 
-    let mut ordered_sections: Vec<(usize, &crate::dto::LessonSectionDto, Vec<&LessonStepDto>)> =
-        lesson
-            .sections
-            .iter()
-            .enumerate()
-            .filter_map(|(orig_idx, section)| {
-                let mut section_steps: Vec<&LessonStepDto> = section
-                    .step_ids
-                    .iter()
-                    .filter_map(|id| step_map.get(id.as_str()).copied())
-                    .filter(|s| s.visible)
-                    .collect();
-                section_steps.sort_by_key(|s| s.display_order);
-                (!section_steps.is_empty()).then_some((orig_idx, section, section_steps))
-            })
-            .collect();
-    ordered_sections.sort_by_key(|(orig_idx, _, steps)| (steps[0].display_order, *orig_idx));
-
-    for (sec_idx, (_, section, section_steps)) in ordered_sections.iter().enumerate() {
+    for (sec_idx, (section, section_steps)) in ordered_sections.iter().enumerate() {
         let _ = writeln!(out, "  <section class=\"lesson-section\">");
         let badge = if options.show_epistemic_badges {
             format!(" {}", epistemic_badge_html(section.epistemic))
@@ -342,9 +318,33 @@ fn write_step_html(
     {
         let _ = writeln!(
             out,
-            "      <div class=\"instructor-note\"><strong>Instructor Note:</strong> {}</div>",
+            "      <div class=\"instructor-note\"><strong>Instructor note:</strong> {}</div>",
             escape_xml(note)
         );
+    }
+
+    for att in &step.attachments {
+        if !is_safe_image_data_url(&att.data_url) {
+            continue;
+        }
+        let alt = att
+            .caption
+            .as_deref()
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or(&att.file_name);
+        let _ = writeln!(out, "      <figure class=\"step-attachment\">");
+        let _ = writeln!(
+            out,
+            "        <img src=\"{}\" alt=\"{}\" />",
+            escape_xml(&att.data_url),
+            escape_xml(alt)
+        );
+        if let Some(cap) = &att.caption
+            && !cap.trim().is_empty()
+        {
+            let _ = writeln!(out, "        <figcaption>{}</figcaption>", escape_xml(cap));
+        }
+        let _ = writeln!(out, "      </figure>");
     }
 
     for caveat in &step.caveats {
@@ -363,59 +363,51 @@ fn epistemic_badge_html(tag: EpistemicTag) -> String {
     format!("<span class=\"badge {cls}\">{label}</span>")
 }
 
-fn lifecycle_label(lc: StepLifecycle) -> &'static str {
-    match lc {
-        StepLifecycle::Active => "active",
-        StepLifecycle::Cancelled => "cancelled",
-        StepLifecycle::SupersededByUndo => "undone",
-        StepLifecycle::ErrorReported => "error",
-        StepLifecycle::Truncated => "truncated",
-        StepLifecycle::FilteredNavigation => "filtered",
-    }
-}
-
 const EMBEDDED_CSS: &str = "\
-:root { color-scheme: light; --ink:#0f172a; --muted:#475569; --border:#cbd5e1; --surface:#ffffff; --bg:#f8fafc; --accent:#0369a1; }
+:root { color-scheme: light; --ink:#181c20; --ink-2:#4b5563; --muted:#6b7280; --border:rgba(24,28,32,0.12); --surface:#ffffff; --bg:#f4f5f6; --accent:#0b5d8f; }
 * { box-sizing: border-box; }
-body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: var(--ink); background: var(--bg); line-height: 1.55; }
-.doc { max-width: 900px; margin: 28px auto; padding: 0 20px 48px; }
-.doc-header { border-bottom: 2px solid var(--ink); padding-bottom: 14px; margin-bottom: 20px; }
-.eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
-h1 { margin: 4px 0 6px; font-size: 26px; line-height: 1.2; }
-h2 { font-size: 17px; margin: 0 0 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-h3 { font-size: 15px; margin: 0; line-height: 1.35; }
-.subtitle { margin: 0; color: var(--muted); font-size: 14px; }
-.card { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 16px 18px; margin-bottom: 18px; }
-.lesson-section { margin: 22px 0; }
-.step { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; margin-bottom: 12px; break-inside: avoid; }
+body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: var(--ink); background: var(--bg); line-height: 1.5; font-variant-numeric: tabular-nums; }
+.doc { max-width: 880px; margin: 24px auto; padding: 0 24px 48px; }
+.doc-header { border-bottom: 1.5px solid var(--ink); padding-bottom: 16px; margin-bottom: 20px; }
+.eyebrow { font-size: 12px; font-weight: 500; color: var(--accent); margin-bottom: 4px; }
+h1 { margin: 0 0 6px; font-size: 24px; font-weight: 600; line-height: 1.25; }
+h2 { font-size: 16px; font-weight: 600; margin: 0 0 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+h3 { font-size: 14px; font-weight: 500; margin: 0; line-height: 1.4; }
+.subtitle { margin: 0; color: var(--ink-2); font-size: 14px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px 20px; margin-bottom: 16px; }
+.lesson-section { margin: 24px 0; }
+.step { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 12px; break-inside: avoid; }
 .step-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
-.step-num { color: var(--accent); font-weight: 700; margin-right: 4px; }
-.cmd { background: #e2e8f0; color: #0f172a; padding: 1px 6px; border-radius: 4px; font-size: 13px; }
+.step-num { color: var(--accent); font-weight: 500; margin-right: 4px; }
+.cmd { background: #e9ecef; color: var(--ink); padding: 2px 6px; border-radius: 4px; font-size: 12px; font-weight: 500; }
 .step-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.92em; }
-.params { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0; font-size: 13px; }
-.params dt { color: var(--muted); font-weight: 600; }
+.params { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 8px 0; font-size: 13px; }
+.params dt { color: var(--ink-2); font-weight: 500; }
 .params dd { margin: 0; }
-.geom-refs { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: 13px; }
+.geom-refs { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 13px; }
 .geom-refs ul { margin: 4px 0 0 18px; padding: 0; }
-.instructor-note { margin-top: 10px; padding: 8px 12px; background: #f0f9ff; border-left: 3px solid var(--accent); font-size: 13px; }
-.caveat { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); font-style: italic; }
+.instructor-note { margin-top: 12px; padding: 8px 12px; background: #f2f7fa; border-left: 2px solid var(--accent); font-size: 13px; }
+.step-attachment { margin: 12px 0 0; }
+.step-attachment img { max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; display: block; }
+.step-attachment figcaption { margin-top: 4px; font-size: 12px; color: var(--muted); }
+.caveat { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
 .meta { color: var(--muted); font-size: 12px; }
-.badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid transparent; }
-.badge-observed { background: #e0f2fe; color: #075985; border-color: #bae6fd; }
-.badge-geometry { background: #dcfce7; color: #166534; border-color: #bbf7d0; }
-.badge-inferred { background: #fef3c7; color: #92400e; border-color: #fde68a; }
-.badge-unknown { background: #fee2e2; color: #991b1b; border-color: #fecaca; }
+.badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 500; border: 1px solid transparent; }
+.badge-observed { background: #e8f1f6; color: #0b5d8f; border-color: rgba(11,93,143,0.18); }
+.badge-geometry { background: #eaf4ee; color: #1f5c3a; border-color: rgba(31,92,58,0.18); }
+.badge-inferred { background: #f7f2e7; color: #755311; border-color: rgba(117,83,17,0.20); }
+.badge-unknown { background: #f8ecec; color: #8c2a2a; border-color: rgba(140,42,42,0.18); }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
-th { color: var(--muted); font-weight: 600; width: 210px; }
+th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--ink-2); font-weight: 500; width: 200px; }
 .appendix th { width: auto; }
-.svg-frame { border: 1px solid #e2e8f0; border-radius: 4px; overflow: hidden; background: #f8fafc; }
+.svg-frame { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: #fbfcfd; }
 .cadl-svg { display: block; width: 100%; height: auto; }
 @media print {
   body { background: #ffffff; }
   .doc { max-width: none; margin: 0; padding: 0; }
-  .card, .step { border-color: #cbd5e1; box-shadow: none; }
+  .card, .step { border-color: #d1d5db; }
   .card { break-inside: avoid; }
 }
 ";

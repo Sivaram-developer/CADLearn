@@ -1,0 +1,6 @@
+{
+  "session_id": "s02_modify_undo_recovery",
+  "autocad_version": "2027 (R26.0)",
+  "expected_commands": ["LIMITS", "RECTANG", "OFFSET", "LINE", "TRIM", "FILLET", "CHAMFER", "CIRCLE", "COPY", "MOVE", "ROTATE", "MIRROR", "UNDO", "ERASE", "OOPS", "REDO"],
+  "expected_gap_codes": ["OOPS_STATE_UNCERTAIN", "REDO_STATE_UNCERTAIN", "LOG_STEP_WITHOUT_DXF_MATCH", "DXF_ENTITY_WITHOUT_LOG_MATCH"]
+}

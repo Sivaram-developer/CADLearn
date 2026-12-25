@@ -7,13 +7,17 @@
 pub mod session;
 
 use std::fs;
+use std::path::PathBuf;
 
+use cadl_docgen::{LessonDto, StepAttachmentDto};
 use serde::{Deserialize, Serialize};
-use tauri_plugin_dialog::DialogExt;
+use tauri::Manager;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::session::{
-    DesktopSessionPayload, LoadSessionRequest, RenderExportsRequest, RenderedExports,
-    locate_sample_s01, validate_export_extension,
+    DesktopPrefs, DesktopSessionPayload, LoadSessionRequest, RenderExportsRequest, RenderedExports,
+    encode_image_attachment, load_prefs_file, locate_sample_s01, open_lesson_json, save_prefs_file,
+    validate_export_extension,
 };
 
 /// Supported export formats for the native Save dialog.
@@ -62,10 +66,68 @@ fn render_exports_cmd(request: RenderExportsRequest) -> RenderedExports {
     session::render_exports(&request)
 }
 
+fn prefs_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("failed to resolve app config directory: {e}"))?;
+    Ok(dir.join("cadlearn-prefs.json"))
+}
+
+#[tauri::command]
+fn open_lesson_json_cmd(path: String) -> Result<LessonDto, String> {
+    open_lesson_json(&PathBuf::from(path))
+}
+
+#[tauri::command]
+async fn attach_screenshot_cmd(
+    app: tauri::AppHandle,
+    caption: Option<String>,
+) -> Result<Option<StepAttachmentDto>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Attach Step Screenshot")
+        .add_filter("Images (PNG, JPEG)", &["png", "jpg", "jpeg"])
+        .blocking_pick_file();
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    let path = fp
+        .into_path()
+        .map_err(|e| format!("selected file is not a local filesystem path: {e}"))?;
+    encode_image_attachment(&path, caption).map(Some)
+}
+
+#[tauri::command]
+fn load_prefs_cmd(app: tauri::AppHandle) -> DesktopPrefs {
+    let Ok(path) = prefs_path(&app) else {
+        return DesktopPrefs::default();
+    };
+    load_prefs_file(&path)
+}
+
+#[tauri::command]
+fn save_prefs_cmd(app: tauri::AppHandle, prefs: DesktopPrefs) -> Result<(), String> {
+    let path = prefs_path(&app)?;
+    save_prefs_file(&path, &prefs)
+}
+
+#[tauri::command]
+async fn confirm_discard_cmd(app: tauri::AppHandle, message: String) -> bool {
+    app.dialog()
+        .message(message)
+        .title("Unsaved Changes")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancel)
+        .blocking_show()
+}
+
 #[tauri::command]
 async fn pick_file_cmd(app: tauri::AppHandle, kind: String) -> Result<Option<String>, String> {
     let (title, filter_name, exts): (&str, &str, &[&str]) = match kind.as_str() {
         "dxf" => ("Select AutoCAD ASCII DXF Drawing", "DXF Drawing", &["dxf"]),
+        "lesson_json" => ("Open Editable Lesson IR (JSON)", "Lesson JSON", &["json"]),
         _ => (
             "Select AutoCAD Command Log",
             "AutoCAD Command Log",
@@ -148,6 +210,11 @@ pub fn run() {
             load_session_cmd,
             load_sample_session_cmd,
             render_exports_cmd,
+            open_lesson_json_cmd,
+            attach_screenshot_cmd,
+            load_prefs_cmd,
+            save_prefs_cmd,
+            confirm_discard_cmd,
             pick_file_cmd,
             export_with_dialog_cmd
         ])

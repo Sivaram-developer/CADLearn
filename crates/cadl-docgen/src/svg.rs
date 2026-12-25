@@ -1,13 +1,16 @@
 //! Deterministic, backend-agnostic 2D SVG preview renderer over [`GeometrySceneDto`].
 //!
 //! Renders verified DXF geometry into an offline, self-contained `<svg>` with CAD Y-up to
-//! SVG Y-down projection and `data-handle` / `data-entity-type` attributes for interactive
-//! step highlighting.
+//! SVG Y-down projection, exact polyline/bulge arc paths, compound even-odd hatch fills, and
+//! `data-handle` / `data-entity-type` attributes for interactive step highlighting.
 
 use std::f64::consts::PI;
 use std::fmt::Write as _;
 
-use cadl_analysis::{BBox2Dto, EntitySummaryDto, GeometrySceneDto, Point2Dto, UnitsStatusDto};
+use cadl_analysis::{
+    BBox2Dto, EntitySummaryDto, GeometrySceneDto, HatchBoundaryDto, HatchEdgeDto, Point2Dto,
+    PolylineVertexDto, UnitsStatusDto,
+};
 
 /// Configuration for deterministic 2D SVG rendering.
 #[derive(Debug, Clone)]
@@ -27,7 +30,7 @@ impl Default for SvgOptions {
         Self {
             width: 760.0,
             height: 440.0,
-            padding: 36.0,
+            padding: 40.0,
             show_grid: true,
         }
     }
@@ -56,16 +59,18 @@ pub(crate) fn escape_xml(input: &str) -> String {
 #[must_use]
 pub fn render_scene_svg(scene: &GeometrySceneDto, options: &SvgOptions) -> Option<String> {
     let bounds = compute_scene_bounds(&scene.entities)?;
-    let width = options.width.max(160.0);
-    let height = options.height.max(120.0);
+    let width = options.width.max(180.0);
+    let height = options.height.max(140.0);
+    let footer_h = 28.0;
     let pad = options
         .padding
-        .clamp(8.0, (width.min(height) / 3.0).max(8.0));
+        .clamp(12.0, (width.min(height - footer_h) / 3.0).max(12.0));
 
     let world_w = (bounds.max_x - bounds.min_x).max(1.0);
     let world_h = (bounds.max_y - bounds.min_y).max(1.0);
+    let plot_h = (height - footer_h).max(60.0);
     let inner_w = (width - 2.0 * pad).max(1.0);
-    let inner_h = (height - 2.0 * pad).max(1.0);
+    let inner_h = (plot_h - 2.0 * pad).max(1.0);
     let scale = (inner_w / world_w).min(inner_h / world_h);
     let proj = Projection {
         min_x: bounds.min_x,
@@ -87,20 +92,20 @@ pub fn render_scene_svg(scene: &GeometrySceneDto, options: &SvgOptions) -> Optio
     );
     let _ = writeln!(
         out,
-        "    <line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"8\" stroke=\"#0f766e\" stroke-width=\"1\" stroke-opacity=\"0.42\" />"
+        "    <line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"8\" stroke=\"#0b5d8f\" stroke-width=\"0.9\" stroke-opacity=\"0.38\" />"
     );
     let _ = writeln!(out, "  </pattern>");
     let _ = writeln!(out, "</defs>");
     let _ = writeln!(
         out,
-        "<rect x=\"0\" y=\"0\" width=\"{width:.0}\" height=\"{height:.0}\" fill=\"#f8fafc\" />"
+        "<rect x=\"0\" y=\"0\" width=\"{width:.0}\" height=\"{height:.0}\" fill=\"#fbfcfd\" />"
     );
 
     if options.show_grid {
-        write_grid(&mut out, width, height, pad, &bounds, &proj);
+        write_grid(&mut out, width, plot_h, pad, &bounds, &proj);
     }
 
-    // Draw hatches first so outlines remain crisp on top.
+    // Draw hatches first so entity outlines sit crisply on top.
     let _ = writeln!(out, "<g class=\"cadl-layer-hatches\">");
     for entity in &scene.entities {
         if entity.entity_type == "HATCH" {
@@ -117,10 +122,18 @@ pub fn render_scene_svg(scene: &GeometrySceneDto, options: &SvgOptions) -> Optio
     }
     let _ = writeln!(out, "</g>");
 
-    // Footer metadata bar (bounds + explicit units)
+    // Separate drafting-sheet footer strip so geometry/dimensions never collide with metadata.
+    let _ = writeln!(
+        out,
+        "<rect x=\"0\" y=\"{plot_h:.1}\" width=\"{width:.0}\" height=\"{footer_h:.1}\" fill=\"#f4f5f6\" />"
+    );
+    let _ = writeln!(
+        out,
+        "<line x1=\"0\" y1=\"{plot_h:.1}\" x2=\"{width:.0}\" y2=\"{plot_h:.1}\" stroke=\"#d8dee4\" stroke-width=\"1\" />"
+    );
     let unit_label = format_units_label(&scene.units);
     let footer = format!(
-        "Bounds: ({:.2}, {:.2}) to ({:.2}, {:.2}) | {} | {} entities",
+        "Bounds ({:.2}, {:.2}) to ({:.2}, {:.2}) · {} · {} entities",
         bounds.min_x,
         bounds.min_y,
         bounds.max_x,
@@ -130,9 +143,8 @@ pub fn render_scene_svg(scene: &GeometrySceneDto, options: &SvgOptions) -> Optio
     );
     let _ = writeln!(
         out,
-        "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"ui-monospace, SFMono-Regular, Consolas, monospace\" font-size=\"10\" fill=\"#475569\">{}</text>",
-        10.0,
-        height - 10.0,
+        "<text x=\"12\" y=\"{:.1}\" font-family=\"ui-monospace, SFMono-Regular, Consolas, monospace\" font-size=\"11\" fill=\"#4b5563\">{}</text>",
+        plot_h + 18.0,
         escape_xml(&footer)
     );
     let _ = writeln!(out, "</svg>");
@@ -169,32 +181,34 @@ fn format_units_label(units: &UnitsStatusDto) -> String {
             insunits_code,
             measurement_code,
             ..
-        } => format!(
-            "units conflicting ($INSUNITS={insunits_code}, $MEASUREMENT={measurement_code})"
-        ),
+        } => {
+            format!(
+                "units conflicting ($INSUNITS={insunits_code}, $MEASUREMENT={measurement_code})"
+            )
+        }
     }
 }
 
 fn write_grid(
     out: &mut String,
     width: f64,
-    height: f64,
+    plot_h: f64,
     pad: f64,
     bounds: &BBox2Dto,
     proj: &Projection,
 ) {
     let _ = writeln!(
         out,
-        "<g class=\"cadl-grid\" stroke=\"#e2e8f0\" stroke-width=\"1\">"
+        "<g class=\"cadl-grid\" stroke=\"#eaedf0\" stroke-width=\"1\">"
     );
     for i in 1..4 {
         let frac = f64::from(i) / 4.0;
         let x = pad + (width - 2.0 * pad) * frac;
-        let y = pad + (height - 2.0 * pad) * frac;
+        let y = pad + (plot_h - 2.0 * pad) * frac;
         let _ = writeln!(
             out,
             "  <line x1=\"{x:.1}\" y1=\"{pad:.1}\" x2=\"{x:.1}\" y2=\"{:.1}\" />",
-            height - pad
+            plot_h - pad
         );
         let _ = writeln!(
             out,
@@ -204,7 +218,6 @@ fn write_grid(
     }
     let _ = writeln!(out, "</g>");
 
-    // Origin crosshair if (0, 0) lies within the scene bounds.
     if bounds.min_x <= 0.0 && bounds.max_x >= 0.0 && bounds.min_y <= 0.0 && bounds.max_y >= 0.0 {
         let (ox, oy) = proj.map(Point2Dto { x: 0.0, y: 0.0 });
         let _ = writeln!(
@@ -214,7 +227,7 @@ fn write_grid(
         let _ = writeln!(
             out,
             "  <line x1=\"{ox:.2}\" y1=\"{pad:.1}\" x2=\"{ox:.2}\" y2=\"{:.1}\" />",
-            height - pad
+            plot_h - pad
         );
         let _ = writeln!(
             out,
@@ -246,7 +259,7 @@ fn write_entity(out: &mut String, entity: &EntitySummaryDto, proj: &Projection) 
                 let (x2, y2) = proj.map(e);
                 let _ = writeln!(
                     out,
-                    "  <line {common} x1=\"{x1:.2}\" y1=\"{y1:.2}\" x2=\"{x2:.2}\" y2=\"{y2:.2}\" stroke=\"#0f172a\" stroke-width=\"1.6\" stroke-linecap=\"round\"><title>{tooltip}</title></line>"
+                    "  <line {common} x1=\"{x1:.2}\" y1=\"{y1:.2}\" x2=\"{x2:.2}\" y2=\"{y2:.2}\" stroke=\"#181c20\" stroke-width=\"1.5\" stroke-linecap=\"round\"><title>{tooltip}</title></line>"
                 );
             }
         }
@@ -256,7 +269,7 @@ fn write_entity(out: &mut String, entity: &EntitySummaryDto, proj: &Projection) 
                 let sr = proj.len(r).max(1.0);
                 let _ = writeln!(
                     out,
-                    "  <circle {common} cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{sr:.2}\" fill=\"none\" stroke=\"#0369a1\" stroke-width=\"1.6\"><title>{tooltip}</title></circle>"
+                    "  <circle {common} cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{sr:.2}\" fill=\"none\" stroke=\"#0b5d8f\" stroke-width=\"1.5\"><title>{tooltip}</title></circle>"
                 );
             }
         }
@@ -274,29 +287,67 @@ fn write_entity(out: &mut String, entity: &EntitySummaryDto, proj: &Projection) 
                 // DXF arcs sweep CCW in Y-up, which corresponds to sweep-flag=0 in SVG Y-down.
                 let _ = writeln!(
                     out,
-                    "  <path {common} d=\"M {sx:.2} {sy:.2} A {sr:.2} {sr:.2} 0 {large_arc} 0 {ex:.2} {ey:.2}\" fill=\"none\" stroke=\"#0369a1\" stroke-width=\"1.6\" stroke-linecap=\"round\"><title>{tooltip}</title></path>"
+                    "  <path {common} d=\"M {sx:.2} {sy:.2} A {sr:.2} {sr:.2} 0 {large_arc} 0 {ex:.2} {ey:.2}\" fill=\"none\" stroke=\"#0b5d8f\" stroke-width=\"1.5\" stroke-linecap=\"round\"><title>{tooltip}</title></path>"
                 );
             }
         }
         "HATCH" => {
-            // shortcut: renders HATCH via bbox_2d until EntitySummaryDto carries boundary polygons;
-            // upgrade when arbitrary non-rectangular hatch contours are needed in SVG previews.
+            let fill = if entity.hatch_solid == Some(true) {
+                "rgba(11, 93, 143, 0.16)"
+            } else {
+                "url(#cadl-hatch)"
+            };
+            if let Some(paths) = &entity.hatch_paths
+                && !paths.is_empty()
+            {
+                let mut d = String::new();
+                for path in paths {
+                    match &path.boundary {
+                        HatchBoundaryDto::Polyline { vertices, closed } => {
+                            append_polyline_path(&mut d, vertices, *closed, proj);
+                        }
+                        HatchBoundaryDto::Edges { edges } => {
+                            append_edges_path(&mut d, edges, proj);
+                        }
+                    }
+                }
+                if !d.is_empty() {
+                    let _ = writeln!(
+                        out,
+                        "  <path {common} d=\"{}\" fill=\"{fill}\" fill-rule=\"evenodd\" stroke=\"#0b5d8f\" stroke-opacity=\"0.45\" stroke-width=\"0.9\"><title>{tooltip}</title></path>",
+                        d.trim()
+                    );
+                    return;
+                }
+            }
+            // Fallback for legacy 1.0.0 scenes without hatch_paths.
             if let Some(b) = entity.bbox_2d {
                 let (x, y, w, h) = map_bbox(b, proj);
                 let _ = writeln!(
                     out,
-                    "  <rect {common} x=\"{x:.2}\" y=\"{y:.2}\" width=\"{w:.2}\" height=\"{h:.2}\" fill=\"url(#cadl-hatch)\" stroke=\"#0f766e\" stroke-width=\"1\" stroke-dasharray=\"3 2\"><title>{tooltip}</title></rect>"
+                    "  <rect {common} x=\"{x:.2}\" y=\"{y:.2}\" width=\"{w:.2}\" height=\"{h:.2}\" fill=\"{fill}\" stroke=\"#0b5d8f\" stroke-opacity=\"0.45\" stroke-width=\"0.9\" stroke-dasharray=\"3 2\"><title>{tooltip}</title></rect>"
                 );
             }
         }
         "LWPOLYLINE" | "POLYLINE" => {
-            // shortcut: renders polyline via bbox_2d until EntitySummaryDto exposes vertex arrays;
-            // upgrade when multi-segment/bulge polygon previews are needed beyond bounding outlines.
+            if let Some(verts) = &entity.vertices
+                && verts.len() >= 2
+            {
+                let mut d = String::new();
+                append_polyline_path(&mut d, verts, entity.closed.unwrap_or(false), proj);
+                let _ = writeln!(
+                    out,
+                    "  <path {common} d=\"{}\" fill=\"none\" stroke=\"#181c20\" stroke-width=\"1.5\" stroke-linejoin=\"round\" stroke-linecap=\"round\"><title>{tooltip}</title></path>",
+                    d.trim()
+                );
+                return;
+            }
+            // Fallback for legacy 1.0.0 scenes without vertex arrays.
             if let Some(b) = entity.bbox_2d {
                 let (x, y, w, h) = map_bbox(b, proj);
                 let _ = writeln!(
                     out,
-                    "  <rect {common} x=\"{x:.2}\" y=\"{y:.2}\" width=\"{w:.2}\" height=\"{h:.2}\" fill=\"none\" stroke=\"#1e293b\" stroke-width=\"1.6\"><title>{tooltip}</title></rect>"
+                    "  <rect {common} x=\"{x:.2}\" y=\"{y:.2}\" width=\"{w:.2}\" height=\"{h:.2}\" fill=\"none\" stroke=\"#181c20\" stroke-width=\"1.5\"><title>{tooltip}</title></rect>"
                 );
             }
         }
@@ -305,30 +356,30 @@ fn write_entity(out: &mut String, entity: &EntitySummaryDto, proj: &Projection) 
                 let (x1, y1) = proj.map(s);
                 let (x2, y2) = proj.map(e);
                 let mx = (x1 + x2) * 0.5;
-                let my = (y1 + y2) * 0.5 - 6.0;
+                let my = (y1 + y2) * 0.5 - 7.0;
                 let label = entity
                     .text_value
                     .as_deref()
-                    .filter(|t| !t.trim().is_empty())
+                    .filter(|t| !t.trim().is_empty() && t.trim() != "<>")
                     .map(str::to_owned)
                     .or_else(|| entity.length.map(|v| format!("{v:.2}")))
                     .unwrap_or_else(|| "DIM".to_owned());
                 let _ = writeln!(out, "  <g {common}><title>{tooltip}</title>");
                 let _ = writeln!(
                     out,
-                    "    <line x1=\"{x1:.2}\" y1=\"{y1:.2}\" x2=\"{x2:.2}\" y2=\"{y2:.2}\" stroke=\"#b45309\" stroke-width=\"1.2\" stroke-dasharray=\"4 2\" />"
+                    "    <line x1=\"{x1:.2}\" y1=\"{y1:.2}\" x2=\"{x2:.2}\" y2=\"{y2:.2}\" stroke=\"#8a5a10\" stroke-width=\"1.1\" stroke-dasharray=\"4 2\" />"
                 );
                 let _ = writeln!(
                     out,
-                    "    <circle cx=\"{x1:.2}\" cy=\"{y1:.2}\" r=\"2.2\" fill=\"#b45309\" />"
+                    "    <circle cx=\"{x1:.2}\" cy=\"{y1:.2}\" r=\"2.2\" fill=\"#8a5a10\" />"
                 );
                 let _ = writeln!(
                     out,
-                    "    <circle cx=\"{x2:.2}\" cy=\"{y2:.2}\" r=\"2.2\" fill=\"#b45309\" />"
+                    "    <circle cx=\"{x2:.2}\" cy=\"{y2:.2}\" r=\"2.2\" fill=\"#8a5a10\" />"
                 );
                 let _ = writeln!(
                     out,
-                    "    <text x=\"{mx:.2}\" y=\"{my:.2}\" text-anchor=\"middle\" font-family=\"ui-monospace, SFMono-Regular, Consolas, monospace\" font-size=\"11\" font-weight=\"600\" fill=\"#92400e\">{}</text>",
+                    "    <text x=\"{mx:.2}\" y=\"{my:.2}\" text-anchor=\"middle\" font-family=\"ui-monospace, SFMono-Regular, Consolas, monospace\" font-size=\"11\" font-weight=\"500\" fill=\"#6f4508\">{}</text>",
                     escape_xml(&label)
                 );
                 let _ = writeln!(out, "  </g>");
@@ -340,7 +391,7 @@ fn write_entity(out: &mut String, entity: &EntitySummaryDto, proj: &Projection) 
                 let txt = entity.text_value.as_deref().unwrap_or("TEXT");
                 let _ = writeln!(
                     out,
-                    "  <text {common} x=\"{x:.2}\" y=\"{y:.2}\" font-family=\"ui-sans-serif, system-ui, sans-serif\" font-size=\"11\" fill=\"#334155\"><title>{tooltip}</title>{}</text>",
+                    "  <text {common} x=\"{x:.2}\" y=\"{y:.2}\" font-family=\"ui-sans-serif, system-ui, sans-serif\" font-size=\"11\" fill=\"#374151\"><title>{tooltip}</title>{}</text>",
                     escape_xml(txt)
                 );
             }
@@ -350,7 +401,7 @@ fn write_entity(out: &mut String, entity: &EntitySummaryDto, proj: &Projection) 
                 let (x, y, w, h) = map_bbox(b, proj);
                 let _ = writeln!(
                     out,
-                    "  <ellipse {common} cx=\"{:.2}\" cy=\"{:.2}\" rx=\"{:.2}\" ry=\"{:.2}\" fill=\"none\" stroke=\"#0369a1\" stroke-width=\"1.4\"><title>{tooltip}</title></ellipse>",
+                    "  <ellipse {common} cx=\"{:.2}\" cy=\"{:.2}\" rx=\"{:.2}\" ry=\"{:.2}\" fill=\"none\" stroke=\"#0b5d8f\" stroke-width=\"1.4\"><title>{tooltip}</title></ellipse>",
                     x + w * 0.5,
                     y + h * 0.5,
                     (w * 0.5).max(1.0),
@@ -363,10 +414,140 @@ fn write_entity(out: &mut String, entity: &EntitySummaryDto, proj: &Projection) 
                 let (x, y, w, h) = map_bbox(b, proj);
                 let _ = writeln!(
                     out,
-                    "  <rect {common} x=\"{x:.2}\" y=\"{y:.2}\" width=\"{w:.2}\" height=\"{h:.2}\" fill=\"none\" stroke=\"#64748b\" stroke-width=\"1\" stroke-dasharray=\"2 2\"><title>{tooltip}</title></rect>"
+                    "  <rect {common} x=\"{x:.2}\" y=\"{y:.2}\" width=\"{w:.2}\" height=\"{h:.2}\" fill=\"none\" stroke=\"#6b7280\" stroke-width=\"1\" stroke-dasharray=\"2 2\"><title>{tooltip}</title></rect>"
                 );
             }
         }
+    }
+}
+
+fn append_polyline_path(
+    d: &mut String,
+    vertices: &[PolylineVertexDto],
+    closed: bool,
+    proj: &Projection,
+) {
+    if vertices.len() < 2 {
+        return;
+    }
+    let (sx, sy) = proj.map(Point2Dto {
+        x: vertices[0].x,
+        y: vertices[0].y,
+    });
+    let _ = write!(d, "M {sx:.2} {sy:.2} ");
+    let segs = if closed {
+        vertices.len()
+    } else {
+        vertices.len() - 1
+    };
+    for i in 0..segs {
+        let a = vertices[i];
+        let b = vertices[(i + 1) % vertices.len()];
+        append_bulge_step(d, a, b, proj);
+    }
+    if closed {
+        d.push_str("Z ");
+    }
+}
+
+fn append_bulge_step(
+    d: &mut String,
+    a: PolylineVertexDto,
+    b: PolylineVertexDto,
+    proj: &Projection,
+) {
+    let (bx, by) = proj.map(Point2Dto { x: b.x, y: b.y });
+    let bulge = a.bulge;
+    if bulge.abs() <= 1e-9 || !bulge.is_finite() {
+        let _ = write!(d, "L {bx:.2} {by:.2} ");
+        return;
+    }
+    let chord = (b.x - a.x).hypot(b.y - a.y);
+    if chord <= 1e-12 || !chord.is_finite() {
+        let _ = write!(d, "L {bx:.2} {by:.2} ");
+        return;
+    }
+    let radius = 0.25 * chord * (bulge.abs() + 1.0 / bulge.abs());
+    let sr = proj.len(radius).max(0.5);
+    let large_arc = i32::from(bulge.abs() > 1.0);
+    // In Y-up CAD coords, positive bulge is CCW -> SVG Y-down sweep-flag = 0.
+    let sweep_flag = i32::from(bulge < 0.0);
+    let _ = write!(
+        d,
+        "A {sr:.2} {sr:.2} 0 {large_arc} {sweep_flag} {bx:.2} {by:.2} "
+    );
+}
+
+fn append_edges_path(d: &mut String, edges: &[HatchEdgeDto], proj: &Projection) {
+    let mut need_move = true;
+    for edge in edges {
+        match *edge {
+            HatchEdgeDto::Line { start, end } => {
+                let (x1, y1) = proj.map(start);
+                let (x2, y2) = proj.map(end);
+                if need_move {
+                    let _ = write!(d, "M {x1:.2} {y1:.2} ");
+                    need_move = false;
+                }
+                let _ = write!(d, "L {x2:.2} {y2:.2} ");
+            }
+            HatchEdgeDto::Arc {
+                center,
+                radius,
+                start_deg,
+                end_deg,
+                counter_clockwise,
+            } => {
+                let (from, sweep_deg) = {
+                    let mut sw = (end_deg - start_deg).rem_euclid(360.0);
+                    if sw == 0.0 && (end_deg - start_deg).abs() > 0.0 {
+                        sw = 360.0;
+                    }
+                    if counter_clockwise {
+                        (start_deg, sw)
+                    } else {
+                        (-start_deg, -sw)
+                    }
+                };
+                let to = from + sweep_deg;
+                let (s_sin, s_cos) = from.to_radians().sin_cos();
+                let (e_sin, e_cos) = to.to_radians().sin_cos();
+                let p_start = Point2Dto {
+                    x: center.x + radius * s_cos,
+                    y: center.y + radius * s_sin,
+                };
+                let p_end = Point2Dto {
+                    x: center.x + radius * e_cos,
+                    y: center.y + radius * e_sin,
+                };
+                let (x1, y1) = proj.map(p_start);
+                let (x2, y2) = proj.map(p_end);
+                let sr = proj.len(radius).max(0.5);
+                if need_move {
+                    let _ = write!(d, "M {x1:.2} {y1:.2} ");
+                    need_move = false;
+                }
+                if sweep_deg.abs() >= 359.999 {
+                    let (m_sin, m_cos) = (from + sweep_deg * 0.5).to_radians().sin_cos();
+                    let (mx, my) = proj.map(Point2Dto {
+                        x: center.x + radius * m_cos,
+                        y: center.y + radius * m_sin,
+                    });
+                    let sw_flag = i32::from(!counter_clockwise);
+                    let _ = write!(
+                        d,
+                        "A {sr:.2} {sr:.2} 0 0 {sw_flag} {mx:.2} {my:.2} A {sr:.2} {sr:.2} 0 0 {sw_flag} {x2:.2} {y2:.2} "
+                    );
+                } else {
+                    let large = i32::from(sweep_deg.abs() > 180.0);
+                    let sw_flag = i32::from(!counter_clockwise);
+                    let _ = write!(d, "A {sr:.2} {sr:.2} 0 {large} {sw_flag} {x2:.2} {y2:.2} ");
+                }
+            }
+        }
+    }
+    if !need_move {
+        d.push_str("Z ");
     }
 }
 
@@ -388,6 +569,9 @@ fn entity_tooltip(entity: &EntitySummaryDto) -> String {
         parts.push(format!("handle {h}"));
     }
     parts.push(format!("layer {}", entity.layer));
+    if let Some(pat) = &entity.hatch_pattern {
+        parts.push(format!("pattern {pat}"));
+    }
     if let Some(r) = entity.radius {
         parts.push(format!("R={r:.2}"));
     }
@@ -397,7 +581,7 @@ fn entity_tooltip(entity: &EntitySummaryDto) -> String {
     if let Some(area) = entity.area {
         parts.push(format!("A={area:.2}"));
     }
-    parts.join(" | ")
+    parts.join(" · ")
 }
 
 fn compute_scene_bounds(entities: &[EntitySummaryDto]) -> Option<BBox2Dto> {
@@ -432,6 +616,11 @@ fn compute_scene_bounds(entities: &[EntitySummaryDto]) -> Option<BBox2Dto> {
                 include_pt(c.x + r, c.y + r);
             } else {
                 include_pt(c.x, c.y);
+            }
+        }
+        if let Some(verts) = &e.vertices {
+            for v in verts {
+                include_pt(v.x, v.y);
             }
         }
     }

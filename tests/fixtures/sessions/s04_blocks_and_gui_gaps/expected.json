@@ -1,0 +1,7 @@
+{
+  "session_id": "s04_blocks_and_gui_gaps",
+  "autocad_version": "2027 (R26.0)",
+  "expected_block_name": "BOLT",
+  "expected_matched_inserts": 2,
+  "expected_unmatched_gui_circle": true
+}

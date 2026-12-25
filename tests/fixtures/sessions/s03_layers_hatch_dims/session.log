@@ -1,0 +1,179 @@
+[ AutoCAD - Fri Dec 25 14:41:21 2026  ]----------------------------------------
+
+Command: LOGFILENAME
+
+LOGFILENAME = "C:\cadlearnsessions\s03_layers_hatch_dims\Drawing1_116545f9d.log" (read only)
+Command: -LAYER
+
+Current layer:  "0"
+Enter an option [?/Make/Set/New/Rename/ON/OFF/Color/Ltype/LWeight/TRansparency/MATerial/Plot/Freeze/Thaw/LOck/Unlock/stAte/Description/rEconcile/Xref]: N
+
+Enter name list for new layer(s): OUTLINE
+Enter an option [?/Make/Set/New/Rename/ON/OFF/Color/Ltype/LWeight/TRansparency/MATerial/Plot/Freeze/Thaw/LOck/Unlock/stAte/Description/rEconcile/Xref]: C
+
+New color [Truecolor/COlorbook] : 7
+
+Enter name list of layer(s) for color 7 (white) <0>: OUTLINE
+Enter an option [?/Make/Set/New/Rename/ON/OFF/Color/Ltype/LWeight/TRansparency/MATerial/Plot/Freeze/Thaw/LOck/Unlock/stAte/Description/rEconcile/Xref]: N
+
+Enter name list for new layer(s): HATCHING
+Enter an option [?/Make/Set/New/Rename/ON/OFF/Color/Ltype/LWeight/TRansparency/MATerial/Plot/Freeze/Thaw/LOck/Unlock/stAte/Description/rEconcile/Xref]: C
+
+New color [Truecolor/COlorbook] : 3
+
+Enter name list of layer(s) for color 3 (green) <0>: HATCHING
+Enter an option [?/Make/Set/New/Rename/ON/OFF/Color/Ltype/LWeight/TRansparency/MATerial/Plot/Freeze/Thaw/LOck/Unlock/stAte/Description/rEconcile/Xref]: N
+
+Enter name list for new layer(s): DIMS
+Enter an option [?/Make/Set/New/Rename/ON/OFF/Color/Ltype/LWeight/TRansparency/MATerial/Plot/Freeze/Thaw/LOck/Unlock/stAte/Description/rEconcile/Xref]: C
+
+New color [Truecolor/COlorbook] : 1
+
+Enter name list of layer(s) for color 1 (red) <0>: DIMS
+Enter an option [?/Make/Set/New/Rename/ON/OFF/Color/Ltype/LWeight/TRansparency/MATerial/Plot/Freeze/Thaw/LOck/Unlock/stAte/Description/rEconcile/Xref]: S
+
+Enter layer name to make current or <select object>: OUTLINE
+Enter an option [?/Make/Set/New/Rename/ON/OFF/Color/Ltype/LWeight/TRansparency/MATerial/Plot/Freeze/Thaw/LOck/Unlock/stAte/Description/rEconcile/Xref]: 
+
+Command: RECTANG
+
+Specify first corner point or [Chamfer/Elevation/Fillet/Thickness/Width]: 0,0
+
+Specify other corner point or [Area/Dimensions/Rotation]: 80,50
+
+Command: PLINE
+
+Specify start point: 100,0
+
+Current line-width is 0.0000
+Specify next point or [Arc/Halfwidth/Length/Undo/Width]: 160,0
+
+Specify next point or [Arc/Close/Halfwidth/Length/Undo/Width]: 160,50
+
+Specify next point or [Arc/Close/Halfwidth/Length/Undo/Width]: 100,50
+
+Specify next point or [Arc/Close/Halfwidth/Length/Undo/Width]: C
+
+Command: ZOOM
+
+Specify corner of window, enter a scale factor (nX or nXP), or 
+[All/Center/Dynamic/Extents/Previous/Scale/Window/Object] <real time>: E
+
+Command: CLAYER
+
+Enter new value for CLAYER <"OUTLINE">: HATCHING
+
+Command: -HATCH
+
+Current hatch pattern:  ANGLE
+Specify internal point or [Properties/Select objects/draW boundary/remove Boundaries/Advanced/DRaw order/Origin/ANnotative/hatch COlor/LAyer/Transparency]: P
+
+Enter a pattern name or [?/Solid/User defined/Gradient] <ANGLE>: ANSI31
+
+Specify a scale for the pattern <1.0000>: 4
+
+Specify an angle for the pattern <0>: 45
+
+Current hatch pattern:  ANSI31
+Specify internal point or [Properties/Select objects/draW boundary/remove Boundaries/Advanced/DRaw order/Origin/ANnotative/hatch COlor/LAyer/Transparency]: S
+
+Select objects: 40,0
+1 found
+
+Select objects: 
+
+Current hatch pattern:  ANSI31
+Specify internal point or [Properties/Select objects/draW boundary/remove Boundaries/Advanced/DRaw order/Origin/ANnotative/hatch COlor/LAyer/Transparency]: 
+
+Command: -HATCH
+
+Current hatch pattern:  ANSI31
+Specify internal point or [Properties/Select objects/draW boundary/remove Boundaries/Advanced/DRaw order/Origin/ANnotative/hatch COlor/LAyer/Transparency]: P
+
+Enter a pattern name or [?/Solid/User defined/Gradient] <ANSI31>: ANSI31
+
+Specify a scale for the pattern <4.0000>: 6
+
+Specify an angle for the pattern <45>: 0
+
+Current hatch pattern:  ANSI31
+Specify internal point or [Properties/Select objects/draW boundary/remove Boundaries/Advanced/DRaw order/Origin/ANnotative/hatch COlor/LAyer/Transparency]: S
+
+Select objects: 130,0
+1 found
+
+Select objects: 
+
+Current hatch pattern:  ANSI31
+Specify internal point or [Properties/Select objects/draW boundary/remove Boundaries/Advanced/DRaw order/Origin/ANnotative/hatch COlor/LAyer/Transparency]: 
+
+Command: PAN
+Specify base point or displacement: 0,0
+ Specify second point: 10,10
+
+Command: REGEN
+Regenerating model.
+
+Command: CLAYER
+
+Enter new value for CLAYER <"HATCHING">: DIMS
+
+Command: DIMLINEAR
+
+Specify first extension line origin or <select object>: 0,0
+
+Specify second extension line origin: 80,0
+
+Specify dimension line location or 
+[Mtext/Text/Angle/Horizontal/Vertical/Rotated]: 40,-12
+
+Dimension text = 80
+Command: DIMALIGNED
+
+Specify first extension line origin or <select object>: 100,0
+
+Specify second extension line origin: 160,50
+
+Specify dimension line location or 
+[Mtext/Text/Angle]: 135,15
+
+Dimension text = 78.1
+Command: CIRCLE
+
+Specify center point for circle or [3P/2P/Ttr (tan tan radius)]: 40,25
+
+Specify radius of circle or [Diameter]: 10
+
+Command: DIMRADIUS
+
+Select arc or circle: 50,25
+
+Dimension text = 10
+Specify dimension line location or [Mtext/Text/Angle]: 60,40
+
+Command: -TEXT
+
+Current text style:  "Standard"  Text height:  2.5000  Annotative:  No  Justify:  Left
+Specify start point of text or [Justify/Style]: 0,-28
+
+Specify height <2.5000>: 4
+
+Specify rotation angle of text <0>: 0
+
+Enter text: PLATE A
+
+Command: -MTEXT
+
+Current text style:  "Standard"  Text height:  4  Annotative:  No
+Specify first corner: 100,-28
+
+Specify opposite corner or [Height/Justify/Line spacing/Rotation/Style/Width/Columns]: 160,-40
+
+MText: DETAIL B
+
+MText: THICK 10mm
+
+MText: 
+
+
+Command: LOGFILEOFF

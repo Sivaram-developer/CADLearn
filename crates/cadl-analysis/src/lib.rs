@@ -27,8 +27,9 @@ pub use civkit::CivKitDxfAnalyzer;
 
 pub use dto::{
     AnalysisDiagnosticDto, AnalysisDiagnosticSeverity, BBox2Dto, BlockSummaryDto, EntitySummaryDto,
-    GEOMETRY_SCENE_SCHEMA_ID, GEOMETRY_SCENE_SCHEMA_VERSION, GeometrySceneDto, LayerSummaryDto,
-    Point2Dto, SourceDxfDto, UnitsStatusDto, ValueOrigin,
+    GEOMETRY_SCENE_SCHEMA_ID, GEOMETRY_SCENE_SCHEMA_VERSION, GeometrySceneDto, HatchBoundaryDto,
+    HatchEdgeDto, HatchPathDto, LayerSummaryDto, Point2Dto, PolylineVertexDto, SourceDxfDto,
+    UnitsStatusDto, ValueOrigin,
 };
 
 /// Errors produced while analyzing a DXF file or validating a serialized geometry scene.

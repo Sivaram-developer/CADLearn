@@ -151,6 +151,37 @@ fn standalone_html_and_svg_render_real_autocad_2027_s01_and_escape_html() {
     assert!(svg.contains("cad-arc"));
     assert!(svg.contains("cad-dimension"));
     assert!(svg.contains("data-handle="));
+    // Real s01 slot LWPOLYLINE and HATCH emit exact <path> geometry (including SVG arc command `A `),
+    // not bounding-box <rect> fallbacks.
+    assert!(svg.contains("<path class=\"cad-entity cad-lwpolyline\""));
+    assert!(svg.contains("<path class=\"cad-entity cad-hatch\""));
+    assert!(svg.contains(" A "));
+    assert!(!svg.contains("<rect class=\"cad-entity cad-lwpolyline\""));
+
+    // Safe PNG screenshot attachment renders in HTML; unsafe svg+xml data URL is blocked.
+    let target_step = lesson
+        .steps
+        .iter_mut()
+        .find(|s| s.visible)
+        .expect("visible step");
+    target_step
+        .attachments
+        .push(cadl_docgen::StepAttachmentDto {
+            attachment_id: "att-1".to_owned(),
+            file_name: "ok.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            caption: Some("Reference view".to_owned()),
+            data_url: "data:image/png;base64,iVBORw0KGgo=".to_owned(),
+        });
+    target_step
+        .attachments
+        .push(cadl_docgen::StepAttachmentDto {
+            attachment_id: "att-bad".to_owned(),
+            file_name: "evil.svg".to_owned(),
+            mime_type: "image/svg+xml".to_owned(),
+            caption: Some("Should be blocked".to_owned()),
+            data_url: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=".to_owned(),
+        });
 
     let html_a = render_html(&lesson, Some(&scene), &HtmlOptions::default());
     let html_b = render_html(&lesson, Some(&scene), &HtmlOptions::default());
@@ -161,5 +192,7 @@ fn standalone_html_and_svg_render_real_autocad_2027_s01_and_escape_html() {
     assert!(!html_a.contains("<script>alert(1)</script>"));
     assert!(!html_a.contains("<img src=x"));
     assert!(html_a.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(html_a.contains("data:image/png;base64,iVBORw0KGgo="));
+    assert!(!html_a.contains("data:image/svg+xml"));
     assert!(html_a.contains("Verified DXF Geometry:"));
 }

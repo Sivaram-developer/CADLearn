@@ -9,9 +9,9 @@ Every layer boundary exposes versioned, self-describing JSON DTOs decoupled from
 | L1 | `cadl-ingest` | `cadl.ingest.session` | `1.0.0` | Implemented |
 | L1 (Error) | `cadl-ingest` | `cadl.ingest.error` | `1.0.0` | Implemented |
 | L2 | `cadl-log-parser` | `cadl.log_parser.transcript` | `1.0.0` | Implemented |
-| L3 | `cadl-analysis` | `cadl.analysis.geometry_scene` | `1.0.0` | Implemented (`CivKitDxfAnalyzer`) |
-| L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.0.0` | Implemented |
-| L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.0.0` | Implemented (MD + HTML + SVG) |
+| L3 | `cadl-analysis` | `cadl.analysis.geometry_scene` | `1.1.0` | Implemented (`CivKitDxfAnalyzer`, backward-compat `1.0.0`) |
+| L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.1.0` | Implemented (incl. `TEXT`/`MTEXT`/`INSERT`) |
+| L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.1.0` | Implemented (MD + HTML + real SVG contours + attachments) |
 
 ## 2. Versioning Policy
 

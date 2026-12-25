@@ -1,0 +1,82 @@
+[ AutoCAD - Fri Dec 25 14:49:29 2026  ]----------------------------------------
+
+Command: LOGFILENAME
+
+LOGFILENAME = "C:\cadlearnsessions\s04_blocks_and_gui_gaps\Drawing1_19fb5ef76.log" (read only)
+Command: LIMITS
+
+Reset Model space limits:
+Specify lower left corner or [ON/OFF] <0.0000,0.0000>: 0,0
+
+Specify upper right corner <420.0000,297.0000>: 200,150
+
+Command: CIRCLE
+
+Specify center point for circle or [3P/2P/Ttr (tan tan radius)]: 20,20
+
+Specify radius of circle or [Diameter]: 10
+
+Command: LINE
+
+Specify first point: 10,20
+
+Specify next point or [Undo]: 30,20
+
+Specify next point or [Undo]: 
+
+Command: LINE
+
+Specify first point: 20,10
+
+Specify next point or [Undo]: 20,30
+
+Specify next point or [Undo]: 
+
+Command: -BLOCK
+Current settings: Object conversion=Delete
+
+Enter block name or [?]: BOLT
+Specify insertion base point or [Annotative/mOde]: 20,20
+
+Select objects: ALL
+3 found
+
+Select objects: 
+
+Command: -INSERT
+Enter block name or [?]: BOLT
+
+Units: Millimeters   Conversion:    1.0000
+Specify insertion point or [Basepoint/Scale/X/Y/Z/Rotate/Explode/REpeat]: 60,50
+
+Enter X scale factor, specify opposite corner, or [Corner/XYZ] <1>: 1
+Enter Y scale factor <use X scale factor>: 1
+
+Specify rotation angle <0>: 0
+
+Command: -INSERT
+Enter block name or [?] <BOLT>: BOLT
+
+Units: Millimeters   Conversion:    1.0000
+Specify insertion point or [Basepoint/Scale/X/Y/Z/Rotate/Explode/REpeat]: 110,50
+
+Enter X scale factor, specify opposite corner, or [Corner/XYZ] <1>: 1.2
+Enter Y scale factor <use X scale factor>: 1.2
+
+Specify rotation angle <0>: 0
+
+Command: ZOOM
+
+Specify corner of window, enter a scale factor (nX or nXP), or 
+[All/Center/Dynamic/Extents/Previous/Scale/Window/Object] <real time>: E
+
+Command: 
+Command: 
+Command: _circle 
+Specify center point for circle or [3P/2P/Ttr (tan tan radius)]: 
+Specify radius of circle or [Diameter] <10.0000>: 
+Command: SCRIPT
+
+Enter script file name <C:\CADLearnSessions\s04_blocks_and_gui_gaps\Drawing1.scr>: C:\CADLearnSessions\s04_blocks_and_gui_gaps\finish.scr
+
+Command: LOGFILEOFF

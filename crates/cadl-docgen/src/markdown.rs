@@ -1,11 +1,11 @@
 //! Deterministic no-AI Markdown renderer over [`LessonDto`].
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use cadl_reconstruct::{EpistemicTag, GeometryCorrelationStatus, StepLifecycle};
 
 use crate::dto::{LessonDto, LessonStepDto};
+use crate::{lifecycle_label, ordered_visible_sections};
 
 /// Configuration for deterministic Markdown export.
 #[derive(Debug, Clone)]
@@ -69,37 +69,12 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
     );
     let _ = writeln!(out);
 
-    // Map step_id -> LessonStepDto for fast lookup
-    let step_map: BTreeMap<&str, &LessonStepDto> = lesson
-        .steps
-        .iter()
-        .map(|s| (s.step_id.as_str(), s))
-        .collect();
-
+    let ordered_sections = ordered_visible_sections(lesson);
     let mut rendered_step_ids: Vec<&str> = Vec::new();
     let mut step_counter = 0usize;
 
-    // Order sections by their earliest visible step's display_order so cross-section reordering works.
-    let mut ordered_sections: Vec<(usize, &crate::dto::LessonSectionDto, Vec<&LessonStepDto>)> =
-        lesson
-            .sections
-            .iter()
-            .enumerate()
-            .filter_map(|(orig_idx, section)| {
-                let mut section_steps: Vec<&LessonStepDto> = section
-                    .step_ids
-                    .iter()
-                    .filter_map(|id| step_map.get(id.as_str()).copied())
-                    .filter(|s| s.visible)
-                    .collect();
-                section_steps.sort_by_key(|s| s.display_order);
-                (!section_steps.is_empty()).then_some((orig_idx, section, section_steps))
-            })
-            .collect();
-    ordered_sections.sort_by_key(|(orig_idx, _, steps)| (steps[0].display_order, *orig_idx));
-
     // Render ordered sections and their visible steps with continuous 1-based step numbering.
-    for (sec_idx, (_, section, section_steps)) in ordered_sections.iter().enumerate() {
+    for (sec_idx, (section, section_steps)) in ordered_sections.iter().enumerate() {
         let badge = if options.show_epistemic_badges {
             format!(" {}", epistemic_badge(section.epistemic))
         } else {
@@ -230,6 +205,18 @@ fn write_step(
     if let Some(note) = &step.instructor_note {
         let _ = writeln!(out, "- **Instructor Note:** {note}");
     }
+    if !step.attachments.is_empty() {
+        let _ = writeln!(out, "- **Attached Screenshots:**");
+        for att in &step.attachments {
+            let cap = att
+                .caption
+                .as_deref()
+                .filter(|c| !c.trim().is_empty())
+                .map(|c| format!(" — {c}"))
+                .unwrap_or_default();
+            let _ = writeln!(out, "  - `{}`{cap}", att.file_name);
+        }
+    }
     for caveat in &step.caveats {
         let _ = writeln!(out, "- _Note:_ {caveat}");
     }
@@ -242,16 +229,5 @@ fn epistemic_badge(tag: EpistemicTag) -> &'static str {
         EpistemicTag::EstablishedGeometry => "`[Geometry]`",
         EpistemicTag::Inferred => "`[Inferred]`",
         EpistemicTag::Unknown => "`[Unknown]`",
-    }
-}
-
-fn lifecycle_label(lc: StepLifecycle) -> &'static str {
-    match lc {
-        StepLifecycle::Active => "active",
-        StepLifecycle::Cancelled => "cancelled",
-        StepLifecycle::SupersededByUndo => "undone",
-        StepLifecycle::ErrorReported => "error",
-        StepLifecycle::Truncated => "truncated",
-        StepLifecycle::FilteredNavigation => "filtered",
     }
 }

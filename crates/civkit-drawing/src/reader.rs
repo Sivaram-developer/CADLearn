@@ -1262,10 +1262,16 @@ impl<'a, 'l> Reader<'a, 'l> {
         let mut saw_text = false;
         let mut seen = Seen::default();
 
-        while let Some(p) = self.field_once(
-            &mut seen,
-            &[1, 7, 10, 20, 30, 11, 21, 31, 40, 41, 50, 71, 72],
-        )? {
+        const MTEXT_ONCE: &[i32] = &[1, 7, 10, 20, 30, 11, 21, 31, 40, 41, 50, 71, 72];
+        while let Some(p) = self.pairs.field()? {
+            if p.code == 101 {
+                // AutoCAD 2018+ emits trailing `101 Embedded Object` reusing group codes 10/11/40/71/72.
+                while self.pairs.field()?.is_some() {}
+                break;
+            }
+            if (COMMON_ONCE.contains(&p.code) || MTEXT_ONCE.contains(&p.code)) && seen.set(p.code) {
+                return Err(repeated(&p));
+            }
             if self.common(&mut c, &p)? {
                 continue;
             }

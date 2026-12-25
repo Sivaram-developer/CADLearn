@@ -35,9 +35,9 @@ Every feature is either **In Scope** for its phase or **Deferred** with a stated
 ## Phase 2 — Desktop Application (`apps/desktop/`)
 
 ### In Scope
-- Tauri 2 + React/TypeScript Windows desktop application invoking `crates/` in-process.
-- Interactive review, filtering, reordering, hiding, and instructor annotation of `LessonDto`.
-- Export to Markdown, standalone HTML (with embedded SVG diagrams when DXF is available), and PDF.
+- Tauri 2 Windows desktop application invoking `crates/` in-process with a zero-build HTML/CSS/ES-module UI (zero Node.js/npm dependency).
+- Interactive review, filtering, search, reordering, hiding, section title editing, screenshot attachments, `.lesson.json` resume, and instructor annotation of `LessonDto`.
+- Export to Markdown, standalone HTML (with real embedded 2D SVG contours and PNG/JPEG screenshots), and Print-to-PDF.
 
 ### Deferred Beyond Phase 2
 | Item | Reason | Reopen Trigger |

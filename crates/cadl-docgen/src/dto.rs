@@ -12,7 +12,23 @@ use serde::{Deserialize, Serialize};
 /// Stable schema identifier for serialized editable lessons.
 pub const LESSON_SCHEMA_ID: &str = "cadl.docgen.lesson";
 /// Semantic version of [`LessonDto`].
-pub const LESSON_SCHEMA_VERSION: &str = "1.0.0";
+pub const LESSON_SCHEMA_VERSION: &str = "1.1.0";
+
+/// Optional image screenshot attached to a lesson step for offline HTML/JSON portability.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepAttachmentDto {
+    /// Stable identifier within the step (`"att-001"`, ...).
+    pub attachment_id: String,
+    /// Original base file name (e.g. `"fillet_dialog.png"`).
+    pub file_name: String,
+    /// Validated MIME type (`"image/png"` or `"image/jpeg"`).
+    pub mime_type: String,
+    /// Optional instructor caption displayed beneath the image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    /// Embedded `data:image/png;base64,...` or `data:image/jpeg;base64,...` URI.
+    pub data_url: String,
+}
 
 /// Single factual parameter row attached to a lesson step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +72,9 @@ pub struct LessonStepDto {
     pub geometry_refs: Vec<String>,
     /// Explicit caveats or uncertainty notes for this step.
     pub caveats: Vec<String>,
+    /// Optional instructor-attached screenshot images (PNG/JPEG data URLs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<StepAttachmentDto>,
 }
 
 /// Logical lesson section grouping one or more steps.

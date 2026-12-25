@@ -27,20 +27,90 @@
       "dxf_sha256": "17eb644c4de4383ecd21ed46dba9c1ac571126f4ec2a6a20575a7d75fd641b27",
       "dxf_version": "AC1032 (AutoCAD 2018 ASCII DXF)",
       "dxf_precision": 16,
-      "units": {
-        "insunits": 4,
-        "measurement": 1,
-        "name": "millimeters"
-      },
+      "units": { "insunits": 4, "measurement": 1, "name": "millimeters" },
       "notes_path": "s01_autocad2027_2d_plate/notes.md",
       "expected_path": "s01_autocad2027_2d_plate/expected.json",
       "screenshots": [],
       "known_gaps": [
         "OFFSET distance 5 was configured and exited without selecting an object (no offset geometry created).",
         "Repeated FILLET encountered *Invalid selection* followed by *Cancel* when DIMLINEAR was entered at the object selection prompt.",
-        "DXF geometry correlation awaits DXF backend plug-in (CivKit) in cadl-analysis."
+        "XLINE entities are preserved in unsupported_entities until CivKit adds infinite-line analysis."
       ],
       "origin_and_rights": "Original CADLearn benchmark capture recorded directly in AutoCAD 2027 on 2026-12-25; Apache-2.0."
+    },
+    {
+      "id": "s02_modify_undo_recovery",
+      "autocad_version": "Autodesk AutoCAD 2027 (R26.0, accoreconsole.exe, Windows x64, English)",
+      "log_path": "s02_modify_undo_recovery/session.log",
+      "log_sha256": "ac859602d8b61ad8e35fc9ba3e229e9a24c1cf98f3aa81c3a4d6b5a3f9b0e635",
+      "dxf_path": "s02_modify_undo_recovery/drawing.dxf",
+      "dxf_sha256": "4134b0c67461cee882edc31afcd5fa86c300d4fe861f1b1b983d9d9e85fc4cb3",
+      "dxf_version": "AC1032 (AutoCAD 2018 ASCII DXF)",
+      "dxf_precision": 16,
+      "units": { "insunits": 4, "measurement": 1, "name": "millimeters" },
+      "notes_path": "s02_modify_undo_recovery/notes.md",
+      "expected_path": "s02_modify_undo_recovery/expected.json",
+      "screenshots": [],
+      "known_gaps": [
+        "Standard LOGFILEON omits object handles for OFFSET, TRIM, FILLET, CHAMFER, COPY, MOVE, ROTATE, MIRROR, and ERASE.",
+        "OOPS and REDO state restoration cannot be proven from log alone without DXF diffing."
+      ],
+      "origin_and_rights": "Original CADLearn benchmark capture recorded in AutoCAD 2027 on 2026-12-25; Apache-2.0."
+    },
+    {
+      "id": "s03_layers_hatch_dims",
+      "autocad_version": "Autodesk AutoCAD 2027 (R26.0, accoreconsole.exe, Windows x64, English)",
+      "log_path": "s03_layers_hatch_dims/session.log",
+      "log_sha256": "7f231ac2ae5303d92c5526069add1ef6e88fe1aff1fabe6175e0f95e6f449f96",
+      "dxf_path": "s03_layers_hatch_dims/drawing.dxf",
+      "dxf_sha256": "9bc822363f2702bee8a7cd007e4355d0c2a4ec55900e00eb06e82471dc2ba0ab",
+      "dxf_version": "AC1032 (AutoCAD 2018 ASCII DXF)",
+      "dxf_precision": 16,
+      "units": { "insunits": 4, "measurement": 1, "name": "millimeters" },
+      "notes_path": "s03_layers_hatch_dims/notes.md",
+      "expected_path": "s03_layers_hatch_dims/expected.json",
+      "screenshots": [],
+      "known_gaps": [],
+      "origin_and_rights": "Original CADLearn benchmark capture recorded in AutoCAD 2027 on 2026-12-25; Apache-2.0."
+    },
+    {
+      "id": "s04_blocks_and_gui_gaps",
+      "autocad_version": "Autodesk AutoCAD 2027 (R26.0, desktop GUI acad.exe, Education Non-Commercial, Windows x64, English)",
+      "log_path": "s04_blocks_and_gui_gaps/session.log",
+      "log_sha256": "b482f0c2497301391a43b85b859c973f6e9e8bf9ad1fccf4efa32ae388e38b13",
+      "dxf_path": "s04_blocks_and_gui_gaps/drawing.dxf",
+      "dxf_sha256": "d05be06e9e51a8417d8740833167380b7dffb2b5b3c4e097efde07e401d82352",
+      "dxf_version": "AC1032 (AutoCAD 2018 ASCII DXF)",
+      "dxf_precision": 16,
+      "units": { "insunits": 4, "measurement": 1, "name": "millimeters" },
+      "notes_path": "s04_blocks_and_gui_gaps/notes.md",
+      "expected_path": "s04_blocks_and_gui_gaps/expected.json",
+      "screenshots": [],
+      "known_gaps": [
+        "Mouse-only ribbon _circle leaves empty coordinate/radius prompts in session.log and must be surfaced as DXF_ENTITY_WITHOUT_LOG_MATCH.",
+        "Entities consumed into -BLOCK BOLT definition do not remain as top-level model-space entities."
+      ],
+      "origin_and_rights": "Original CADLearn benchmark capture recorded in AutoCAD 2027 GUI on 2026-12-25 (launch directory hint scrubbed on line 80); Apache-2.0."
+    },
+    {
+      "id": "s05_edge_cases_multiline",
+      "autocad_version": "Autodesk AutoCAD 2027 (R26.0, accoreconsole.exe, Windows x64, English)",
+      "log_path": "s05_edge_cases_multiline/session.log",
+      "log_sha256": "a28eeb860880d6acda5a98ee32ec2516c71544c8febd30f156bf074d649b2b68",
+      "dxf_path": "s05_edge_cases_multiline/drawing.dxf",
+      "dxf_sha256": "9d958df1814c36e9d5c2ae92d18d17749dc972d27ab986eb8d80830a1da23e58",
+      "dxf_version": "AC1032 (AutoCAD 2018 ASCII DXF)",
+      "dxf_precision": 16,
+      "units": { "insunits": 4, "measurement": 1, "name": "millimeters" },
+      "notes_path": "s05_edge_cases_multiline/notes.md",
+      "expected_path": "s05_edge_cases_multiline/expected.json",
+      "screenshots": [],
+      "known_gaps": [
+        "Pre-existing RECTANG created before LOGFILEON has no log entry (expected DXF_ENTITY_WITHOUT_LOG_MATCH).",
+        "Unknown command NOTACOMMAND surfaces COMMAND_ERROR_REPORTED.",
+        "Non-ASCII UTF-8 script text exhibits real AutoCAD ANSI decoding mojibake preserved verbatim."
+      ],
+      "origin_and_rights": "Original CADLearn benchmark capture recorded in AutoCAD 2027 on 2026-12-25; Apache-2.0."
     }
   ]
 }

@@ -1,0 +1,7 @@
+{
+  "session_id": "s05_edge_cases_multiline",
+  "autocad_version": "2027 (R26.0)",
+  "expected_error_command": "NOTACOMMAND",
+  "expected_preexisting_unmatched_type": "LWPOLYLINE",
+  "expected_matched_types": ["CIRCLE", "LINE"]
+}

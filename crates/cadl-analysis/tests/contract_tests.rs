@@ -51,6 +51,14 @@ fn geometry_scene_round_trips_json_and_preserves_unknown_units() {
         area: None,
         text_value: None,
         block_name: None,
+        closed: None,
+        vertices: None,
+        hatch_pattern: None,
+        hatch_scale: None,
+        hatch_angle_deg: None,
+        hatch_solid: None,
+        hatch_paths: None,
+        dimension_type: None,
     });
 
     let json = scene.to_json_pretty().expect("serialize valid scene");
@@ -81,10 +89,58 @@ fn geometry_scene_rejects_non_finite_and_schema_mismatch() {
         area: None,
         text_value: None,
         block_name: None,
+        closed: None,
+        vertices: None,
+        hatch_pattern: None,
+        hatch_scale: None,
+        hatch_angle_deg: None,
+        hatch_solid: None,
+        hatch_paths: None,
+        dimension_type: None,
     });
 
     let err = bad.validate().expect_err("NaN center must fail validation");
     assert!(matches!(err, AnalysisError::NonFiniteGeometry { .. }));
+
+    // Backward compatibility: legacy 1.0.0 JSON omitting 1.1.0 optional fields still loads cleanly.
+    let v1_json = r#"{"schema":"cadl.analysis.geometry_scene","schema_version":"1.0.0","backend":"legacy","source":null,"units":{"status":"unknown","reason":"none"},"layers":[],"entities":[{"handle":"A1","entity_type":"LWPOLYLINE","layer":"0","origin":"dxf_stored","bbox_2d":null,"center":null,"start":null,"end":null,"radius":null,"length":null,"area":null,"text_value":null,"block_name":null}],"blocks":[],"unsupported_entities":{},"diagnostics":[]}"#;
+    let v1 = GeometrySceneDto::from_json_str(v1_json).expect("1.0.0 JSON loads");
+    assert_eq!(v1.entities[0].vertices, None);
+    assert_eq!(v1.entities[0].hatch_paths, None);
+
+    // Non-finite polyline vertex bulge is rejected.
+    let mut bad_bulge = GeometrySceneDto::empty("synthetic_test", None);
+    bad_bulge.entities.push(EntitySummaryDto {
+        handle: None,
+        entity_type: "LWPOLYLINE".to_owned(),
+        layer: "0".to_owned(),
+        origin: ValueOrigin::DxfStored,
+        bbox_2d: None,
+        center: None,
+        start: None,
+        end: None,
+        radius: None,
+        length: None,
+        area: None,
+        text_value: None,
+        block_name: None,
+        closed: Some(false),
+        vertices: Some(vec![cadl_analysis::PolylineVertexDto {
+            x: 0.0,
+            y: 0.0,
+            bulge: f64::NAN,
+        }]),
+        hatch_pattern: None,
+        hatch_scale: None,
+        hatch_angle_deg: None,
+        hatch_solid: None,
+        hatch_paths: None,
+        dimension_type: None,
+    });
+    assert!(matches!(
+        bad_bulge.validate(),
+        Err(AnalysisError::NonFiniteGeometry { .. })
+    ));
 
     let wrong_schema = r#"{"schema":"other.schema","schema_version":"1.0.0","backend":"x","source":null,"units":{"status":"unknown","reason":"none"},"layers":[],"entities":[],"blocks":[],"unsupported_entities":{},"diagnostics":[]}"#;
     let err = GeometrySceneDto::from_json_str(wrong_schema)

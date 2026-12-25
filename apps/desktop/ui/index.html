@@ -11,66 +11,76 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"></span>
-        <div>
-          <div class="brand-name">CADLearn</div>
-          <div class="brand-sub">Deterministic AutoCAD Teaching Studio</div>
+        <div class="brand-copy">
+          <span class="brand-name">CADLearn</span>
+          <span id="dirty-indicator" class="dirty-tag hidden">Unsaved</span>
         </div>
       </div>
 
-      <div class="toolbar-group" aria-label="Session intake">
-        <button id="btn-open-log" class="btn btn-primary" type="button">Open .LOG</button>
+      <div class="toolbar-group" role="group" aria-label="Session intake">
+        <button id="btn-open-log" class="btn btn-primary" type="button" title="Open AutoCAD .LOG file (Ctrl+O)">
+          <span>Open .LOG</span>
+          <kbd class="keycap keycap-on-accent">Ctrl+O</kbd>
+        </button>
         <button id="btn-open-dxf" class="btn" type="button">Attach .DXF</button>
-        <button id="btn-load-sample" class="btn" type="button">Load AutoCAD 2027 Sample</button>
+        <button id="btn-open-json" class="btn" type="button">Open .JSON</button>
+        <button id="btn-load-sample" class="btn" type="button">Load sample</button>
       </div>
 
-      <div class="toolbar-group" aria-label="Export controls">
+      <div class="toolbar-group" role="group" aria-label="Export controls">
+        <button id="btn-export-json" class="btn" type="button" disabled title="Save editable Lesson IR (Ctrl+S)">
+          <span>Save IR</span>
+          <kbd class="keycap">Ctrl+S</kbd>
+        </button>
         <button id="btn-export-md" class="btn" type="button" disabled>Export .MD</button>
         <button id="btn-export-html" class="btn" type="button" disabled>Export .HTML</button>
-        <button id="btn-export-json" class="btn" type="button" disabled>Save IR .JSON</button>
-        <button id="btn-print-pdf" class="btn btn-accent" type="button" disabled>Print / PDF</button>
+        <button id="btn-print-pdf" class="btn" type="button" disabled title="Print or save PDF (Ctrl+P)">
+          <span>Print</span>
+          <kbd class="keycap">Ctrl+P</kbd>
+        </button>
       </div>
     </header>
 
     <div id="status-bar" class="status-bar" role="status" aria-live="polite">
-      Ready. Open an AutoCAD <code>.LOG</code> session (and optional ASCII <code>.DXF</code>) or load the bundled AutoCAD 2027 sample.
+      Open an AutoCAD <code>.LOG</code> file with optional ASCII <code>.DXF</code>, or load the AutoCAD 2027 sample
     </div>
 
-    <main class="workspace">
-      <!-- Left Rail: Session Intake & Non-Destructive Filters -->
-      <aside class="pane pane-left">
+    <main id="workspace" class="workspace">
+      <!-- Left Rail: Session files, filters, options, gaps -->
+      <aside class="pane pane-left" aria-label="Session controls">
         <section class="panel">
-          <h2 class="panel-title">Session Files</h2>
+          <h2 class="panel-title">Session files</h2>
           <div id="dropzone" class="dropzone">
-            Drop AutoCAD <code>.LOG</code> and optional <code>.DXF</code> files anywhere on this window
+            Drop <code>.LOG</code>, <code>.DXF</code>, or <code>.JSON</code> files anywhere in this window
           </div>
           <dl id="session-meta" class="meta-list">
-            <dt>Log</dt><dd id="meta-log" class="muted">None loaded</dd>
-            <dt>DXF</dt><dd id="meta-dxf" class="muted">None attached</dd>
+            <dt>Log</dt><dd id="meta-log" class="muted">None</dd>
+            <dt>DXF</dt><dd id="meta-dxf" class="muted">None</dd>
             <dt>Units</dt><dd id="meta-units" class="muted">—</dd>
             <dt>Correlation</dt><dd id="meta-corr" class="muted">—</dd>
-            <dt>Verification</dt><dd id="meta-verified" class="muted">—</dd>
+            <dt>Calibration</dt><dd id="meta-verified" class="muted">—</dd>
           </dl>
         </section>
 
         <section class="panel">
-          <h2 class="panel-title">Non-Destructive Filters</h2>
+          <h2 class="panel-title">Filters</h2>
           <label class="toggle-row">
             <input id="chk-default-filter" type="checkbox" checked />
-            <span>Filter navigation/system commands (<code>ZOOM</code>, <code>PAN</code>, <code>QSAVE</code>…)</span>
+            <span>Hide navigation commands (<code>ZOOM</code>, <code>PAN</code>, <code>QSAVE</code>)</span>
           </label>
           <label class="toggle-row">
             <input id="chk-win1252" type="checkbox" />
-            <span>Allow Windows-1252 legacy log encoding</span>
+            <span>Allow Windows-1252 encoding</span>
           </label>
-          <div class="subhead">Observed Commands (click to toggle filter)</div>
-          <div id="cmd-filter-chips" class="chip-grid muted">Load a session to filter commands.</div>
+          <div class="subhead">Observed commands</div>
+          <div id="cmd-filter-chips" class="chip-grid muted">Load a session to toggle commands</div>
         </section>
 
         <section class="panel">
-          <h2 class="panel-title">Editor &amp; Export Options</h2>
+          <h2 class="panel-title">Display options</h2>
           <label class="toggle-row">
             <input id="chk-show-hidden" type="checkbox" checked />
-            <span>Show undone / cancelled / hidden steps in editor</span>
+            <span>Show undone, cancelled, and hidden steps</span>
           </label>
           <label class="toggle-row">
             <input id="chk-badges" type="checkbox" checked />
@@ -78,76 +88,103 @@
           </label>
           <label class="toggle-row">
             <input id="chk-appendix" type="checkbox" checked />
-            <span>Include non-active command appendix</span>
+            <span>Include non-active appendix</span>
           </label>
         </section>
 
         <section class="panel">
-          <h2 class="panel-title">Gaps &amp; Unknowns <span id="gaps-count" class="count-pill">0</span></h2>
+          <div class="panel-head">
+            <h2 class="panel-title">Gaps and unknowns</h2>
+            <span id="gaps-count" class="mono-count">0</span>
+          </div>
           <ul id="gaps-list" class="gaps-list">
-            <li class="muted">No session loaded.</li>
+            <li class="muted">No session loaded</li>
           </ul>
         </section>
       </aside>
 
+      <div id="splitter-left" class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize left sidebar" tabindex="0"></div>
+
       <!-- Center Pane: Interactive Lesson Editor -->
       <section class="pane pane-center" aria-label="Lesson editor">
         <div id="editor-empty" class="empty-state">
-          <h2>No Session Loaded</h2>
+          <h1>AutoCAD teaching studio</h1>
           <p>
-            CADLearn converts AutoCAD command logs (<code>LOGFILEON</code>) and optional ASCII <code>.DXF</code>
-            drawings into verified, editable student teaching guides with explicit epistemic provenance.
+            Convert AutoCAD command logs (<code>LOGFILEON</code>) and optional ASCII <code>.DXF</code>
+            drawings into verified, editable student teaching guides. Every statement retains its source
+            line range and epistemic status.
           </p>
           <div class="empty-actions">
-            <button id="btn-empty-sample" class="btn btn-primary" type="button">Load AutoCAD 2027 Sample</button>
-            <button id="btn-empty-log" class="btn" type="button">Open Local .LOG</button>
+            <button id="btn-empty-sample" class="btn btn-primary" type="button">Load AutoCAD 2027 sample</button>
+            <button id="btn-empty-log" class="btn" type="button">Open .LOG file</button>
+            <button id="btn-empty-json" class="btn" type="button">Open .JSON lesson</button>
+          </div>
+          <div id="recent-session-wrap" class="recent-wrap hidden">
+            <span class="muted">Last session:</span>
+            <button id="btn-restore-recent" class="link-btn" type="button"></button>
           </div>
         </div>
 
         <div id="editor-content" class="editor-content hidden">
+          <div class="editor-toolbar">
+            <div class="search-wrap">
+              <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <circle cx="7" cy="7" r="4.5" />
+                <path d="M10.5 10.5L14 14" stroke-linecap="round" />
+              </svg>
+              <input id="inp-search" type="search" placeholder="Filter steps and raw log" aria-label="Filter steps and raw log" />
+              <kbd class="keycap">Ctrl+F</kbd>
+            </div>
+            <span id="search-count" class="mono-meta"></span>
+          </div>
+
           <div class="lesson-header-edit">
             <label class="field">
-              <span>Lesson Title</span>
-              <input id="inp-title" type="text" placeholder="AutoCAD Drawing Lesson" />
+              <span>Lesson title</span>
+              <input id="inp-title" type="text" placeholder="AutoCAD drawing lesson" />
             </label>
             <label class="field">
-              <span>Subtitle / Objective</span>
+              <span>Subtitle or learning objective</span>
               <input id="inp-subtitle" type="text" placeholder="Optional learning objective" />
             </label>
           </div>
+
           <div id="steps-container" class="steps-container"></div>
         </div>
       </section>
 
-      <!-- Right Pane: Geometry SVG, Raw Log Provenance, Live Document Preview -->
-      <aside class="pane pane-right">
+      <div id="splitter-right" class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize right inspector" tabindex="0"></div>
+
+      <!-- Right Pane: 2D Geometry SVG, Raw Log Provenance, Live Document Preview -->
+      <aside class="pane pane-right" aria-label="Geometry and provenance inspector">
         <div class="tabs" role="tablist">
-          <button class="tab active" data-tab="svg" role="tab" aria-selected="true" type="button">2D Geometry</button>
-          <button class="tab" data-tab="log" role="tab" aria-selected="false" type="button">Raw Log</button>
+          <button class="tab active" data-tab="svg" role="tab" aria-selected="true" type="button">2D geometry</button>
+          <button class="tab" data-tab="log" role="tab" aria-selected="false" type="button">Raw log</button>
           <button class="tab" data-tab="preview" role="tab" aria-selected="false" type="button">Preview</button>
         </div>
 
         <div id="tab-svg" class="tab-panel active">
           <div class="subbar">
-            <span id="svg-info" class="muted">Attach a .DXF file for 2D preview</span>
+            <span id="svg-info" class="mono-meta">No DXF attached</span>
             <div class="zoom-controls">
-              <button id="btn-zoom-out" class="btn-xs" type="button" title="Zoom out">-</button>
-              <button id="btn-zoom-fit" class="btn-xs" type="button" title="Reset zoom">Fit</button>
-              <button id="btn-zoom-in" class="btn-xs" type="button" title="Zoom in">+</button>
+              <button id="btn-zoom-out" class="btn-xs" type="button" aria-label="Zoom out">−</button>
+              <button id="btn-zoom-fit" class="btn-xs" type="button">Fit</button>
+              <button id="btn-zoom-in" class="btn-xs" type="button" aria-label="Zoom in">+</button>
             </div>
           </div>
           <div id="svg-stage" class="svg-stage">
-            <div class="muted center-msg">No DXF geometry loaded.</div>
+            <div class="muted center-msg">Attach an ASCII .DXF file to preview verified geometry</div>
           </div>
-          <div id="svg-hover" class="hover-bar muted">Click a lesson step to highlight correlated DXF entities.</div>
+          <div id="svg-hover" class="hover-bar">Select a step to highlight correlated DXF handles</div>
         </div>
 
         <div id="tab-log" class="tab-panel">
           <div class="subbar">
-            <span id="log-info" class="muted">Lossless command-log transcript</span>
+            <span id="log-info" class="mono-meta">Lossless transcript</span>
+            <span id="log-match-info" class="mono-meta"></span>
           </div>
           <div id="raw-log-viewer" class="raw-log-viewer">
-            <div class="muted center-msg">No command log loaded.</div>
+            <div class="muted center-msg">No command log loaded</div>
           </div>
         </div>
 
@@ -157,9 +194,9 @@
               <button id="btn-prev-html" class="btn-xs active" type="button">HTML</button>
               <button id="btn-prev-md" class="btn-xs" type="button">Markdown</button>
             </div>
-            <span class="muted">Live deterministic render</span>
+            <span class="mono-meta">Deterministic render</span>
           </div>
-          <iframe id="html-preview-frame" class="preview-frame" sandbox="allow-same-origin" title="Standalone HTML preview"></iframe>
+          <iframe id="html-preview-frame" class="preview-frame" sandbox="" title="Standalone HTML preview"></iframe>
           <pre id="md-preview-pre" class="preview-md hidden"></pre>
         </div>
       </aside>

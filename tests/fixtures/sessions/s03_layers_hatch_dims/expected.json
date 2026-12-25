@@ -1,0 +1,7 @@
+{
+  "session_id": "s03_layers_hatch_dims",
+  "autocad_version": "2027 (R26.0)",
+  "expected_layers": ["0", "OUTLINE", "HATCHING", "DIMS"],
+  "expected_matched_entity_types": ["LWPOLYLINE", "LWPOLYLINE", "HATCH", "HATCH", "DIMENSION", "DIMENSION", "CIRCLE", "DIMENSION", "TEXT", "MTEXT"],
+  "expected_zero_unmatched_dxf": true
+}

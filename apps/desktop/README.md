@@ -2,11 +2,11 @@
 
 Phase 2 desktop studio for CADLearn, built as a separate **Tauri 2** workspace calling the pure-Rust engine crates (`crates/cadl-*`) directly in-process, with a zero-build vanilla HTML/CSS/ES-module frontend (`ui/`).
 
-## Why Zero-Build Frontend?
+## Features
 
-- **Zero Node.js / npm toolchain required:** compiles and runs using only the Rust toolchain (`cargo`).
-- **Offline & deterministic:** zero external CDN scripts, strict CSP, and pure deterministic rendering (`cadl-docgen` Markdown, standalone HTML with embedded 2D SVG, and native Print-to-PDF).
-- **Safe native I/O:** file selection and exports use native OS dialogs inside Rust so the frontend cannot write to arbitrary paths.
+- **Zero Node.js / npm toolchain required:** vanilla HTML/CSS/ES modules (`ui/`) served by a standalone Tauri 2 Rust workspace (`src-tauri/`).
+- **Real-world editing:** open/save editable `.lesson.json`, preserve all edits (title, subtitle, section titles, instructor notes, visibility, step order, screenshot attachments) across non-destructive command filters, unified step & raw-log search (`Ctrl+F`), keyboard shortcuts (`Ctrl+O`, `Ctrl+S`, `Ctrl+P`, `↑/↓`), resizable 3-pane splitters, and local preferences persistence.
+- **Verified visuals & safety:** exact 2D SVG polyline/bulge/hatch contours with step-handle highlighting, PNG/JPEG magic-byte-checked step screenshots (<= 5 MiB), strict `sandbox=""` preview iframe, scoped print CSS, and native OS unsaved-changes guard.
 
 ## Prerequisites
 

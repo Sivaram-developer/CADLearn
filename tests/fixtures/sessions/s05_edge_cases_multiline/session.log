@@ -1,0 +1,45 @@
+[ AutoCAD - Fri Dec 25 14:42:41 2026  ]----------------------------------------
+
+Command: LOGFILENAME
+
+LOGFILENAME = "C:\cadlearnsessions\s05_edge_cases_multiline\Drawing1_1ed30b1a7.log" (read only)
+Command: CIRCLE
+
+Specify center point for circle or [3P/2P/Ttr (tan tan radius)]: 30,20
+
+Specify radius of circle or [Diameter]: 8
+
+Command: -MTEXT
+
+Current text style:  "Standard"  Text height:  2.5  Annotative:  No
+Specify first corner: 0,-15
+
+Specify opposite corner or [Height/Justify/Line spacing/Rotation/Style/Width/Columns]: 60,-28
+
+MText: Hole Ø12 ±0.1°
+
+MText: 
+
+
+Command: LINE
+
+Specify first point: 0,0
+
+Specify next point or [Undo]: 60,40
+
+Specify next point or [Undo]: 
+
+Command: DXFOUT
+Enter DXF file name <C:\CADLearnSessions\s05_edge_cases_multiline\Drawing1.dxf>: C:/CADLearnSessions/s05_edge_cases_multiline/drawing.dxf
+
+Current DXF settings: Precision= 16 Format= ASCII Preview= No Version= 2018 
+
+Enter decimal places of accuracy (0 to 16) or [Binary/select Objects/Preview/Version] <16>: V
+
+Enter version [R12(LT2)/2000(LT2000)/2004(LT2004)/2007(LT2007)/2010(LT2010)/2013(LT2013)/2018(LT2018)] <2018>: 2018
+
+Enter decimal places of accuracy (0 to 16) or [Binary/select Objects/Preview/Version] <16>: 16
+
+Command: NOTACOMMAND
+Unknown command "NOTACOMMAND".  Press F1 for help.
+

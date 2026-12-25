@@ -12,7 +12,7 @@ use crate::AnalysisError;
 /// Stable schema identifier for serialized geometry scenes.
 pub const GEOMETRY_SCENE_SCHEMA_ID: &str = "cadl.analysis.geometry_scene";
 /// Semantic version of [`GeometrySceneDto`].
-pub const GEOMETRY_SCENE_SCHEMA_VERSION: &str = "1.0.0";
+pub const GEOMETRY_SCENE_SCHEMA_VERSION: &str = "1.1.0";
 
 /// Provenance tag distinguishing directly stored DXF fields from derived values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +145,80 @@ pub struct LayerSummaryDto {
     pub color_raw: Option<i32>,
 }
 
+/// 2D polyline vertex preserving optional bulge curvature (`tan(included_angle / 4)`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PolylineVertexDto {
+    /// X coordinate.
+    pub x: f64,
+    /// Y coordinate.
+    pub y: f64,
+    /// Bulge factor for the segment starting at this vertex (`0.0` = straight line).
+    #[serde(default)]
+    pub bulge: f64,
+}
+
+impl PolylineVertexDto {
+    /// Returns `true` when `x`, `y`, and `bulge` are all finite.
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.bulge.is_finite()
+    }
+}
+
+/// One line or circular arc edge inside a DXF `HATCH` boundary path.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HatchEdgeDto {
+    /// Straight segment from `start` to `end`.
+    Line {
+        /// Segment start point.
+        start: Point2Dto,
+        /// Segment end point.
+        end: Point2Dto,
+    },
+    /// Circular arc edge matching DXF group codes.
+    Arc {
+        /// Arc center point.
+        center: Point2Dto,
+        /// Arc radius.
+        radius: f64,
+        /// Start angle in degrees.
+        start_deg: f64,
+        /// End angle in degrees.
+        end_deg: f64,
+        /// `true` when counter-clockwise (group 73).
+        counter_clockwise: bool,
+    },
+}
+
+/// Boundary geometry of one DXF `HATCH` path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HatchBoundaryDto {
+    /// Polyline boundary loop with optional bulge segments.
+    Polyline {
+        /// Ordered vertices.
+        vertices: Vec<PolylineVertexDto>,
+        /// Whether the loop closes back to its first vertex.
+        closed: bool,
+    },
+    /// Edge-list boundary loop (`LINE` and `ARC` edges).
+    Edges {
+        /// Ordered boundary edges.
+        edges: Vec<HatchEdgeDto>,
+    },
+}
+
+/// Single `HATCH` boundary path plus optional DXF associative source boundary handles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HatchPathDto {
+    /// Supported boundary loop geometry.
+    pub boundary: HatchBoundaryDto,
+    /// Uppercase hex entity handles referenced by DXF group `330` (associative hatch links).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_handles: Vec<String>,
+}
+
 /// Backend-agnostic summary of one parsed DXF entity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EntitySummaryDto {
@@ -174,6 +248,30 @@ pub struct EntitySummaryDto {
     pub text_value: Option<String>,
     /// Optional referenced block name (`INSERT`).
     pub block_name: Option<String>,
+    /// Whether a polyline entity is explicitly closed (`LWPOLYLINE`/`POLYLINE`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<bool>,
+    /// Ordered vertices with bulge factors (`LWPOLYLINE`/`POLYLINE`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertices: Option<Vec<PolylineVertexDto>>,
+    /// Hatch pattern name (`HATCH`, DXF group 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_pattern: Option<String>,
+    /// Hatch pattern scale (`HATCH`, DXF group 41).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_scale: Option<f64>,
+    /// Hatch pattern angle in degrees (`HATCH`, DXF group 52).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_angle_deg: Option<f64>,
+    /// Whether a `HATCH` entity is a solid fill (`true`) or patterned (`false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_solid: Option<bool>,
+    /// Supported boundary loops and associative handles (`HATCH`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_paths: Option<Vec<HatchPathDto>>,
+    /// Normalized dimension kind (`linear`, `aligned`, `angular`, `diameter`, `radius`, `ordinate`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimension_type: Option<String>,
 }
 
 impl EntitySummaryDto {
@@ -203,6 +301,8 @@ impl EntitySummaryDto {
             ("radius", self.radius),
             ("length", self.length),
             ("area", self.area),
+            ("hatch_scale", self.hatch_scale),
+            ("hatch_angle_deg", self.hatch_angle_deg),
         ] {
             if let Some(v) = val
                 && !v.is_finite()
@@ -210,6 +310,63 @@ impl EntitySummaryDto {
                 return Err(AnalysisError::NonFiniteGeometry {
                     detail: format!("non-finite {label} on entity {}", self.entity_type),
                 });
+            }
+        }
+        if let Some(verts) = &self.vertices {
+            for v in verts {
+                if !v.is_finite() {
+                    return Err(AnalysisError::NonFiniteGeometry {
+                        detail: format!("non-finite vertex on entity {}", self.entity_type),
+                    });
+                }
+            }
+        }
+        if let Some(paths) = &self.hatch_paths {
+            for path in paths {
+                match &path.boundary {
+                    HatchBoundaryDto::Polyline { vertices, .. } => {
+                        for v in vertices {
+                            if !v.is_finite() {
+                                return Err(AnalysisError::NonFiniteGeometry {
+                                    detail: format!(
+                                        "non-finite hatch vertex on entity {}",
+                                        self.entity_type
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                    HatchBoundaryDto::Edges { edges } => {
+                        for edge in edges {
+                            let ok = match *edge {
+                                HatchEdgeDto::Line { start, end } => {
+                                    start.is_finite() && end.is_finite()
+                                }
+                                HatchEdgeDto::Arc {
+                                    center,
+                                    radius,
+                                    start_deg,
+                                    end_deg,
+                                    ..
+                                } => {
+                                    center.is_finite()
+                                        && radius.is_finite()
+                                        && radius >= 0.0
+                                        && start_deg.is_finite()
+                                        && end_deg.is_finite()
+                                }
+                            };
+                            if !ok {
+                                return Err(AnalysisError::NonFiniteGeometry {
+                                    detail: format!(
+                                        "non-finite hatch edge on entity {}",
+                                        self.entity_type
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                }
             }
         }
         Ok(())

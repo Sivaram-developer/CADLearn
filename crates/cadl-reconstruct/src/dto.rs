@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 /// Stable schema identifier for serialized reconstructed processes.
 pub const RECONSTRUCT_SCHEMA_ID: &str = "cadl.reconstruct.process";
 /// Semantic version of [`ReconstructedProcessDto`].
-pub const RECONSTRUCT_SCHEMA_VERSION: &str = "1.0.0";
+pub const RECONSTRUCT_SCHEMA_VERSION: &str = "1.1.0";
 
 /// Explicit epistemic provenance tag attached to every reconstructed step, parameter, or gap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +298,28 @@ pub enum TypedOperation {
     Erase {
         /// Selection/option tokens recorded.
         options: Vec<String>,
+    },
+    /// `TEXT` or `MTEXT` annotation command.
+    Text {
+        /// Canonical command (`"TEXT"` or `"MTEXT"`).
+        command: String,
+        /// Insertion or first-corner point when logged.
+        insertion_point: Option<CoordParamDto>,
+        /// Verbatim text content collected from `Enter text:` or `MText:` lines.
+        text_value: Option<String>,
+    },
+    /// `INSERT` block reference command.
+    Insert {
+        /// Referenced block name.
+        block_name: Option<String>,
+        /// Insertion point when logged.
+        insertion_point: Option<CoordParamDto>,
+        /// Optional X scale factor.
+        scale_x: Option<NumericParamDto>,
+        /// Optional Y scale factor.
+        scale_y: Option<NumericParamDto>,
+        /// Optional rotation angle in degrees.
+        rotation_deg: Option<NumericParamDto>,
     },
     /// Lossless fallback for any other or unrecognized command.
     Generic {
