@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use cadl_reconstruct::{EpistemicTag, GeometryCorrelationStatus, StepLifecycle};
+use cadl_reconstruct::{EpistemicTag, GeometryCorrelationStatus, StepLifecycle, StepMatchStatus};
 
 use crate::dto::{LessonDto, LessonStepDto};
 use crate::{lifecycle_label, ordered_visible_sections};
@@ -58,15 +58,25 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
         GeometryCorrelationStatus::Correlated => "Correlated with DXF geometry scene",
     };
     let _ = writeln!(out, "| Geometry Correlation | {corr_label} |");
-    let _ = writeln!(
-        out,
-        "| AutoCAD 2024–2027 Verified | {} |",
+    let tested_label = if lesson.verification.tested_versions.is_empty() {
         if lesson.autocad_verified {
-            "Yes (calibrated against genuine AutoCAD 2027 R26.0 capture)"
+            "Calibrated (legacy verification flag; version list not recorded)".to_owned()
         } else {
-            "No (rules not yet calibrated on real AutoCAD captures)"
+            "None yet (rules not calibrated on real captures)".to_owned()
         }
-    );
+    } else {
+        lesson.verification.tested_versions.join(", ")
+    };
+    let untested_label = if lesson.verification.untested_target_versions.is_empty() {
+        "None specified".to_owned()
+    } else {
+        format!(
+            "{} (pending real captures)",
+            lesson.verification.untested_target_versions.join(", ")
+        )
+    };
+    let _ = writeln!(out, "| Tested Versions | {tested_label} |");
+    let _ = writeln!(out, "| Untested Target Range | {untested_label} |");
     let _ = writeln!(out);
 
     let ordered_sections = ordered_visible_sections(lesson);
@@ -177,9 +187,17 @@ fn write_step(
     } else {
         String::new()
     };
+    let match_badge = match step.match_status {
+        StepMatchStatus::NotApplicable => String::new(),
+        StepMatchStatus::Confirmed => " `[Confirmed]`".to_owned(),
+        StepMatchStatus::PartiallyMatched => " `[Partially Matched]`".to_owned(),
+        StepMatchStatus::Ambiguous => " `[Ambiguous]`".to_owned(),
+        StepMatchStatus::Unmatched => " `[Unmatched]`".to_owned(),
+        StepMatchStatus::Unverified => " `[Unverified]`".to_owned(),
+    };
     let _ = writeln!(
         out,
-        "### Step {display_num}: `{}` — {}{badge}",
+        "### Step {display_num}: `{}` — {}{badge}{match_badge}",
         step.command, step.auto_summary
     );
     let _ = writeln!(
@@ -187,6 +205,20 @@ fn write_step(
         "- **Source:** `{}` (log lines {}–{})",
         step.step_id, step.line_start, step.line_end
     );
+    if let Some(exp) = &step.match_explanation {
+        let _ = writeln!(out, "- **Match Status:** {exp}");
+    }
+    if !step.candidate_handles.is_empty() {
+        let _ = writeln!(
+            out,
+            "- **Ambiguous Candidates:** {}",
+            step.candidate_handles
+                .iter()
+                .map(|h| format!("`{h}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
     if !step.parameters.is_empty() {
         let _ = writeln!(out, "- **Parameters:**");
         for param in &step.parameters {
@@ -201,6 +233,13 @@ fn write_step(
         for g in &step.geometry_refs {
             let _ = writeln!(out, "  - `[Geometry]` {g}");
         }
+    }
+    if let Some(exp) = &step.explanation {
+        let _ = writeln!(
+            out,
+            "- **Explanation ({}, `{:?}`):** {}",
+            exp.provider_label, exp.status, exp.prose
+        );
     }
     if let Some(note) = &step.instructor_note {
         let _ = writeln!(out, "- **Instructor Note:** {note}");

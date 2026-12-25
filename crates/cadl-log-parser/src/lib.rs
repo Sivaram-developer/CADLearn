@@ -13,10 +13,11 @@
 //! - Attach 1-based line references, verbatim raw text, and explicit [`EvidenceStatus`] tags to
 //!   every record and command block.
 //!
-//! # AutoCAD 2027 Verification Status
-//! **Not yet verified against genuine AutoCAD 2027 `LOGFILEON` captures.** Format rules are based
-//! on documented English AutoCAD command-line conventions and remain subject to calibration once
-//! real paired `.LOG` + `.DXF` sessions are added to `tests/fixtures/sessions/`.
+//! # Verification Status
+//! Calibrated and verified against five privacy-scrubbed genuine Autodesk AutoCAD 2027 (`R26.0`,
+//! English, Windows) `LOGFILEON` captures (`s01`–`s05`: GUI `acad.exe` and `accoreconsole.exe`).
+//! AutoCAD 2024–2026 remain untested target releases (`pending_capture` in
+//! `tests/fixtures/sessions/manifest.json`).
 //!
 //! # Non-Responsibilities
 //! This layer does **not** parse DXF geometry, correlate commands to entities, infer design
@@ -34,13 +35,46 @@ use serde::{Deserialize, Serialize};
 pub use commands::{CommandCategory, CommandDef, CommandRegistry, CommandResolution};
 pub use dto::{
     CommandBlockDto, InputEntryDto, LogRecordDto, PARSER_SCHEMA_ID, PARSER_SCHEMA_VERSION,
-    ParsedLogDto, ParserDiagnosticDto, SourceLogDto,
+    ParsedLogDto, ParserDiagnosticDto, SourceLogDto, VerificationStatusDto,
 };
 pub use input::{CoordinateInput, ParsedInput};
 
+/// CAD-neutral command-log parser adapter boundary mirroring `cadl_analysis::DxfAnalyzer`.
+///
+/// New CAD applications (e.g. BricsCAD, ZWCAD, FreeCAD) implement this trait and emit the
+/// common [`ParsedLogDto`] contract so `cadl-reconstruct` and `cadl-docgen` need no redesign.
+pub trait CommandLogParser {
+    /// Stable identifier for this parser adapter (e.g. `"autocad-logfileon"`).
+    fn parser_id(&self) -> &'static str;
+
+    /// Target CAD application family (e.g. `"autocad"`).
+    fn cad_family(&self) -> &'static str;
+
+    /// Parses an ingested command log into a deterministic [`ParsedLogDto`].
+    fn parse(&self, log: &IngestedLog, options: &ParserOptions) -> ParsedLogDto;
+}
+
+/// Default Autodesk AutoCAD `LOGFILEON` (Windows, English) parser adapter.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AutoCadLogParser;
+
+impl CommandLogParser for AutoCadLogParser {
+    fn parser_id(&self) -> &'static str {
+        "autocad-logfileon"
+    }
+
+    fn cad_family(&self) -> &'static str {
+        "autocad"
+    }
+
+    fn parse(&self, log: &IngestedLog, options: &ParserOptions) -> ParsedLogDto {
+        parse_ingested_log(log, options).into_dto()
+    }
+}
+
 /// Explicit format assumptions published inside every [`ParsedLogDto`].
 pub const FORMAT_ASSUMPTIONS: &[&str] = &[
-    "Calibrated and verified against genuine Autodesk AutoCAD 2027 (R26.0, English, Windows) LOGFILEON capture 's01_autocad2027_2d_plate'.",
+    "Calibrated and verified against five genuine Autodesk AutoCAD 2027 (R26.0, English, Windows) LOGFILEON captures ('s01'–'s05', GUI acad.exe and accoreconsole.exe). AutoCAD 2024–2026 captures are pending.",
     "Assumes English AutoCAD command-line prompts without non-English localisation or custom acad.pgp alias overrides.",
     "Empty 'Command:' lines followed by an echoed command name (AutoCAD 2027 repeat format) are observed repeats; empty 'Command:' lines followed directly by prompts are inferred repeats.",
     "Standard LOGFILEON transcripts lack timestamps, mouse picks, selection-set entity handles, and many GUI dialog inputs; absent evidence is preserved as uncertainty.",
@@ -970,11 +1004,14 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
         }
     }
 
+    let verification = VerificationStatusDto::autocad_2027_baseline();
     ParsedLog {
         dto: ParsedLogDto {
             schema: PARSER_SCHEMA_ID.to_owned(),
             schema_version: PARSER_SCHEMA_VERSION.to_owned(),
-            autocad_2027_verified: true,
+            cad_family: "autocad".to_owned(),
+            autocad_2027_verified: verification.is_verified(),
+            verification,
             format_assumptions: FORMAT_ASSUMPTIONS.iter().map(|s| (*s).to_owned()).collect(),
             source,
             records: state.records,

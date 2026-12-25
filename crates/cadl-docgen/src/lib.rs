@@ -23,7 +23,8 @@ use cadl_reconstruct::{
 
 pub use dto::{
     LESSON_SCHEMA_ID, LESSON_SCHEMA_VERSION, LessonDto, LessonParamDto, LessonSectionDto,
-    LessonStepDto, StepAttachmentDto,
+    LessonStepDto, LessonTemplateDto, StepAttachmentDto, TEMPLATE_SCHEMA_ID,
+    TEMPLATE_SCHEMA_VERSION,
 };
 pub use html::{HtmlOptions, render_html};
 pub use markdown::{MarkdownOptions, render_markdown};
@@ -130,7 +131,8 @@ pub fn build_lesson(process: &ReconstructedProcessDto, options: &LessonBuildOpti
         schema_version: LESSON_SCHEMA_VERSION.to_owned(),
         title,
         subtitle: options.subtitle.clone(),
-        autocad_verified: process.autocad_verified,
+        autocad_verified: process.verification.is_verified(),
+        verification: process.verification.clone(),
         geometry_correlation_status: process.geometry_correlation_status,
         source_log: process.source_log.clone(),
         source_dxf: process.source_dxf.clone(),
@@ -167,6 +169,16 @@ fn build_lesson_step(display_order: usize, step: &ReconstructedStepDto) -> Lesso
         })
         .collect();
 
+    let candidate_handles = step
+        .candidate_matches
+        .iter()
+        .map(|c| {
+            c.entity_handle
+                .clone()
+                .unwrap_or_else(|| format!("#{}", c.entity_index))
+        })
+        .collect();
+
     LessonStepDto {
         step_id: step.step_id.clone(),
         command,
@@ -180,6 +192,10 @@ fn build_lesson_step(display_order: usize, step: &ReconstructedStepDto) -> Lesso
         display_order,
         parameters,
         geometry_refs,
+        match_status: step.match_status,
+        candidate_handles,
+        match_explanation: step.match_explanation.clone(),
+        explanation: None,
         caveats: step.notes.clone(),
         attachments: Vec::new(),
     }
@@ -796,6 +812,7 @@ fn extract_lesson_params(
             }
         }
         TypedOperation::Trim { .. }
+        | TypedOperation::Extend { .. }
         | TypedOperation::UndoOrRedo { .. }
         | TypedOperation::Erase { .. } => {}
     }

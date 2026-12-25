@@ -8,8 +8,8 @@ use cadl_analysis::{CivKitDxfAnalyzer, DxfAnalyzer, GeometrySceneDto};
 use cadl_ingest::{IngestOptions, ingest_dxf_bytes};
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_command_log};
 use cadl_reconstruct::{
-    GeometryCorrelationStatus, ReconstructOptions, StepLifecycle, TypedOperation,
-    reconstruct_process,
+    GeometryCorrelationStatus, MatchConfidence, ReconstructOptions, StepLifecycle, StepMatchStatus,
+    TypedOperation, reconstruct_process,
 };
 
 #[test]
@@ -63,11 +63,15 @@ fn correlates_real_autocad_2027_s01_dxf_with_session_log() {
         })
         .expect("active LINE step present");
     assert_eq!(line_step.geometry_matches.len(), 4);
+    assert_eq!(line_step.match_status, StepMatchStatus::Confirmed);
     assert!(
         line_step
             .geometry_matches
             .iter()
-            .all(|m| m.entity_type == "LINE" && m.entity_handle.is_some())
+            .all(|m| m.entity_type == "LINE"
+                && m.entity_handle.is_some()
+                && m.match_confidence == MatchConfidence::High
+                && !m.criteria.is_empty())
     );
 
     // Active CIRCLE steps at (40,80) r=8 and (70,80) d=12 each match their real DXF CIRCLE entity.

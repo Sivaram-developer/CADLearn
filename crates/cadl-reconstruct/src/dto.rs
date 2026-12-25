@@ -1,13 +1,69 @@
 //! Versioned public JSON contract DTOs for `cadl-reconstruct`.
 
 use cadl_analysis::SourceDxfDto;
-use cadl_log_parser::{CoordinateInput, SourceLogDto};
+use cadl_log_parser::{CoordinateInput, SourceLogDto, VerificationStatusDto};
 use serde::{Deserialize, Serialize};
 
 /// Stable schema identifier for serialized reconstructed processes.
 pub const RECONSTRUCT_SCHEMA_ID: &str = "cadl.reconstruct.process";
 /// Semantic version of [`ReconstructedProcessDto`].
-pub const RECONSTRUCT_SCHEMA_VERSION: &str = "1.1.0";
+pub const RECONSTRUCT_SCHEMA_VERSION: &str = "1.2.0";
+
+fn default_cad_family() -> String {
+    "autocad".to_owned()
+}
+
+/// Confidence level for linking a command step to a DXF geometry entity.
+///
+/// Separate from [`EpistemicTag`], which classifies source kind rather than match certainty.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchConfidence {
+    /// Exact geometric or associative-handle match with exactly one candidate entity.
+    High,
+    /// Single candidate matched via derived/fallback criteria (tolerance, area, or chord bounds).
+    #[default]
+    Medium,
+    /// Weak or partial match requiring instructor review.
+    Low,
+    /// Multiple indistinguishable DXF candidates matched; no link was forced.
+    Ambiguous,
+}
+
+/// Granular geometry-correlation outcome for one reconstructed step.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepMatchStatus {
+    /// Unambiguously linked to every expected DXF entity.
+    Confirmed,
+    /// Multi-entity command matched only a subset of expected entities (e.g. trimmed `LINE` chain).
+    PartiallyMatched,
+    /// Multiple indistinguishable DXF entities matched; none claimed exclusively.
+    Ambiguous,
+    /// Expected entity absent from the final DXF (erased, modified, or created outside log).
+    Unmatched,
+    /// Command lacks selection-set handles or intermediate state needed to verify geometry.
+    Unverified,
+    /// Non-geometric, filtered, cancelled, or already-superseded step.
+    #[default]
+    NotApplicable,
+}
+
+/// Unclaimed candidate DXF entity preserved when a step cannot be linked unambiguously.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeometryCandidateDto {
+    /// 0-based index into `GeometrySceneDto.entities`.
+    pub entity_index: usize,
+    /// Exact DXF entity handle when present.
+    pub entity_handle: Option<String>,
+    /// Canonical DXF entity type.
+    pub entity_type: String,
+    /// Layer name in DXF.
+    pub layer: String,
+    /// Criteria that this candidate satisfied (e.g. `["center<=1e-6", "radius<=1e-6"]`).
+    #[serde(default)]
+    pub score_criteria: Vec<String>,
+}
 
 /// Explicit epistemic provenance tag attached to every reconstructed step, parameter, or gap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +218,13 @@ pub enum TypedOperation {
         /// Options chosen (`Fence`, `Crossing`, `Project`, `Edge`, `eRase`, etc.).
         options: Vec<String>,
         /// Non-option coordinate/text inputs recorded during trimming.
+        selection_notes: Vec<String>,
+    },
+    /// `EXTEND` command.
+    Extend {
+        /// Options chosen (`Fence`, `Crossing`, `Project`, `Edge`, etc.).
+        options: Vec<String>,
+        /// Non-option coordinate/text inputs recorded during extending.
         selection_notes: Vec<String>,
     },
     /// `FILLET` command.
@@ -341,8 +404,14 @@ pub struct GeometryMatchDto {
     pub entity_type: String,
     /// Layer name in DXF.
     pub layer: String,
-    /// Epistemic confidence of this correlation link.
+    /// Legacy epistemic confidence tag retained for `1.0.0`/`1.1.0` consumers.
     pub confidence: EpistemicTag,
+    /// Explicit match confidence separate from source provenance.
+    #[serde(default)]
+    pub match_confidence: MatchConfidence,
+    /// Structured evidence criteria that justified this match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub criteria: Vec<String>,
     /// Short factual reason explaining why this entity matched the step.
     pub match_reason: String,
 }
@@ -378,6 +447,15 @@ pub struct ReconstructedStepDto {
     pub summary: String,
     /// Matched DXF entities when geometry correlation was run.
     pub geometry_matches: Vec<GeometryMatchDto>,
+    /// Granular correlation outcome for this step.
+    #[serde(default)]
+    pub match_status: StepMatchStatus,
+    /// Preserved candidate entities when correlation was ambiguous (never forced).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidate_matches: Vec<GeometryCandidateDto>,
+    /// Explicit rationale explaining why this step matched, stayed ambiguous, or stayed unverified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_explanation: Option<String>,
     /// Explicit caveats or uncertainty notes for this step.
     pub notes: Vec<String>,
 }
@@ -419,9 +497,15 @@ pub struct GapItemDto {
 pub struct ReconstructedProcessDto {
     /// Contract schema identifier (`cadl.reconstruct.process`).
     pub schema: String,
-    /// Contract schema version (`1.0.0`).
+    /// Contract schema version (`1.2.0`).
     pub schema_version: String,
-    /// Whether upstream command-log parsing was verified against genuine AutoCAD captures.
+    /// CAD family identifier carried from the upstream [`cadl_log_parser::CommandLogParser`].
+    #[serde(default = "default_cad_family")]
+    pub cad_family: String,
+    /// Per-version verification status distinguishing tested captures from target compatibility.
+    #[serde(default)]
+    pub verification: VerificationStatusDto,
+    /// Legacy alias retained for `1.0.0`/`1.1.0` consumers; `true` iff `verification.is_verified()`.
     pub autocad_verified: bool,
     /// Whether DXF geometry was provided and correlated.
     pub geometry_correlation_status: GeometryCorrelationStatus,

@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 
 use cadl_analysis::GeometrySceneDto;
-use cadl_reconstruct::{EpistemicTag, GeometryCorrelationStatus, StepLifecycle};
+use cadl_reconstruct::{EpistemicTag, GeometryCorrelationStatus, StepLifecycle, StepMatchStatus};
 
 use crate::dto::{LessonDto, LessonStepDto};
 use crate::svg::{SvgOptions, escape_xml, render_scene_svg};
@@ -113,14 +113,32 @@ pub fn render_html(
         out,
         "      <tr><th>Geometry Correlation</th><td>{corr_label}</td></tr>"
     );
+    let tested_label = if lesson.verification.tested_versions.is_empty() {
+        if lesson.autocad_verified {
+            "Calibrated (legacy flag; exact version list absent)".to_owned()
+        } else {
+            "None yet (rules not calibrated on real captures)".to_owned()
+        }
+    } else {
+        lesson.verification.tested_versions.join(", ")
+    };
+    let untested_label = if lesson.verification.untested_target_versions.is_empty() {
+        "None specified".to_owned()
+    } else {
+        format!(
+            "{} (pending real captures)",
+            lesson.verification.untested_target_versions.join(", ")
+        )
+    };
     let _ = writeln!(
         out,
-        "      <tr><th>AutoCAD 2024–2027 Verified</th><td>{}</td></tr>",
-        if lesson.autocad_verified {
-            "Yes (calibrated against genuine AutoCAD 2027 R26.0 capture)"
-        } else {
-            "No (rules not yet calibrated on real AutoCAD captures)"
-        }
+        "      <tr><th>Tested Versions</th><td>{}</td></tr>",
+        escape_xml(&tested_label)
+    );
+    let _ = writeln!(
+        out,
+        "      <tr><th>Untested Target Range</th><td>{}</td></tr>",
+        escape_xml(&untested_label)
     );
     let _ = writeln!(out, "    </tbody></table>");
     let _ = writeln!(out, "  </section>");
@@ -264,7 +282,12 @@ fn write_step_html(
     } else {
         String::new()
     };
-    let _ = writeln!(out, "    <article class=\"step\">");
+    let match_badge = match_status_badge_html(step.match_status);
+    let _ = writeln!(
+        out,
+        "    <article class=\"step\" id=\"preview-step-{}\">",
+        escape_xml(&step.step_id)
+    );
     let _ = writeln!(out, "      <div class=\"step-head\">");
     let _ = writeln!(
         out,
@@ -274,12 +297,30 @@ fn write_step_html(
     );
     let _ = writeln!(
         out,
-        "        <div class=\"step-meta\">{badge} <span class=\"source-ref\">{} · lines {}–{}</span></div>",
+        "        <div class=\"step-meta\">{badge}{match_badge} <span class=\"source-ref\">{} · lines {}–{}</span></div>",
         escape_xml(&step.step_id),
         step.line_start,
         step.line_end
     );
     let _ = writeln!(out, "      </div>");
+    if let Some(exp) = &step.match_explanation {
+        let _ = writeln!(
+            out,
+            "      <p class=\"match-rationale\">{}</p>",
+            escape_xml(exp)
+        );
+    }
+    if !step.candidate_handles.is_empty() {
+        let _ = writeln!(
+            out,
+            "      <p class=\"caveat\"><strong>Ambiguous candidates:</strong> {}</p>",
+            step.candidate_handles
+                .iter()
+                .map(|h| format!("<code>{}</code>", escape_xml(h)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
 
     if !step.parameters.is_empty() {
         let _ = writeln!(out, "      <dl class=\"params\">");
@@ -313,6 +354,15 @@ fn write_step_html(
         let _ = writeln!(out, "      </div>");
     }
 
+    if let Some(exp) = &step.explanation {
+        let _ = writeln!(
+            out,
+            "      <div class=\"ai-explanation\"><strong>Explanation ({}, {}):</strong> {}</div>",
+            escape_xml(&exp.provider_label),
+            escape_xml(&format!("{:?}", exp.status)),
+            escape_xml(&exp.prose)
+        );
+    }
     if let Some(note) = &step.instructor_note
         && !note.trim().is_empty()
     {
@@ -363,6 +413,18 @@ fn epistemic_badge_html(tag: EpistemicTag) -> String {
     format!("<span class=\"badge {cls}\">{label}</span>")
 }
 
+fn match_status_badge_html(status: StepMatchStatus) -> String {
+    let (cls, label) = match status {
+        StepMatchStatus::NotApplicable => return String::new(),
+        StepMatchStatus::Confirmed => ("badge-geometry", "Confirmed"),
+        StepMatchStatus::PartiallyMatched => ("badge-inferred", "Partially Matched"),
+        StepMatchStatus::Ambiguous => ("badge-ambiguous", "Ambiguous"),
+        StepMatchStatus::Unmatched => ("badge-unknown", "Unmatched"),
+        StepMatchStatus::Unverified => ("badge-unverified", "Unverified"),
+    };
+    format!(" <span class=\"badge {cls}\">{label}</span>")
+}
+
 const EMBEDDED_CSS: &str = "\
 :root { color-scheme: light; --ink:#181c20; --ink-2:#4b5563; --muted:#6b7280; --border:rgba(24,28,32,0.12); --surface:#ffffff; --bg:#f4f5f6; --accent:#0b5d8f; }
 * { box-sizing: border-box; }
@@ -398,6 +460,10 @@ code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size
 .badge-geometry { background: #eaf4ee; color: #1f5c3a; border-color: rgba(31,92,58,0.18); }
 .badge-inferred { background: #f7f2e7; color: #755311; border-color: rgba(117,83,17,0.20); }
 .badge-unknown { background: #f8ecec; color: #8c2a2a; border-color: rgba(140,42,42,0.18); }
+.badge-ambiguous { background: #fdf0e1; color: #9a3412; border-color: rgba(154,52,18,0.22); }
+.badge-unverified { background: #eef0f2; color: #4b5563; border-color: rgba(24,28,32,0.16); }
+.match-rationale { margin: 4px 0 0; font-size: 12px; color: var(--ink-2); }
+.ai-explanation { margin-top: 8px; padding: 8px 12px; background: #f7f7f8; border-left: 2px solid #6b7280; font-size: 12px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 th { color: var(--ink-2); font-weight: 500; width: 200px; }

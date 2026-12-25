@@ -9,11 +9,13 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cadl_analysis::{CivKitDxfAnalyzer, DxfAnalyzer, GeometrySceneDto};
+use cadl_analysis::{
+    CivKitDxfAnalyzer, DxfAnalyzer, GeometrySceneDto, SceneDiffDto, diff_dxf_scenes,
+};
 use cadl_docgen::{
-    HtmlOptions, LESSON_SCHEMA_ID, LessonBuildOptions, LessonDto, MarkdownOptions,
-    StepAttachmentDto, SvgOptions, build_lesson, is_safe_image_data_url, render_html,
-    render_markdown, render_scene_svg,
+    HtmlOptions, LESSON_SCHEMA_ID, LessonBuildOptions, LessonDto, LessonTemplateDto,
+    MarkdownOptions, StepAttachmentDto, SvgOptions, TEMPLATE_SCHEMA_ID, build_lesson,
+    is_safe_image_data_url, render_html, render_markdown, render_scene_svg,
 };
 use cadl_ingest::{IngestOptions, ingest_dxf_file, ingest_log_file};
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingested_log};
@@ -73,6 +75,9 @@ pub struct DesktopSessionPayload {
     pub scene_svg: Option<String>,
     /// Maps `step_id` -> correlated DXF entity handles for interactive SVG highlighting.
     pub step_handles: BTreeMap<String, Vec<String>>,
+    /// Maps `step_id` -> preserved ambiguous candidate handles (never forced as matches).
+    #[serde(default)]
+    pub candidate_handles: BTreeMap<String, Vec<String>>,
     /// Lossless raw `.LOG` transcript lines for provenance inspection.
     pub raw_lines: Vec<RawLineView>,
     /// Sorted unique canonical command names observed in this session.
@@ -175,6 +180,7 @@ pub fn load_session(req: &LoadSessionRequest) -> Result<DesktopSessionPayload, S
         .and_then(|s| render_scene_svg(s, &SvgOptions::default()));
 
     let mut step_handles: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut candidate_handles: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for step in &process.steps {
         let handles: Vec<String> = step
             .geometry_matches
@@ -183,6 +189,14 @@ pub fn load_session(req: &LoadSessionRequest) -> Result<DesktopSessionPayload, S
             .collect();
         if !handles.is_empty() {
             step_handles.insert(step.step_id.clone(), handles);
+        }
+        let cands: Vec<String> = step
+            .candidate_matches
+            .iter()
+            .filter_map(|c| c.entity_handle.clone())
+            .collect();
+        if !cands.is_empty() {
+            candidate_handles.insert(step.step_id.clone(), cands);
         }
     }
 
@@ -216,6 +230,7 @@ pub fn load_session(req: &LoadSessionRequest) -> Result<DesktopSessionPayload, S
         scene,
         scene_svg,
         step_handles,
+        candidate_handles,
         raw_lines,
         observed_commands: cmd_set.into_iter().collect(),
         default_filtered_commands,
@@ -306,6 +321,12 @@ pub struct DesktopPrefs {
     /// Whether non-active commands appear in the export appendix.
     #[serde(default = "default_true")]
     pub include_non_active_appendix: bool,
+    /// Whether the left session sidebar is collapsed.
+    #[serde(default)]
+    pub pane_left_collapsed: bool,
+    /// Whether the right inspector sidebar is collapsed.
+    #[serde(default)]
+    pub pane_right_collapsed: bool,
 }
 
 fn default_left_w() -> u32 {
@@ -327,6 +348,8 @@ impl Default for DesktopPrefs {
             use_default_filter: true,
             show_epistemic_badges: true,
             include_non_active_appendix: true,
+            pane_left_collapsed: false,
+            pane_right_collapsed: false,
         }
     }
 }
@@ -391,6 +414,47 @@ pub fn open_lesson_json(path: &Path) -> Result<LessonDto, String> {
         }
     }
     Ok(lesson)
+}
+
+/// Opens and validates a reusable lesson template JSON (`cadl.docgen.template`).
+pub fn open_template_json(path: &Path) -> Result<LessonTemplateDto, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("not a regular file: {}", path.display()));
+    }
+    let mut buf = Vec::new();
+    File::open(path)
+        .map_err(|e| format!("cannot open '{}': {e}", path.display()))?
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
+    if buf.len() > 1024 * 1024 {
+        return Err("Template JSON exceeds 1 MiB limit.".to_owned());
+    }
+    let tpl: LessonTemplateDto =
+        serde_json::from_slice(&buf).map_err(|e| format!("invalid template JSON: {e}"))?;
+    if tpl.schema != TEMPLATE_SCHEMA_ID {
+        return Err(format!(
+            "Unsupported template schema '{}'; expected '{TEMPLATE_SCHEMA_ID}'.",
+            tpl.schema
+        ));
+    }
+    Ok(tpl)
+}
+
+/// Computes a deterministic handle-based diff between two user-supplied DXF checkpoint files.
+pub fn diff_dxf_pair(before_path: &Path, after_path: &Path) -> Result<SceneDiffDto, String> {
+    let opts = IngestOptions::default();
+    let before_ingested = ingest_dxf_file(before_path, &opts).map_err(|e| e.to_string())?;
+    let after_ingested = ingest_dxf_file(after_path, &opts).map_err(|e| e.to_string())?;
+    let analyzer = CivKitDxfAnalyzer::default();
+    let before_scene = analyzer
+        .analyze(&before_ingested)
+        .map_err(|e| e.to_string())?;
+    let after_scene = analyzer
+        .analyze(&after_ingested)
+        .map_err(|e| e.to_string())?;
+    Ok(diff_dxf_scenes(&before_scene, &after_scene))
 }
 
 /// Reads, validates (extension, size, magic bytes), and base64-encodes a PNG/JPEG screenshot.

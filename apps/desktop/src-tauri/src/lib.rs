@@ -9,15 +9,16 @@ pub mod session;
 use std::fs;
 use std::path::PathBuf;
 
-use cadl_docgen::{LessonDto, StepAttachmentDto};
+use cadl_analysis::SceneDiffDto;
+use cadl_docgen::{LessonDto, LessonTemplateDto, StepAttachmentDto};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::session::{
     DesktopPrefs, DesktopSessionPayload, LoadSessionRequest, RenderExportsRequest, RenderedExports,
-    encode_image_attachment, load_prefs_file, locate_sample_s01, open_lesson_json, save_prefs_file,
-    validate_export_extension,
+    diff_dxf_pair, encode_image_attachment, load_prefs_file, locate_sample_s01, open_lesson_json,
+    open_template_json, save_prefs_file, validate_export_extension,
 };
 
 /// Supported export formats for the native Save dialog.
@@ -80,6 +81,50 @@ fn open_lesson_json_cmd(path: String) -> Result<LessonDto, String> {
 }
 
 #[tauri::command]
+fn open_template_json_cmd(path: String) -> Result<LessonTemplateDto, String> {
+    open_template_json(&PathBuf::from(path))
+}
+
+#[tauri::command]
+async fn save_template_cmd(
+    app: tauri::AppHandle,
+    template: LessonTemplateDto,
+    suggested_name: String,
+) -> Result<Option<String>, String> {
+    let json = serde_json::to_string_pretty(&template)
+        .map_err(|e| format!("failed to serialize template: {e}"))?;
+    let default_name = if suggested_name.to_ascii_lowercase().ends_with(".json") {
+        suggested_name
+    } else {
+        format!("{suggested_name}.cadl-template.json")
+    };
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Save Reusable Lesson Template")
+        .set_file_name(&default_name)
+        .add_filter("Template JSON", &["json"])
+        .blocking_save_file();
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    let mut path = fp
+        .into_path()
+        .map_err(|e| format!("target path is not a local filesystem path: {e}"))?;
+    if path.extension().is_none() {
+        path.set_extension("json");
+    }
+    validate_export_extension(&path, "json")?;
+    fs::write(&path, json).map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+fn diff_dxf_pair_cmd(before_path: String, after_path: String) -> Result<SceneDiffDto, String> {
+    diff_dxf_pair(&PathBuf::from(before_path), &PathBuf::from(after_path))
+}
+
+#[tauri::command]
 async fn attach_screenshot_cmd(
     app: tauri::AppHandle,
     caption: Option<String>,
@@ -128,6 +173,11 @@ async fn pick_file_cmd(app: tauri::AppHandle, kind: String) -> Result<Option<Str
     let (title, filter_name, exts): (&str, &str, &[&str]) = match kind.as_str() {
         "dxf" => ("Select AutoCAD ASCII DXF Drawing", "DXF Drawing", &["dxf"]),
         "lesson_json" => ("Open Editable Lesson IR (JSON)", "Lesson JSON", &["json"]),
+        "template_json" => (
+            "Apply Reusable Lesson Template (JSON)",
+            "Template JSON",
+            &["json"],
+        ),
         _ => (
             "Select AutoCAD Command Log",
             "AutoCAD Command Log",
@@ -211,6 +261,9 @@ pub fn run() {
             load_sample_session_cmd,
             render_exports_cmd,
             open_lesson_json_cmd,
+            open_template_json_cmd,
+            save_template_cmd,
+            diff_dxf_pair_cmd,
             attach_screenshot_cmd,
             load_prefs_cmd,
             save_prefs_cmd,

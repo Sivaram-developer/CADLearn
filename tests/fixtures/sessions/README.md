@@ -29,6 +29,15 @@ tests/fixtures/sessions/
 6. Record SHA-256 hashes of `session.log` and `drawing.dxf` in `manifest.json`.
 7. Mark each entry in `expected.json` with epistemic tags (`observed_log`, `established_geometry`, `inferred`, `unknown`).
 
+## Version Verification Matrix
+
+| AutoCAD Release | Status | Backing Fixtures |
+| --- | --- | --- |
+| AutoCAD 2027 (`R26.0`, English, Windows) | **Verified** | `s01`–`s05` (`acad.exe` GUI + `accoreconsole.exe`) |
+| AutoCAD 2026 | `pending_capture` | None yet |
+| AutoCAD 2025 | `pending_capture` | None yet |
+| AutoCAD 2024 | `pending_capture` | None yet |
+
 ## Privacy & Rights
 
-Ensure every contributed session contains no customer secrets, proprietary client drawings, or personal file paths before committing locally.
+Ensure every contributed session contains no customer secrets, proprietary client drawings, or personal file paths before committing. Run `python scripts/sanitize_session.py --log ... --dxf ... --in-place` on newly captured sessions, update SHA-256 digests in `manifest.json`, and verify with `python scripts/check_fixture_privacy.py` (enforced in CI).

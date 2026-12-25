@@ -24,12 +24,16 @@ mod extractors;
 mod undo;
 
 use cadl_analysis::GeometrySceneDto;
-use cadl_log_parser::{CommandCategory, CommandOutcome, EvidenceStatus, ParsedLogDto};
+use cadl_log_parser::{
+    CommandCategory, CommandOutcome, EvidenceStatus, ParsedLogDto, VerificationStatusDto,
+};
 
+pub use cadl_log_parser::VerificationStatusDto as ProcessVerificationStatusDto;
 pub use dto::{
-    CoordParamDto, EpistemicTag, GapItemDto, GeometryCorrelationStatus, GeometryMatchDto,
-    NumericParamDto, RECONSTRUCT_SCHEMA_ID, RECONSTRUCT_SCHEMA_VERSION, ReconstructedProcessDto,
-    ReconstructedStepDto, StageKind, StepLifecycle, TeachingStageDto, TypedOperation,
+    CoordParamDto, EpistemicTag, GapItemDto, GeometryCandidateDto, GeometryCorrelationStatus,
+    GeometryMatchDto, MatchConfidence, NumericParamDto, RECONSTRUCT_SCHEMA_ID,
+    RECONSTRUCT_SCHEMA_VERSION, ReconstructedProcessDto, ReconstructedStepDto, StageKind,
+    StepLifecycle, StepMatchStatus, TeachingStageDto, TypedOperation,
 };
 
 /// Options controlling deterministic reconstruction.
@@ -129,6 +133,9 @@ pub fn reconstruct_process(
             operation: extracted.operation,
             summary: extracted.summary,
             geometry_matches: Vec::new(),
+            match_status: StepMatchStatus::NotApplicable,
+            candidate_matches: Vec::new(),
+            match_explanation: None,
             notes,
         });
     }
@@ -159,20 +166,33 @@ pub fn reconstruct_process(
     let stages = build_stages(&steps, transcript, options.include_filtered_in_stages);
 
     let mut limitations = vec![
-        "Standard AutoCAD LOGFILEON transcripts omit timestamps, mouse picks, selection-set handles, and many dialog-box actions.".to_owned(),
-        "Teaching stage boundaries are heuristic groupings tagged as 'inferred' rather than observed AutoCAD metadata.".to_owned(),
+        if transcript.cad_family == "autocad" {
+            "Standard AutoCAD LOGFILEON transcripts omit timestamps, mouse picks, selection-set handles, and many dialog-box actions.".to_owned()
+        } else {
+            "Command-log transcripts may omit timestamps, mouse picks, selection-set handles, and GUI dialog choices.".to_owned()
+        },
+        "Teaching stage boundaries are heuristic groupings tagged as 'inferred' rather than observed CAD metadata.".to_owned(),
     ];
-    if !transcript.autocad_2027_verified {
+    let verification: VerificationStatusDto = transcript.verification.clone();
+    if !verification.is_verified() {
         limitations.push(
-            "Parser and reconstruction rules have not yet been calibrated against genuine AutoCAD 2024-2027 benchmark captures (autocad_verified: false)."
+            "Parser and reconstruction rules have not yet been calibrated against genuine CAD benchmark captures (verification.tested_versions is empty)."
                 .to_owned(),
         );
+    } else if !verification.untested_target_versions.is_empty() {
+        limitations.push(format!(
+            "Verified only on [{}]; target release(s) [{}] remain untested pending real captures.",
+            verification.tested_versions.join(", "),
+            verification.untested_target_versions.join(", ")
+        ));
     }
 
     ReconstructedProcessDto {
         schema: RECONSTRUCT_SCHEMA_ID.to_owned(),
         schema_version: RECONSTRUCT_SCHEMA_VERSION.to_owned(),
-        autocad_verified: transcript.autocad_2027_verified,
+        cad_family: transcript.cad_family.clone(),
+        autocad_verified: verification.is_verified(),
+        verification,
         geometry_correlation_status,
         source_log: transcript.source.clone(),
         source_dxf,

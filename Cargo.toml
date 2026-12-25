@@ -33,6 +33,7 @@ cadl-ingest = { path = "crates/cadl-ingest" }
 cadl-log-parser = { path = "crates/cadl-log-parser" }
 cadl-analysis = { path = "crates/cadl-analysis" }
 cadl-reconstruct = { path = "crates/cadl-reconstruct" }
+cadl-explainer = { path = "crates/cadl-explainer" }
 cadl-docgen = { path = "crates/cadl-docgen" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

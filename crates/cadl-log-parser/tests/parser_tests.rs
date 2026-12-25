@@ -1,6 +1,7 @@
-//! Offline integration tests for `cadl-log-parser` (Phase 1B).
+//! Offline integration tests for `cadl-log-parser` (Phase 1B+).
 //!
-//! Uses clearly labelled synthetic fixtures; AutoCAD 2027 compatibility is not yet verified.
+//! Combines clearly labelled synthetic unit fixtures with real privacy-scrubbed AutoCAD 2027
+//! (`R26.0`) captures (`s01`–`s05`). AutoCAD 2024–2026 compatibility remains pending real captures.
 
 use std::path::PathBuf;
 

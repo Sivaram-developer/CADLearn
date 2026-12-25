@@ -15,8 +15,9 @@
 //! commands, reconstruct operations, modify DXF geometry, or filter command-log content.
 //!
 //! # Status
-//! Phase 1A foundation implemented. Genuine AutoCAD 2027 `LOGFILEON` and `DXFOUT` samples are not
-//! yet available; encoding/container assumptions remain pending real-sample verification.
+//! Phase 1B verified against five privacy-scrubbed genuine AutoCAD 2027 (`R26.0`, English, Windows)
+//! `LOGFILEON` + ASCII `DXFOUT` (`AC1032`) captures (`s01`–`s05`). AutoCAD 2024–2026 captures remain
+//! pending in `tests/fixtures/sessions/manifest.json`.
 
 pub mod dto;
 mod encoding;

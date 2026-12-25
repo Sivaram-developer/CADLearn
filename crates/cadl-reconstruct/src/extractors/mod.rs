@@ -38,6 +38,7 @@ pub(crate) fn extract_command(
         "XLINE" => draw::extract_xline(block, base_epistemic),
         "OFFSET" => modify::extract_offset(block, base_epistemic),
         "TRIM" => modify::extract_trim(block),
+        "EXTEND" => modify::extract_extend(block),
         "FILLET" => modify::extract_fillet(block, records, base_epistemic),
         "CHAMFER" => modify::extract_chamfer(block, records, base_epistemic),
         "COPY" => modify::extract_copy(block, base_epistemic),
