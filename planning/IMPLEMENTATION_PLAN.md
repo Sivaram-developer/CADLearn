@@ -9,8 +9,8 @@ CADLearn follows a three-phase roadmap governed by *Evidence-Gated Development* 
 | **M0 — Baseline & Governance** | Slice 0 | Clean public Apache-2.0 repo, docs, CI, and engineering standards | Verified (`0113d6c`) |
 | **M1 — Engine Core (.LOG + Contracts + CLI)** | Phase 1A | `cadl-analysis` contract, `cadl-reconstruct` typed 2D steps + UNDO/cancel + stages, `cadl-docgen` Lesson IR + deterministic Markdown, `cadl-cli` | Verified (`3d91d82`) |
 | **M2 — Real AutoCAD Calibration & CivKit Plug-in** | Phase 1B | Real AutoCAD 2027 (`R26.0`) `.LOG` + `.DXF` benchmark `s01` captured, calibrated (`autocad_verified: true`), correlated end-to-end via `CivKitDxfAnalyzer` (11/11 entities matched) & `cadl-cli --dxf` | Verified |
-| **M3 — AI Strategy Gate** | End of Phase 1 | Evidence-based choice between (a) packed local AI, (b) external agent/MCP integration, or (c) pure deterministic mode | Active (ready for decision) |
-| **M4 — Desktop Application** | Phase 2 | Tauri 2 + React/TS desktop app (`apps/desktop/`) with editable Lesson IR and Markdown / HTML / PDF export | Planned |
+| **M3 — AI Strategy Gate** | End of Phase 1 | Evidence-based choice between (a) packed local AI, (b) external agent/MCP integration, or (c) pure deterministic mode | Decided: Pure deterministic (no AI) for Phase 2; AI/MCP remains pluggable via `cadl-explainer` |
+| **M4 — Desktop Application** | Phase 2 | Separate Tauri 2 workspace (`apps/desktop/`) with zero-build HTML/CSS/ES UI, non-destructive filter panel, interactive Lesson IR editor, 2D SVG preview, and Markdown / HTML / PDF export | Verified |
 | **M5 — AutoCAD Guided Coach Plugin** | Phase 3 | Thin AutoCAD .NET (`net10.0`, C#) `PaletteSet` (`integrations/autocad/`) talking to local Rust engine for live step-by-step student coaching | Planned |
 
 ---
@@ -42,11 +42,11 @@ Evaluate deterministic Markdown output on real benchmark sessions and choose:
 
 ## Phase 2 — Desktop Application (`apps/desktop/`)
 
-- Separate Tauri 2 workspace calling `crates/` directly in-process + React/TypeScript frontend.
-- Session drag-and-drop import (`.LOG`, optional `.DXF`, screenshots).
-- Non-destructive command filter panel (`ZOOM`, `PAN`, `REGEN`, etc.) and raw-log provenance inspector.
-- Interactive Lesson Editor (reorder/hide/group steps, instructor tips, toggle epistemic badges, SVG preview when DXF is available).
-- Exporters: Markdown, standalone HTML (embedded SVGs), and PDF via clean HTML-to-PDF rendering.
+- Separate Tauri 2 workspace (`apps/desktop/src-tauri/`) calling `crates/` directly in-process + zero-build vanilla HTML/CSS/ES-module frontend (`apps/desktop/ui/`, zero Node.js dependency).
+- Session drag-and-drop import & native OS file pickers (`.LOG`, optional `.DXF`, plus bundled AutoCAD 2027 `s01` sample loader).
+- Non-destructive command filter panel (`ZOOM`, `PAN`, `REGEN`, per-command chips) and raw-log provenance inspector with 1-based line highlighting.
+- Interactive Lesson Editor (editable title/subtitle, reorder/hide steps, instructor tips, toggle epistemic badges, interactive 2D SVG preview with correlated handle highlighting).
+- Exporters: Markdown (`.md`), standalone offline HTML with embedded SVG (`.html`), editable Lesson IR (`.json`), and clean Print-to-PDF sheet.
 
 ---
 

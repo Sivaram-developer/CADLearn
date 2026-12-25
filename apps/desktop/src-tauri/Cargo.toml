@@ -1,0 +1,39 @@
+# CADLearn (CADL) — Phase 2 Desktop Application (Separate Tauri 2 Workspace)
+# Licensed under the Apache License, Version 2.0 (see ../../LICENSE).
+[workspace]
+
+[package]
+name = "cadl-desktop"
+version = "0.1.0"
+description = "CADLearn desktop studio for deterministic AutoCAD teaching guides"
+authors = ["CADLearn Contributors"]
+license = "Apache-2.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[lib]
+name = "cadl_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+cadl-analysis = { path = "../../../crates/cadl-analysis" }
+cadl-docgen = { path = "../../../crates/cadl-docgen" }
+cadl-ingest = { path = "../../../crates/cadl-ingest" }
+cadl-log-parser = { path = "../../../crates/cadl-log-parser" }
+cadl-reconstruct = { path = "../../../crates/cadl-reconstruct" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"

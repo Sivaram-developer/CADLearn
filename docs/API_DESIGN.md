@@ -9,9 +9,9 @@ Every layer boundary exposes versioned, self-describing JSON DTOs decoupled from
 | L1 | `cadl-ingest` | `cadl.ingest.session` | `1.0.0` | Implemented |
 | L1 (Error) | `cadl-ingest` | `cadl.ingest.error` | `1.0.0` | Implemented |
 | L2 | `cadl-log-parser` | `cadl.log_parser.transcript` | `1.0.0` | Implemented |
-| L3 | `cadl-analysis` | `cadl.analysis.geometry_scene` | `1.0.0` | Phase 1A Contract |
-| L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.0.0` | Phase 1A Target |
-| L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.0.0` | Phase 1A Target |
+| L3 | `cadl-analysis` | `cadl.analysis.geometry_scene` | `1.0.0` | Implemented (`CivKitDxfAnalyzer`) |
+| L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.0.0` | Implemented |
+| L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.0.0` | Implemented (MD + HTML + SVG) |
 
 ## 2. Versioning Policy
 
@@ -49,3 +49,4 @@ pub trait DxfAnalyzer {
 - `cadl analyze-dxf --dxf <path> [--out <scene.json>]`
 - `cadl reconstruct --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <json>]`
 - `cadl export-md --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <lesson.md>] [--lesson-json <lesson.json>]`
+- `cadl export-html --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <lesson.html>] [--lesson-json <lesson.json>]`

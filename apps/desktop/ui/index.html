@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CADLearn — AutoCAD Teaching Studio</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <div class="brand-name">CADLearn</div>
+          <div class="brand-sub">Deterministic AutoCAD Teaching Studio</div>
+        </div>
+      </div>
+
+      <div class="toolbar-group" aria-label="Session intake">
+        <button id="btn-open-log" class="btn btn-primary" type="button">Open .LOG</button>
+        <button id="btn-open-dxf" class="btn" type="button">Attach .DXF</button>
+        <button id="btn-load-sample" class="btn" type="button">Load AutoCAD 2027 Sample</button>
+      </div>
+
+      <div class="toolbar-group" aria-label="Export controls">
+        <button id="btn-export-md" class="btn" type="button" disabled>Export .MD</button>
+        <button id="btn-export-html" class="btn" type="button" disabled>Export .HTML</button>
+        <button id="btn-export-json" class="btn" type="button" disabled>Save IR .JSON</button>
+        <button id="btn-print-pdf" class="btn btn-accent" type="button" disabled>Print / PDF</button>
+      </div>
+    </header>
+
+    <div id="status-bar" class="status-bar" role="status" aria-live="polite">
+      Ready. Open an AutoCAD <code>.LOG</code> session (and optional ASCII <code>.DXF</code>) or load the bundled AutoCAD 2027 sample.
+    </div>
+
+    <main class="workspace">
+      <!-- Left Rail: Session Intake & Non-Destructive Filters -->
+      <aside class="pane pane-left">
+        <section class="panel">
+          <h2 class="panel-title">Session Files</h2>
+          <div id="dropzone" class="dropzone">
+            Drop AutoCAD <code>.LOG</code> and optional <code>.DXF</code> files anywhere on this window
+          </div>
+          <dl id="session-meta" class="meta-list">
+            <dt>Log</dt><dd id="meta-log" class="muted">None loaded</dd>
+            <dt>DXF</dt><dd id="meta-dxf" class="muted">None attached</dd>
+            <dt>Units</dt><dd id="meta-units" class="muted">—</dd>
+            <dt>Correlation</dt><dd id="meta-corr" class="muted">—</dd>
+            <dt>Verification</dt><dd id="meta-verified" class="muted">—</dd>
+          </dl>
+        </section>
+
+        <section class="panel">
+          <h2 class="panel-title">Non-Destructive Filters</h2>
+          <label class="toggle-row">
+            <input id="chk-default-filter" type="checkbox" checked />
+            <span>Filter navigation/system commands (<code>ZOOM</code>, <code>PAN</code>, <code>QSAVE</code>…)</span>
+          </label>
+          <label class="toggle-row">
+            <input id="chk-win1252" type="checkbox" />
+            <span>Allow Windows-1252 legacy log encoding</span>
+          </label>
+          <div class="subhead">Observed Commands (click to toggle filter)</div>
+          <div id="cmd-filter-chips" class="chip-grid muted">Load a session to filter commands.</div>
+        </section>
+
+        <section class="panel">
+          <h2 class="panel-title">Editor &amp; Export Options</h2>
+          <label class="toggle-row">
+            <input id="chk-show-hidden" type="checkbox" checked />
+            <span>Show undone / cancelled / hidden steps in editor</span>
+          </label>
+          <label class="toggle-row">
+            <input id="chk-badges" type="checkbox" checked />
+            <span>Include epistemic badges in exports</span>
+          </label>
+          <label class="toggle-row">
+            <input id="chk-appendix" type="checkbox" checked />
+            <span>Include non-active command appendix</span>
+          </label>
+        </section>
+
+        <section class="panel">
+          <h2 class="panel-title">Gaps &amp; Unknowns <span id="gaps-count" class="count-pill">0</span></h2>
+          <ul id="gaps-list" class="gaps-list">
+            <li class="muted">No session loaded.</li>
+          </ul>
+        </section>
+      </aside>
+
+      <!-- Center Pane: Interactive Lesson Editor -->
+      <section class="pane pane-center" aria-label="Lesson editor">
+        <div id="editor-empty" class="empty-state">
+          <h2>No Session Loaded</h2>
+          <p>
+            CADLearn converts AutoCAD command logs (<code>LOGFILEON</code>) and optional ASCII <code>.DXF</code>
+            drawings into verified, editable student teaching guides with explicit epistemic provenance.
+          </p>
+          <div class="empty-actions">
+            <button id="btn-empty-sample" class="btn btn-primary" type="button">Load AutoCAD 2027 Sample</button>
+            <button id="btn-empty-log" class="btn" type="button">Open Local .LOG</button>
+          </div>
+        </div>
+
+        <div id="editor-content" class="editor-content hidden">
+          <div class="lesson-header-edit">
+            <label class="field">
+              <span>Lesson Title</span>
+              <input id="inp-title" type="text" placeholder="AutoCAD Drawing Lesson" />
+            </label>
+            <label class="field">
+              <span>Subtitle / Objective</span>
+              <input id="inp-subtitle" type="text" placeholder="Optional learning objective" />
+            </label>
+          </div>
+          <div id="steps-container" class="steps-container"></div>
+        </div>
+      </section>
+
+      <!-- Right Pane: Geometry SVG, Raw Log Provenance, Live Document Preview -->
+      <aside class="pane pane-right">
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="svg" role="tab" aria-selected="true" type="button">2D Geometry</button>
+          <button class="tab" data-tab="log" role="tab" aria-selected="false" type="button">Raw Log</button>
+          <button class="tab" data-tab="preview" role="tab" aria-selected="false" type="button">Preview</button>
+        </div>
+
+        <div id="tab-svg" class="tab-panel active">
+          <div class="subbar">
+            <span id="svg-info" class="muted">Attach a .DXF file for 2D preview</span>
+            <div class="zoom-controls">
+              <button id="btn-zoom-out" class="btn-xs" type="button" title="Zoom out">-</button>
+              <button id="btn-zoom-fit" class="btn-xs" type="button" title="Reset zoom">Fit</button>
+              <button id="btn-zoom-in" class="btn-xs" type="button" title="Zoom in">+</button>
+            </div>
+          </div>
+          <div id="svg-stage" class="svg-stage">
+            <div class="muted center-msg">No DXF geometry loaded.</div>
+          </div>
+          <div id="svg-hover" class="hover-bar muted">Click a lesson step to highlight correlated DXF entities.</div>
+        </div>
+
+        <div id="tab-log" class="tab-panel">
+          <div class="subbar">
+            <span id="log-info" class="muted">Lossless command-log transcript</span>
+          </div>
+          <div id="raw-log-viewer" class="raw-log-viewer">
+            <div class="muted center-msg">No command log loaded.</div>
+          </div>
+        </div>
+
+        <div id="tab-preview" class="tab-panel">
+          <div class="subbar">
+            <div class="segmented">
+              <button id="btn-prev-html" class="btn-xs active" type="button">HTML</button>
+              <button id="btn-prev-md" class="btn-xs" type="button">Markdown</button>
+            </div>
+            <span class="muted">Live deterministic render</span>
+          </div>
+          <iframe id="html-preview-frame" class="preview-frame" sandbox="allow-same-origin" title="Standalone HTML preview"></iframe>
+          <pre id="md-preview-pre" class="preview-md hidden"></pre>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Dedicated print container populated only during Print / Save PDF -->
+  <div id="print-sheet" class="print-sheet" aria-hidden="true"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

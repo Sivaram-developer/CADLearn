@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use cadl_analysis::{CivKitDxfAnalyzer, DxfAnalyzer, GeometrySceneDto};
-use cadl_docgen::{LessonBuildOptions, MarkdownOptions, build_lesson, render_markdown};
+use cadl_docgen::{
+    HtmlOptions, LessonBuildOptions, MarkdownOptions, build_lesson, render_html, render_markdown,
+};
 use cadl_ingest::{
     IngestOptions, SessionRequest, ingest_dxf_file, ingest_log_file, ingest_session_with_assets,
 };
@@ -25,6 +27,7 @@ USAGE:
   cadl analyze-dxf --dxf <path> [--out <scene.json>]
   cadl reconstruct --log <path> [--dxf <path> | --scene <scene.json>] [--allow-win1252] [--no-filter] [--out <json>]
   cadl export-md --log <path> [--dxf <path> | --scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <lesson.md>] [--lesson-json <lesson.json>]
+  cadl export-html --log <path> [--dxf <path> | --scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <lesson.html>] [--lesson-json <lesson.json>]
   cadl --help | --version
 ";
 
@@ -59,6 +62,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "analyze-dxf" => cmd_analyze_dxf(&args[1..]),
         "reconstruct" => cmd_reconstruct(&args[1..]),
         "export-md" => cmd_export_md(&args[1..]),
+        "export-html" => cmd_export_html(&args[1..]),
         other => Err(format!(
             "unknown subcommand '{other}'. Run `cadl --help` for usage."
         )),
@@ -238,10 +242,19 @@ fn cmd_reconstruct(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_export_md(args: &[String]) -> Result<(), String> {
+    cmd_export_doc(args, false)
+}
+
+fn cmd_export_html(args: &[String]) -> Result<(), String> {
+    cmd_export_doc(args, true)
+}
+
+fn cmd_export_doc(args: &[String], as_html: bool) -> Result<(), String> {
     let opts = parse_flags(args)?;
+    let cmd_name = if as_html { "export-html" } else { "export-md" };
     let log_path = opts
         .log
-        .ok_or_else(|| "`cadl export-md` requires --log <path>".to_owned())?;
+        .ok_or_else(|| format!("`cadl {cmd_name}` requires --log <path>"))?;
     let ingested = ingest_log_file(&log_path, &ingest_options(opts.allow_win1252))
         .map_err(|e| e.to_string())?;
     let transcript = parse_ingested_log(&ingested, &parse_options(opts.no_filter));
@@ -263,6 +276,10 @@ fn cmd_export_md(args: &[String]) -> Result<(), String> {
             .map_err(|err| format!("lesson serialization failed: {err}"))?;
         write_output(Some(json_path), &format!("{json}\n"))?;
     }
-    let md = render_markdown(&lesson, &MarkdownOptions::default());
-    write_output(opts.out.as_ref(), &md)
+    let rendered = if as_html {
+        render_html(&lesson, scene.as_ref(), &HtmlOptions::default())
+    } else {
+        render_markdown(&lesson, &MarkdownOptions::default())
+    };
+    write_output(opts.out.as_ref(), &rendered)
 }

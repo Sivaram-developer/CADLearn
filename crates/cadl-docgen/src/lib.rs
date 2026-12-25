@@ -13,7 +13,9 @@
 //! - Purely deterministic; makes no network or AI calls.
 
 pub mod dto;
+pub mod html;
 pub mod markdown;
+pub mod svg;
 
 use cadl_reconstruct::{
     EpistemicTag, ReconstructedProcessDto, ReconstructedStepDto, StepLifecycle, TypedOperation,
@@ -23,7 +25,9 @@ pub use dto::{
     LESSON_SCHEMA_ID, LESSON_SCHEMA_VERSION, LessonDto, LessonParamDto, LessonSectionDto,
     LessonStepDto,
 };
+pub use html::{HtmlOptions, render_html};
 pub use markdown::{MarkdownOptions, render_markdown};
+pub use svg::{SvgOptions, render_scene_svg};
 
 /// Options controlling how a [`LessonDto`] is built from a reconstructed process.
 #[derive(Debug, Clone)]

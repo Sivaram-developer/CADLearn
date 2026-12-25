@@ -12,6 +12,7 @@ obj/
 # Node / Tauri (Phase 2 Desktop app)
 node_modules/
 dist/
+apps/desktop/src-tauri/gen/
 
 # AutoCAD temporary files
 *.bak

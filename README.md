@@ -7,20 +7,21 @@ CADL converts AutoCAD drawing sessions (command logs from `LOGFILEON` plus optio
 ## Three-Phase Roadmap
 
 1. **Phase 1 — Core Engine (`crates/`):** Deterministic `.LOG` ingestion, AutoCAD CLI parsing, backend-agnostic DXF geometry contract (`DxfAnalyzer`), typed 2D process reconstruction, editable Lesson IR, deterministic no-AI Markdown export, and `cadl` CLI — culminating in an evidence-gated **AI Strategy Decision** (local AI / external AI agents / no AI).
-2. **Phase 2 — Desktop Application (`apps/desktop/`):** Tauri 2 + React/TypeScript desktop app calling the Rust engine in-process to inspect, filter, edit, and export lessons to Markdown, standalone HTML, and PDF.
+2. **Phase 2 — Desktop Application (`apps/desktop/`):** Separate Tauri 2 workspace calling the Rust engine in-process with a zero-build HTML/CSS/ES-module UI to inspect, filter, edit, preview 2D DXF SVG geometry, and export lessons to Markdown, standalone HTML, JSON IR, and Print-to-PDF.
 3. **Phase 3 — AutoCAD Plugin & Interactive Tutor (`integrations/autocad/`):** Thin AutoCAD .NET (`net10.0`, C#) docked `PaletteSet` in **Guided Coach** mode — students describe what they want to build and CADL verifies each step live as they draw.
 
 ## Workspace Layout
 
 | Layer | Crate | Role | Status |
 | --- | --- | --- | --- |
-| 1. Command-log ingestion | `crates/cadl-ingest` | Raw `.LOG`, `.DXF`, asset intake, encoding & SHA-256 provenance (`cadl.ingest.session` `1.0.0`) | Implemented (synthetic-tested) |
-| 2. Command parsing & normalisation | `crates/cadl-log-parser` | AutoCAD CLI command parsing, alias mapping, params/coords, non-destructive filtering (`cadl.log_parser.transcript` `1.0.0`) | Implemented (synthetic-tested) |
+| 1. Command-log ingestion | `crates/cadl-ingest` | Raw `.LOG`, `.DXF`, asset intake, encoding & SHA-256 provenance (`cadl.ingest.session` `1.0.0`) | Phase 1B verified |
+| 2. Command parsing & normalisation | `crates/cadl-log-parser` | AutoCAD CLI command parsing, alias mapping, params/coords, non-destructive filtering (`cadl.log_parser.transcript` `1.0.0`) | Phase 1B verified |
 | 3. Geometric analysis | `crates/cadl-analysis` (+ vendored `civkit-*`) | Backend-agnostic `GeometryScene` contract + `CivKitDxfAnalyzer` | Phase 1B verified |
 | 4. Drawing-process reconstruction | `crates/cadl-reconstruct` | Deterministic `.LOG` ↔ `.DXF` reconstruction with epistemic tags (`cadl.reconstruct.process` `1.0.0`) | Phase 1B verified |
-| 5. AI-assisted explanation | `crates/cadl-explainer` | Optional AI / agent boundary + numeric anti-fabrication verifier | Post-Phase 1 AI Gate |
-| 6. Teaching-document generation | `crates/cadl-docgen` | Editable Lesson IR (`cadl.docgen.lesson` `1.0.0`) & deterministic no-AI Markdown exporter | Phase 1B verified |
-| CLI | `crates/cadl-cli` | `cadl` CLI (`ingest`, `parse-log`, `analyze-dxf`, `reconstruct`, `export-md`) | Phase 1B verified |
+| 5. AI-assisted explanation | `crates/cadl-explainer` | Optional AI / agent boundary + numeric anti-fabrication verifier | Deferred (pure deterministic mode active) |
+| 6. Teaching-document generation | `crates/cadl-docgen` | Editable Lesson IR (`cadl.docgen.lesson` `1.0.0`), deterministic Markdown, 2D SVG preview, and offline print-ready HTML exporters | Phase 2 verified |
+| CLI | `crates/cadl-cli` | `cadl` CLI (`ingest`, `parse-log`, `analyze-dxf`, `reconstruct`, `export-md`, `export-html`) | Phase 2 verified |
+| Desktop Studio | `apps/desktop` | Separate Tauri 2 workspace + zero-build UI (filter panel, lesson editor, SVG preview, raw log inspector, MD/HTML/JSON/PDF export) | Phase 2 verified |
 
 ## Documentation & Methodology
 
@@ -40,9 +41,14 @@ Internal project notes (internal decisions, AI handovers, scratch logs) live loc
 ## Verification Commands
 
 ```powershell
+# Core engine workspace
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+
+# Phase 2 desktop studio (Tauri 2)
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
 ## License

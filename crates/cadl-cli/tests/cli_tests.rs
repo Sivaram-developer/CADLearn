@@ -125,6 +125,24 @@ fn cli_paired_log_and_dxf_correlation_on_real_autocad_2027_s01() {
     assert!(!md.contains("DXF_NOT_PROVIDED"));
     assert!(!md.contains("DXF_ENTITY_WITHOUT_LOG_MATCH"));
 
+    // 2b. export-html with --log and --dxf -> standalone HTML with embedded SVG
+    let html_out = Command::new(cadl_bin())
+        .args(["export-html", "--log"])
+        .arg(&log_path)
+        .arg("--dxf")
+        .arg(&dxf_path)
+        .output()
+        .expect("run cadl export-html with --dxf");
+    assert!(
+        html_out.status.success(),
+        "export-html --dxf failed: {}",
+        String::from_utf8_lossy(&html_out.stderr)
+    );
+    let html = String::from_utf8_lossy(&html_out.stdout);
+    assert!(html.contains("<!DOCTYPE html>"));
+    assert!(html.contains("<svg "));
+    assert!(html.contains("Verified 2D DXF Geometry"));
+
     // 3. Reject passing both --dxf and --scene together
     let conflict = Command::new(cadl_bin())
         .args(["reconstruct", "--log"])

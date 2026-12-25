@@ -18,7 +18,7 @@ CADLearn/
 │   ├── cadl-docgen/            # Layer 6: Editable Lesson IR + deterministic Markdown/HTML/SVG renderers
 │   └── cadl-cli/               # CLI entry point (JSON IR, Markdown export, Phase 3 local IPC)
 ├── apps/
-│   └── desktop/                # Phase 2: Separate Tauri 2 + React/TypeScript workspace
+│   └── desktop/                # Phase 2: Separate Tauri 2 workspace + zero-build HTML/CSS/ES frontend
 ├── integrations/
 │   └── autocad/                # Phase 3: Thin AutoCAD .NET (C#, net10.0) PaletteSet plugin
 ├── docs/                       # Public architecture, engineering standards, API contracts
@@ -50,5 +50,5 @@ flowchart LR
 
 ## 3. Phase 2 & Phase 3 Integration Surfaces
 
-- **Phase 2 (`apps/desktop/`):** Tauri 2 Rust backend imports `crates/cadl-*` directly in-process and exposes typed Tauri commands to a React/TypeScript editor/preview UI.
+- **Phase 2 (`apps/desktop/`):** Tauri 2 Rust backend imports `crates/cadl-*` directly in-process and exposes typed Tauri commands + native OS file dialogs to a zero-build vanilla HTML/CSS/ES-module editor/preview UI.
 - **Phase 3 (`integrations/autocad/`):** Thin AutoCAD .NET (`net10.0`, C#) `PaletteSet` plugin subscribes to live AutoCAD events (`CommandWillStart`, `CommandEnded`, `CommandCancelled`, `ObjectAppended`, `ObjectModified`) and streams normalized events to the local Rust CADL engine over localhost IPC. All verification rules and coaching logic live in Rust, keeping the AutoCAD plugin thin and auditable.

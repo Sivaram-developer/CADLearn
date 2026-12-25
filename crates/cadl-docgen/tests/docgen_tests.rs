@@ -1,10 +1,14 @@
 //! Integration tests for `cadl-docgen` editable Lesson IR and deterministic Markdown export.
 
+use cadl_analysis::{CivKitDxfAnalyzer, DxfAnalyzer};
 use cadl_docgen::{
-    LESSON_SCHEMA_ID, LESSON_SCHEMA_VERSION, LessonBuildOptions, LessonDto, MarkdownOptions,
-    build_lesson, render_markdown,
+    HtmlOptions, LESSON_SCHEMA_ID, LESSON_SCHEMA_VERSION, LessonBuildOptions, LessonDto,
+    MarkdownOptions, SvgOptions, build_lesson, render_html, render_markdown, render_scene_svg,
 };
-use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_command_log};
+use cadl_ingest::{IngestOptions, ingest_dxf_file, ingest_log_file};
+use cadl_log_parser::{
+    CommandRegistry, FilterConfig, ParserOptions, parse_command_log, parse_ingested_log,
+};
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
 
 #[test]
@@ -102,4 +106,60 @@ Command:";
     let circle_pos2 = md_reordered.find("`CIRCLE`").expect("CIRCLE present");
     let line_pos2 = md_reordered.find("`LINE`").expect("LINE present");
     assert!(line_pos2 < circle_pos2);
+}
+
+#[test]
+fn standalone_html_and_svg_render_real_autocad_2027_s01_and_escape_html() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture_dir = manifest_dir.join("../../tests/fixtures/sessions/s01_autocad2027_2d_plate");
+    let log = ingest_log_file(fixture_dir.join("session.log"), &IngestOptions::default())
+        .expect("ingest s01 log");
+    let dxf = ingest_dxf_file(fixture_dir.join("drawing.dxf"), &IngestOptions::default())
+        .expect("ingest s01 dxf");
+    let transcript = parse_ingested_log(
+        &log,
+        &ParserOptions {
+            registry: CommandRegistry::with_defaults(),
+            filter: FilterConfig::default_navigation_and_system(),
+        },
+    );
+    let scene = CivKitDxfAnalyzer::default()
+        .analyze(&dxf)
+        .expect("analyze s01 dxf");
+    let process = reconstruct_process(
+        transcript.as_dto(),
+        Some(&scene),
+        &ReconstructOptions::default(),
+    );
+    let mut lesson = build_lesson(
+        &process,
+        &LessonBuildOptions {
+            title: Some("Plate <script>alert(1)</script> Lesson".to_owned()),
+            subtitle: Some("Units: mm & verified".to_owned()),
+        },
+    );
+    assert!(lesson.set_step_note(
+        "step-001",
+        Some("Check <img src=x onerror=alert(1)> bounds".to_owned())
+    ));
+
+    let svg = render_scene_svg(&scene, &SvgOptions::default()).expect("render s01 svg");
+    assert!(svg.contains("<svg "));
+    assert!(svg.contains("millimeters"));
+    assert!(svg.contains("cad-circle"));
+    assert!(svg.contains("cad-line"));
+    assert!(svg.contains("cad-arc"));
+    assert!(svg.contains("cad-dimension"));
+    assert!(svg.contains("data-handle="));
+
+    let html_a = render_html(&lesson, Some(&scene), &HtmlOptions::default());
+    let html_b = render_html(&lesson, Some(&scene), &HtmlOptions::default());
+    assert_eq!(html_a, html_b);
+    assert!(html_a.contains("<!DOCTYPE html>"));
+    assert!(html_a.contains("<svg "));
+    assert!(html_a.contains("@media print"));
+    assert!(!html_a.contains("<script>alert(1)</script>"));
+    assert!(!html_a.contains("<img src=x"));
+    assert!(html_a.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(html_a.contains("Verified DXF Geometry:"));
 }

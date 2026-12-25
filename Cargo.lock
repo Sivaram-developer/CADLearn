@@ -42,6 +42,7 @@ name = "cadl-docgen"
 version = "0.1.0"
 dependencies = [
  "cadl-analysis",
+ "cadl-ingest",
  "cadl-log-parser",
  "cadl-reconstruct",
  "serde",
