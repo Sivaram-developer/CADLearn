@@ -158,17 +158,18 @@ pub(crate) fn correlate_with_scene(
                 ..
             } if points.len() >= 2 => {
                 let resolved = resolve_point_chain(points);
+                let is_closed = *closed;
                 if !resolved.is_empty() {
                     let hits = find_pline_candidates(
                         &scene.entities,
                         &matched_entities,
                         &resolved,
-                        *closed,
+                        is_closed,
                         *arc_mode_used,
                     );
                     if let Some(entity) =
                         apply_unique_match(step, hits, &mut matched_entities, gaps, "PLINE", true)
-                        && *closed
+                        && is_closed
                     {
                         closed_boundaries.push((entity.handle.clone(), entity.area));
                     }
@@ -301,7 +302,9 @@ pub(crate) fn correlate_with_scene(
                         ],
                     })
                     .collect();
-                let _ = apply_unique_match(step, hits, &mut matched_entities, gaps, command, false);
+                let cmd_label = command.clone();
+                let _ =
+                    apply_unique_match(step, hits, &mut matched_entities, gaps, &cmd_label, false);
             }
             TypedOperation::Insert {
                 block_name: Some(name),
