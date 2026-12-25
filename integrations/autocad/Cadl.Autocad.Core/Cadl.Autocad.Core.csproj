@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Preserve release-specific CLR targets:
+         net8.0-windows  -> AutoCAD 2025 (R25.0) & 2026.0-2026.1.1
+         net10.0-windows -> AutoCAD 2026.1.2+ & 2027 (R26.0) -->
+    <TargetFrameworks>net8.0-windows;net10.0-windows</TargetFrameworks>
+    <AssemblyName>Cadl.Autocad.Core</AssemblyName>
+    <RootNamespace>Cadl.Autocad.Core</RootNamespace>
+    <Description>Headless-safe CADLearn core serializer, atomic IPC protocol, and accoreconsole worker (AcCoreMgd + AcDbMgd only; zero AcMgd/UI references).</Description>
+  </PropertyGroup>
+
+  <!-- AutoCAD 2025-2026.1.1 (.NET 8) core managed APIs -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-windows'">
+    <PackageReference Include="AutoCAD.NET.Core" Version="25.0.0" ExcludeAssets="runtime" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- AutoCAD 2026.1.2+ / 2027 (.NET 10) core managed APIs -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0-windows'">
+    <PackageReference Include="AutoCAD.NET.Core" Version="26.0.0" ExcludeAssets="runtime" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

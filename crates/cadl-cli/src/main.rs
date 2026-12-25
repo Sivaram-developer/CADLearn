@@ -11,12 +11,14 @@ use std::process::ExitCode;
 use cadl_analysis::{
     CivKitDxfAnalyzer, DefectDetector, DxfAnalyzer, FeatureGraphExtractor, GeometrySceneDto,
 };
+use cadl_bridge::AccoreSupervisor;
 use cadl_docgen::{LessonBuildOptions, MarkdownOptions, build_lesson, render_markdown};
 use cadl_ingest::{
     IngestOptions, SessionRequest, ingest_dxf_file, ingest_log_file, ingest_session_with_assets,
 };
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingested_log};
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
+use cadl_trace::{TraceTimeline, read_trace_jsonl};
 
 const ANALYSIS_BUNDLE_SCHEMA_ID: &str = "cadl.analysis.bundle";
 const ANALYSIS_BUNDLE_SCHEMA_VERSION: &str = "1.0.0";
@@ -28,6 +30,8 @@ USAGE:
   cadl ingest --log <path> [--dxf <path>] [--allow-win1252] [--out <json>]
   cadl parse-log --log <path> [--allow-win1252] [--no-filter] [--out <json>]
   cadl analyze (--dxf <path> | --scene <scene.json>) [--feature-graph] [--defects] [--all] [--out <json>]
+  cadl trace-replay --trace <events.jsonl> [--at-seq <N>] [--out <json>]
+  cadl bridge-qualify --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> [--out <json>]
   cadl reconstruct --log <path> [--dxf <path> | --scene <scene.json>] [--allow-win1252] [--no-filter] [--out <json>]
   cadl export-md --log <path> [--dxf <path> | --scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <lesson.md>] [--lesson-json <lesson.json>]
   cadl --help | --version
@@ -62,6 +66,8 @@ fn run(args: &[String]) -> Result<(), String> {
         "ingest" => cmd_ingest(&args[1..]),
         "parse-log" => cmd_parse_log(&args[1..]),
         "analyze" => cmd_analyze(&args[1..]),
+        "trace-replay" => cmd_trace_replay(&args[1..]),
+        "bridge-qualify" => cmd_bridge_qualify(&args[1..]),
         "reconstruct" => cmd_reconstruct(&args[1..]),
         "export-md" => cmd_export_md(&args[1..]),
         other => Err(format!(
@@ -75,6 +81,10 @@ struct ParsedArgs {
     log: Option<PathBuf>,
     dxf: Option<PathBuf>,
     scene: Option<PathBuf>,
+    trace: Option<PathBuf>,
+    accore: Option<PathBuf>,
+    dll: Option<PathBuf>,
+    at_seq: Option<u64>,
     out: Option<PathBuf>,
     lesson_json: Option<PathBuf>,
     title: Option<String>,
@@ -98,6 +108,22 @@ fn parse_flags(args: &[String]) -> Result<ParsedArgs, String> {
             }
             "--scene" => {
                 parsed.scene = Some(PathBuf::from(next_value(args, &mut i, "--scene")?));
+            }
+            "--trace" => {
+                parsed.trace = Some(PathBuf::from(next_value(args, &mut i, "--trace")?));
+            }
+            "--accore" => {
+                parsed.accore = Some(PathBuf::from(next_value(args, &mut i, "--accore")?));
+            }
+            "--dll" => {
+                parsed.dll = Some(PathBuf::from(next_value(args, &mut i, "--dll")?));
+            }
+            "--at-seq" => {
+                let raw = next_value(args, &mut i, "--at-seq")?;
+                let seq = raw
+                    .parse::<u64>()
+                    .map_err(|err| format!("invalid --at-seq value '{raw}': {err}"))?;
+                parsed.at_seq = Some(seq);
             }
             "--out" => {
                 parsed.out = Some(PathBuf::from(next_value(args, &mut i, "--out")?));
@@ -243,6 +269,36 @@ fn cmd_analyze(args: &[String]) -> Result<(), String> {
         scene.to_json_pretty().map_err(|err| err.to_string())?
     };
 
+    write_output(opts.out.as_ref(), &format!("{json}\n"))
+}
+
+fn cmd_trace_replay(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let trace_path = opts
+        .trace
+        .ok_or_else(|| "`cadl trace-replay` requires --trace <events.jsonl>".to_owned())?;
+    let events = read_trace_jsonl(&trace_path).map_err(|err| err.to_string())?;
+    let timeline = match opts.at_seq {
+        Some(seq) => TraceTimeline::replay_until_seq(&events, seq),
+        None => TraceTimeline::replay(&events),
+    }
+    .map_err(|err| err.to_string())?;
+    let json = serde_json::to_string_pretty(&timeline)
+        .map_err(|err| format!("timeline serialization failed: {err}"))?;
+    write_output(opts.out.as_ref(), &format!("{json}\n"))
+}
+
+fn cmd_bridge_qualify(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let accore = opts
+        .accore
+        .ok_or_else(|| "`cadl bridge-qualify` requires --accore <accoreconsole.exe>".to_owned())?;
+    let dll = opts
+        .dll
+        .ok_or_else(|| "`cadl bridge-qualify` requires --dll <Cadl.Autocad.Core.dll>".to_owned())?;
+    let qual = AccoreSupervisor::qualify_runtime(&accore, &dll).map_err(|err| err.to_string())?;
+    let json = serde_json::to_string_pretty(&qual)
+        .map_err(|err| format!("qualification serialization failed: {err}"))?;
     write_output(opts.out.as_ref(), &format!("{json}\n"))
 }
 

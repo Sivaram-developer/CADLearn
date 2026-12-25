@@ -35,6 +35,7 @@ pub use dto::{
 };
 pub use encoding::{DetectedEncoding, LineEndingStyle};
 pub use error::IngestError;
+pub use sha256::sha256_hex;
 
 /// Default maximum `.LOG` input size: 64 MiB.
 pub const DEFAULT_MAX_LOG_BYTES: u64 = 64 * 1024 * 1024;

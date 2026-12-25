@@ -26,14 +26,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadl-bridge"
+version = "0.1.0"
+dependencies = [
+ "cadl-ingest",
+ "cadl-trace",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cadl-cli"
 version = "0.1.0"
 dependencies = [
  "cadl-analysis",
+ "cadl-bridge",
  "cadl-docgen",
  "cadl-ingest",
  "cadl-log-parser",
  "cadl-reconstruct",
+ "cadl-trace",
  "serde_json",
 ]
 
@@ -76,6 +88,16 @@ dependencies = [
  "cadl-analysis",
  "cadl-ingest",
  "cadl-log-parser",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cadl-trace"
+version = "0.1.0"
+dependencies = [
+ "cadl-analysis",
+ "cadl-ingest",
  "serde",
  "serde_json",
 ]

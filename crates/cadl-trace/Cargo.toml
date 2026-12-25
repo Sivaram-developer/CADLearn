@@ -1,0 +1,20 @@
+# Licensed under the Apache License, Version 2.0 (see LICENSE).
+[package]
+name = "cadl-trace"
+description = "CADL live interaction trace contracts, append-only JSONL I/O, and deterministic state-delta replay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+cadl-analysis.workspace = true
+cadl-ingest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

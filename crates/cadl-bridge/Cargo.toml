@@ -1,0 +1,20 @@
+# Licensed under the Apache License, Version 2.0 (see LICENSE).
+[package]
+name = "cadl-bridge"
+description = "CADL isolated headless accoreconsole.exe supervisor, atomic NTFS job receipts, CLR guard, and read-only live trace reader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+cadl-ingest.workspace = true
+cadl-trace.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

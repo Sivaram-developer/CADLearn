@@ -188,3 +188,61 @@ fn cli_analyze_and_direct_dxf_correlation_work_end_to_end() {
     assert!(md.contains("Correlated with DXF geometry scene"));
     assert!(md.contains("[Geometry]"));
 }
+
+#[test]
+fn cli_trace_replay_and_bridge_qualify_work_offline() {
+    let out_dir = env::temp_dir().join(format!("cadl_cli_b_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_dir);
+    fs::create_dir_all(&out_dir).expect("create temp dir");
+
+    let trace_path = out_dir.join("events.jsonl");
+    let ev0 = serde_json::json!({
+        "schema": "cadl.trace.event",
+        "schema_version": "1.0.0",
+        "session_id": "cli_trace_01",
+        "seq": 0,
+        "nest_depth": 0,
+        "payload": {
+            "event_kind": "stage_marker",
+            "label": "setup"
+        }
+    });
+    fs::write(
+        &trace_path,
+        format!("{}\n", serde_json::to_string(&ev0).expect("ser")),
+    )
+    .expect("write trace");
+
+    let replay_out = Command::new(cadl_bin())
+        .args(["trace-replay", "--trace"])
+        .arg(&trace_path)
+        .output()
+        .expect("run cadl trace-replay");
+    assert!(
+        replay_out.status.success(),
+        "trace-replay failed: {}",
+        String::from_utf8_lossy(&replay_out.stderr)
+    );
+    let tl: serde_json::Value =
+        serde_json::from_slice(&replay_out.stdout).expect("valid timeline json");
+    assert_eq!(tl["session_id"], "cli_trace_01");
+    assert_eq!(tl["event_count"], 1);
+
+    let qual_out = Command::new(cadl_bin())
+        .args([
+            "bridge-qualify",
+            "--accore",
+            "C:\\missing\\accoreconsole.exe",
+            "--dll",
+            "C:\\missing\\Cadl.Autocad.Core.dll",
+        ])
+        .output()
+        .expect("run cadl bridge-qualify");
+    assert!(qual_out.status.success());
+    let qual: serde_json::Value =
+        serde_json::from_slice(&qual_out.stdout).expect("valid qualification json");
+    assert_eq!(qual["schema"], "cadl.bridge.qualification");
+    assert_eq!(qual["qualified"], false);
+
+    let _ = fs::remove_dir_all(&out_dir);
+}

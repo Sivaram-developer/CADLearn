@@ -8,6 +8,8 @@ members = [
     "crates/cadl-ingest",
     "crates/cadl-log-parser",
     "crates/cadl-analysis",
+    "crates/cadl-trace",
+    "crates/cadl-bridge",
     "crates/cadl-reconstruct",
     "crates/cadl-explainer",
     "crates/cadl-docgen",
@@ -32,6 +34,8 @@ civkit-drawing = { path = "crates/civkit-drawing" }
 cadl-ingest = { path = "crates/cadl-ingest" }
 cadl-log-parser = { path = "crates/cadl-log-parser" }
 cadl-analysis = { path = "crates/cadl-analysis" }
+cadl-trace = { path = "crates/cadl-trace" }
+cadl-bridge = { path = "crates/cadl-bridge" }
 cadl-reconstruct = { path = "crates/cadl-reconstruct" }
 cadl-docgen = { path = "crates/cadl-docgen" }
 serde = { version = "1", features = ["derive"] }

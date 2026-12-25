@@ -125,7 +125,7 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
 
 /// Computes the lowercase hex-encoded SHA-256 digest of `data`.
 #[must_use]
-pub(crate) fn sha256_hex(data: &[u8]) -> String {
+pub fn sha256_hex(data: &[u8]) -> String {
     let mut state: [u32; 8] = [
         0x6a09_e667,
         0xbb67_ae85,

@@ -13,6 +13,11 @@ Every layer boundary exposes versioned, self-describing JSON DTOs decoupled from
 | L3 | `cadl-analysis` | `cadl.analysis.feature_graph` | `1.0.0` | Slice A Implemented |
 | L3 | `cadl-analysis` | `cadl.analysis.defects` | `1.0.0` | Slice A Implemented |
 | L3 | `cadl-analysis` / CLI | `cadl.analysis.bundle` | `1.0.0` | Slice A Implemented |
+| Obs | `cadl-trace` | `cadl.trace.manifest` | `1.0.0` | Slice B Implemented |
+| Obs | `cadl-trace` | `cadl.trace.event` | `1.0.0` | Slice B Implemented |
+| IPC | `cadl-bridge` | `cadl.bridge.job` | `1.0.0` | Slice B Implemented |
+| IPC | `cadl-bridge` | `cadl.bridge.receipt` | `1.0.0` | Slice B Implemented |
+| IPC | `cadl-bridge` | `cadl.bridge.qualification` | `1.0.0` | Slice B Implemented |
 | L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.0.0` | Phase 1A Target |
 | L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.0.0` | Phase 1A Target |
 
@@ -50,5 +55,7 @@ pub trait DxfAnalyzer {
 - `cadl ingest --log <path> [--dxf <path>] [--out <json>]`
 - `cadl parse-log --log <path> [--allow-win1252] [--out <json>]`
 - `cadl analyze (--dxf <path> | --scene <scene.json>) [--feature-graph] [--defects] [--all] [--out <json>]`
+- `cadl trace-replay --trace <events.jsonl> [--at-seq <N>] [--out <json>]`
+- `cadl bridge-qualify --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> [--out <json>]`
 - `cadl reconstruct --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <json>]`
 - `cadl export-md --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <lesson.md>] [--lesson-json <lesson.json>]`

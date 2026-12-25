@@ -1,0 +1,137 @@
+// Licensed under the Apache License, Version 2.0.
+// Headless accoreconsole.exe command entry point using atomic claim -> receipt protocol.
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using Autodesk.AutoCAD.ApplicationServices;
+using Autodesk.AutoCAD.ApplicationServices.Core;
+using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.Runtime;
+
+namespace Cadl.Autocad.Core;
+
+public sealed class HeadlessJobRunner
+{
+    [CommandMethod("CADL_RUN_JOB", CommandFlags.Session)]
+    public void RunJob()
+    {
+        string? jobDir = Environment.GetEnvironmentVariable("CADL_JOB_DIR");
+        if (string.IsNullOrWhiteSpace(jobDir) || !Directory.Exists(jobDir))
+        {
+            return;
+        }
+
+        HeadlessJobDto? job = null;
+        string workerDllPath = Assembly.GetExecutingAssembly().Location;
+        string workerSha = File.Exists(workerDllPath)
+            ? AtomicProtocol.Sha256FileHex(workerDllPath)
+            : new string('0', 64);
+
+        try
+        {
+            job = AtomicProtocol.ClaimJob(jobDir);
+            string acadVersion = Application.GetSystemVariable("ACADVER")?.ToString() ?? "unknown";
+            int dbmod = Convert.ToInt32(Application.GetSystemVariable("DBMOD") ?? 0);
+
+            if (!string.Equals(job.ExpectedHostClr, CadlContracts.CurrentHostClr, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"Host CLR mismatch: expected '{job.ExpectedHostClr}', running '{CadlContracts.CurrentHostClr}'.");
+            }
+            if (!string.Equals(job.WorkerDllSha256, workerSha, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Worker DLL SHA-256 mismatch: expected '{job.WorkerDllSha256}', actual '{workerSha}'.");
+            }
+
+            string workingCopyPath = Path.Combine(jobDir, job.WorkingCopyFile);
+            string inputSha = AtomicProtocol.Sha256FileHex(workingCopyPath);
+            if (!string.Equals(job.InputDrawingSha256, inputSha, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Input drawing SHA-256 mismatch: expected '{job.InputDrawingSha256}', actual '{inputSha}'.");
+            }
+
+            Document doc = Application.DocumentManager.MdiActiveDocument
+                ?? throw new InvalidOperationException("No active document inside accoreconsole.exe.");
+            string outputPath = Path.Combine(jobDir, job.OutputFileName);
+
+            switch (job.Operation)
+            {
+                case "extract_scene":
+                {
+                    SortedDictionary<string, CanonicalEntityRecordDto> entities =
+                        CanonicalSerializer.SnapshotModelSpace(doc.Database);
+                    var scene = new Dictionary<string, object?>
+                    {
+                        ["schema"] = CadlContracts.GeometrySceneSchemaId,
+                        ["schema_version"] = CadlContracts.GeometrySceneSchemaVersion,
+                        ["backend"] = "autocad_core_console",
+                        ["acadver"] = acadVersion,
+                        ["units"] = new { status = "unknown", reason = "See INSUNITS in host header." },
+                        ["layers"] = Array.Empty<object>(),
+                        ["entities"] = new List<CanonicalEntityRecordDto>(entities.Values),
+                        ["blocks"] = Array.Empty<object>(),
+                        ["unsupported_entities"] = new Dictionary<string, int>(),
+                        ["diagnostics"] = Array.Empty<object>(),
+                    };
+                    byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(scene, AtomicProtocol.PrettyJsonOptions);
+                    AtomicProtocol.WriteSyncedBytes(outputPath, bytes);
+                    break;
+                }
+
+                case "convert_dwg_to_dxf":
+                {
+                    doc.Database.DxfOut(outputPath, 16, DwgVersion.AC1032);
+                    break;
+                }
+
+                case "execute_plan_steps":
+                    throw new NotSupportedException(
+                        "execute_plan_steps is deferred to Slice D (reverse-construction plan verification).");
+
+                default:
+                    throw new NotSupportedException($"Unsupported headless operation '{job.Operation}'.");
+            }
+
+            string outputSha = AtomicProtocol.Sha256FileHex(outputPath);
+            AtomicProtocol.WriteReceipt(jobDir, new JobReceiptDto
+            {
+                JobId = job.JobId,
+                Status = "done",
+                HostClr = CadlContracts.CurrentHostClr,
+                AutocadVersion = acadVersion,
+                WorkerDllSha256 = workerSha,
+                InputDrawingSha256 = inputSha,
+                Dbmod = dbmod,
+                OutputFileName = job.OutputFileName,
+                OutputSha256 = outputSha,
+            });
+        }
+        catch (System.Exception ex)
+        {
+            if (job is null)
+            {
+                return;
+            }
+            AtomicProtocol.WriteReceipt(jobDir, new JobReceiptDto
+            {
+                JobId = job.JobId,
+                Status = "failed",
+                HostClr = CadlContracts.CurrentHostClr,
+                AutocadVersion = Application.GetSystemVariable("ACADVER")?.ToString() ?? "unknown",
+                WorkerDllSha256 = workerSha,
+                InputDrawingSha256 = job.InputDrawingSha256,
+                Dbmod = Convert.ToInt32(Application.GetSystemVariable("DBMOD") ?? 0),
+                Error = new BridgeErrorDetailDto
+                {
+                    Code = "WORKER_EXCEPTION",
+                    Message = ex.Message,
+                },
+            });
+        }
+    }
+}
