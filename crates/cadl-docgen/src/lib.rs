@@ -86,6 +86,7 @@ pub fn build_lesson(process: &ReconstructedProcessDto, options: &LessonBuildOpti
         steps,
         gaps: process.gaps.clone(),
         limitations: process.limitations.clone(),
+        ambiguity_notes: process.ambiguity_notes.clone(),
     }
 }
 
@@ -129,6 +130,12 @@ fn build_lesson_step(display_order: usize, step: &ReconstructedStepDto) -> Lesso
         parameters,
         geometry_refs,
         caveats: step.notes.clone(),
+        rationale: step.rationale.clone(),
+        motif_id: step.motif_id.clone(),
+        variant_id: step.variant_id.clone(),
+        alternative_workflows: step.alternative_workflows.clone(),
+        pitfall_warnings: step.pitfall_warnings.clone(),
+        pattern_provenance: step.pattern_provenance.clone(),
     }
 }
 
@@ -672,7 +679,121 @@ fn extract_lesson_params(
                 });
             }
         }
-        TypedOperation::Trim { .. }
+        TypedOperation::Ucs {
+            origin,
+            angle_deg,
+            mode,
+        } => {
+            if let Some(m) = mode {
+                out.push(LessonParamDto {
+                    label: "Mode".to_owned(),
+                    value: m.clone(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+            if let Some(o) = origin {
+                out.push(LessonParamDto {
+                    label: "Origin".to_owned(),
+                    value: o.raw.clone(),
+                    line_number: Some(o.line_number),
+                    epistemic: o.epistemic,
+                });
+            }
+            if let Some(a) = angle_deg {
+                out.push(LessonParamDto {
+                    label: "Z-axis angle (deg)".to_owned(),
+                    value: a.raw.clone(),
+                    line_number: Some(a.line_number),
+                    epistemic: a.epistemic,
+                });
+            }
+        }
+        TypedOperation::Array {
+            mode,
+            count,
+            spacing,
+            angle_deg,
+            base_point,
+        } => {
+            out.push(LessonParamDto {
+                label: "Mode".to_owned(),
+                value: mode.clone(),
+                line_number: None,
+                epistemic: fallback_epistemic,
+            });
+            if let Some(c) = count {
+                out.push(LessonParamDto {
+                    label: "Count".to_owned(),
+                    value: c.to_string(),
+                    line_number: None,
+                    epistemic: fallback_epistemic,
+                });
+            }
+            if let Some(s) = spacing {
+                out.push(LessonParamDto {
+                    label: "Spacing / pitch".to_owned(),
+                    value: s.raw.clone(),
+                    line_number: Some(s.line_number),
+                    epistemic: s.epistemic,
+                });
+            }
+            if let Some(a) = angle_deg {
+                out.push(LessonParamDto {
+                    label: "Step angle (deg)".to_owned(),
+                    value: a.raw.clone(),
+                    line_number: Some(a.line_number),
+                    epistemic: a.epistemic,
+                });
+            }
+            if let Some(b) = base_point {
+                out.push(LessonParamDto {
+                    label: "Base / center".to_owned(),
+                    value: b.raw.clone(),
+                    line_number: Some(b.line_number),
+                    epistemic: b.epistemic,
+                });
+            }
+        }
+        TypedOperation::BlockInsert {
+            block_name,
+            position,
+            scale,
+            rotation_deg,
+        } => {
+            out.push(LessonParamDto {
+                label: "Block".to_owned(),
+                value: block_name.clone(),
+                line_number: None,
+                epistemic: fallback_epistemic,
+            });
+            if let Some(p) = position {
+                out.push(LessonParamDto {
+                    label: "Position".to_owned(),
+                    value: p.raw.clone(),
+                    line_number: Some(p.line_number),
+                    epistemic: p.epistemic,
+                });
+            }
+            if let Some(s) = scale {
+                out.push(LessonParamDto {
+                    label: "Scale".to_owned(),
+                    value: s.raw.clone(),
+                    line_number: Some(s.line_number),
+                    epistemic: s.epistemic,
+                });
+            }
+            if let Some(r) = rotation_deg {
+                out.push(LessonParamDto {
+                    label: "Rotation (deg)".to_owned(),
+                    value: r.raw.clone(),
+                    line_number: Some(r.line_number),
+                    epistemic: r.epistemic,
+                });
+            }
+        }
+        TypedOperation::Extend { .. }
+        | TypedOperation::Trim { .. }
         | TypedOperation::UndoOrRedo { .. }
         | TypedOperation::Erase { .. } => {}
     }

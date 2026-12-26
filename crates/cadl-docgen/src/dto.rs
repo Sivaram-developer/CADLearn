@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 /// Stable schema identifier for serialized editable lessons.
 pub const LESSON_SCHEMA_ID: &str = "cadl.docgen.lesson";
-/// Semantic version of [`LessonDto`].
-pub const LESSON_SCHEMA_VERSION: &str = "1.0.0";
+/// Semantic version of [`LessonDto`] (backward-compatible with `1.0.0` JSON).
+pub const LESSON_SCHEMA_VERSION: &str = "1.1.0";
 
 /// Single factual parameter row attached to a lesson step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +56,24 @@ pub struct LessonStepDto {
     pub geometry_refs: Vec<String>,
     /// Explicit caveats or uncertainty notes for this step.
     pub caveats: Vec<String>,
+    /// Factual rationale explaining why this operation is recommended (v1.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    /// Originating `cadl-knowledge` motif ID, if applicable (v1.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motif_id: Option<String>,
+    /// Originating `cadl-knowledge` workflow variant ID, if applicable (v1.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_id: Option<String>,
+    /// Alternative valid construction paths surfaced for this step (v1.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternative_workflows: Vec<String>,
+    /// Pitfall warnings linked from the Knowledge Base (v1.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pitfall_warnings: Vec<String>,
+    /// Provenance citations back to source knowledge recordings (v1.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pattern_provenance: Vec<String>,
 }
 
 /// Logical lesson section grouping one or more steps.
@@ -98,6 +116,9 @@ pub struct LessonDto {
     pub gaps: Vec<GapItemDto>,
     /// Explicit limitations and verification disclosures.
     pub limitations: Vec<String>,
+    /// Explicit ambiguity disclosures when multiple valid construction paths exist (v1.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambiguity_notes: Vec<String>,
 }
 
 impl LessonDto {

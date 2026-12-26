@@ -1,0 +1,25 @@
+# Licensed under the Apache License, Version 2.0 (see LICENSE).
+[package]
+name = "cadl-planner"
+description = "CADL deterministic, AI-free reverse-construction planner built on cadl-knowledge with 2D replay validation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+cadl-analysis.workspace = true
+cadl-knowledge.workspace = true
+cadl-log-parser.workspace = true
+cadl-reconstruct.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+cadl-docgen.workspace = true
+
+[lints]
+workspace = true

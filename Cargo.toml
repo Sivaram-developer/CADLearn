@@ -12,6 +12,7 @@ members = [
     "crates/cadl-bridge",
     "crates/cadl-knowledge",
     "crates/cadl-reconstruct",
+    "crates/cadl-planner",
     "crates/cadl-explainer",
     "crates/cadl-docgen",
     "crates/cadl-cli",
@@ -39,6 +40,7 @@ cadl-trace = { path = "crates/cadl-trace" }
 cadl-bridge = { path = "crates/cadl-bridge" }
 cadl-knowledge = { path = "crates/cadl-knowledge" }
 cadl-reconstruct = { path = "crates/cadl-reconstruct" }
+cadl-planner = { path = "crates/cadl-planner" }
 cadl-docgen = { path = "crates/cadl-docgen" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

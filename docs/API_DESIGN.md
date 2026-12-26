@@ -20,8 +20,9 @@ Every layer boundary exposes versioned, self-describing JSON DTOs decoupled from
 | IPC | `cadl-bridge` | `cadl.bridge.qualification` | `1.0.0` | Slice B Implemented |
 | Know | `cadl-knowledge` | `cadl.knowledge.kb` | `1.0.0` | Slice C Implemented |
 | Know | `cadl-knowledge` | `cadl.knowledge.feedback` | `1.0.0` | Slice C Implemented |
-| L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.0.0` | Phase 1A Target |
-| L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.0.0` | Phase 1A Target |
+| Plan | `cadl-planner` | `cadl.planner.result` | `1.0.0` | Slice D Implemented |
+| L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.1.0` | Slice D Implemented (backward-compatible with `1.0.0` JSON) |
+| L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.1.0` | Slice D Implemented (backward-compatible with `1.0.0` JSON) |
 
 ## 2. Versioning Policy
 
@@ -61,5 +62,7 @@ pub trait DxfAnalyzer {
 - `cadl bridge-qualify --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> [--out <json>]`
 - `cadl kb-build --exercises <dir> [--feedback <feedback.json>] [--out <kb.json>]`
 - `cadl feedback --kb <kb.json> --ledger <feedback.json> [--out <kb.json>]`
+- `cadl plan (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--out <plan.json>]`
+- `cadl teach (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--title <title>] [--out <lesson.md>] [--lesson-json <lesson.json>]`
 - `cadl reconstruct --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <json>]`
 - `cadl export-md --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <lesson.md>] [--lesson-json <lesson.json>]`

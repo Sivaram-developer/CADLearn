@@ -45,6 +45,7 @@ dependencies = [
  "cadl-ingest",
  "cadl-knowledge",
  "cadl-log-parser",
+ "cadl-planner",
  "cadl-reconstruct",
  "cadl-trace",
  "serde_json",
@@ -89,6 +90,19 @@ name = "cadl-log-parser"
 version = "0.1.0"
 dependencies = [
  "cadl-ingest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cadl-planner"
+version = "0.1.0"
+dependencies = [
+ "cadl-analysis",
+ "cadl-docgen",
+ "cadl-knowledge",
+ "cadl-log-parser",
+ "cadl-reconstruct",
  "serde",
  "serde_json",
 ]

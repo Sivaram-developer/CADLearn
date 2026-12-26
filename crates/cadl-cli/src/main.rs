@@ -17,10 +17,11 @@ use cadl_ingest::{
     IngestOptions, SessionRequest, ingest_dxf_file, ingest_log_file, ingest_session_with_assets,
 };
 use cadl_knowledge::{
-    apply_feedback_to_kb, canonical_json_pretty, compile_knowledge_base, load_exercises_from_dir,
-    read_feedback_ledger, read_knowledge_base,
+    KnowledgeBaseDto, apply_feedback_to_kb, canonical_json_pretty, compile_knowledge_base,
+    load_exercises_from_dir, read_feedback_ledger, read_knowledge_base,
 };
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingested_log};
+use cadl_planner::{PlanOptions, plan_construction};
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
 use cadl_trace::{TraceTimeline, read_trace_jsonl};
 
@@ -38,6 +39,8 @@ USAGE:
   cadl bridge-qualify --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> [--out <json>]
   cadl kb-build --exercises <dir> [--feedback <feedback.json>] [--out <kb.json>]
   cadl feedback --kb <kb.json> --ledger <feedback.json> [--out <kb.json>]
+  cadl plan (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--out <plan.json>]
+  cadl teach (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--title <title>] [--out <lesson.md>] [--lesson-json <lesson.json>]
   cadl reconstruct --log <path> [--dxf <path> | --scene <scene.json>] [--allow-win1252] [--no-filter] [--out <json>]
   cadl export-md --log <path> [--dxf <path> | --scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <lesson.md>] [--lesson-json <lesson.json>]
   cadl --help | --version
@@ -76,6 +79,8 @@ fn run(args: &[String]) -> Result<(), String> {
         "bridge-qualify" => cmd_bridge_qualify(&args[1..]),
         "kb-build" => cmd_kb_build(&args[1..]),
         "feedback" => cmd_feedback(&args[1..]),
+        "plan" => cmd_plan(&args[1..]),
+        "teach" => cmd_teach(&args[1..]),
         "reconstruct" => cmd_reconstruct(&args[1..]),
         "export-md" => cmd_export_md(&args[1..]),
         other => Err(format!(
@@ -355,6 +360,54 @@ fn cmd_feedback(args: &[String]) -> Result<(), String> {
     apply_feedback_to_kb(&mut kb, &ledger).map_err(|err| err.to_string())?;
     let json = canonical_json_pretty(&kb).map_err(|err| err.to_string())?;
     write_output(opts.out.as_ref(), &json)
+}
+
+fn load_optional_kb(path: Option<&Path>) -> Result<KnowledgeBaseDto, String> {
+    match path {
+        Some(p) => read_knowledge_base(p).map_err(|err| err.to_string()),
+        None => Ok(KnowledgeBaseDto::empty()),
+    }
+}
+
+fn cmd_plan(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let scene = resolve_optional_scene(&opts)?.ok_or_else(|| {
+        "`cadl plan` requires either --dxf <path> or --scene <scene.json>".to_owned()
+    })?;
+    let kb = load_optional_kb(opts.kb.as_deref())?;
+    let plan_set = plan_construction(&scene, &kb, &PlanOptions::default());
+    let json = canonical_json_pretty(&plan_set).map_err(|err| err.to_string())?;
+    write_output(opts.out.as_ref(), &json)
+}
+
+fn cmd_teach(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let scene = resolve_optional_scene(&opts)?.ok_or_else(|| {
+        "`cadl teach` requires either --dxf <path> or --scene <scene.json>".to_owned()
+    })?;
+    let kb = load_optional_kb(opts.kb.as_deref())?;
+    let plan_set = plan_construction(&scene, &kb, &PlanOptions::default());
+    let process = plan_set.to_reconstructed_process(None);
+    let default_title = scene
+        .source
+        .as_ref()
+        .map(|s| format!("Synthetic Construction Guide: {}", s.file_name));
+    let lesson = build_lesson(
+        &process,
+        &LessonBuildOptions {
+            title: opts.title.or(default_title),
+            subtitle: Some(
+                "Deterministic reverse-construction guide grounded in geometry & cadl.knowledge.kb (not claimed historical)."
+                    .to_owned(),
+            ),
+        },
+    );
+    if let Some(json_path) = opts.lesson_json.as_ref() {
+        let json = canonical_json_pretty(&lesson).map_err(|err| err.to_string())?;
+        write_output(Some(json_path), &json)?;
+    }
+    let md = render_markdown(&lesson, &MarkdownOptions::default());
+    write_output(opts.out.as_ref(), &md)
 }
 
 fn cmd_reconstruct(args: &[String]) -> Result<(), String> {

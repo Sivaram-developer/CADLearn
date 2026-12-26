@@ -35,7 +35,7 @@ fn cli_reconstruct_and_export_md_succeed_end_to_end() {
     let rec_json: serde_json::Value =
         serde_json::from_slice(&rec_out.stdout).expect("valid reconstruct json");
     assert_eq!(rec_json["schema"], "cadl.reconstruct.process");
-    assert_eq!(rec_json["schema_version"], "1.0.0");
+    assert_eq!(rec_json["schema_version"], "1.1.0");
 
     // 2. export-md -> Markdown file + Lesson JSON file
     let md_path = out_dir.join("lesson.md");
@@ -355,4 +355,41 @@ fn cli_kb_build_and_feedback_produce_byte_identical_kb() {
     );
 
     let _ = fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn cli_plan_and_teach_work_end_to_end_on_real_s01_dxf() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let s01_dxf = root.join("tests/fixtures/sessions/s01_autocad2027_2d_plate/drawing.dxf");
+
+    let plan_out = Command::new(cadl_bin())
+        .args(["plan", "--dxf"])
+        .arg(&s01_dxf)
+        .output()
+        .expect("run cadl plan");
+    assert!(
+        plan_out.status.success(),
+        "plan failed: {}",
+        String::from_utf8_lossy(&plan_out.stderr)
+    );
+    let plan_json: serde_json::Value =
+        serde_json::from_slice(&plan_out.stdout).expect("valid plan json");
+    assert_eq!(plan_json["schema"], "cadl.planner.result");
+    assert!(plan_json["plans"].as_array().is_some_and(|a| !a.is_empty()));
+    assert_eq!(plan_json["plans"][0]["is_historical"], false);
+
+    let teach_out = Command::new(cadl_bin())
+        .args(["teach", "--dxf"])
+        .arg(&s01_dxf)
+        .output()
+        .expect("run cadl teach");
+    assert!(
+        teach_out.status.success(),
+        "teach failed: {}",
+        String::from_utf8_lossy(&teach_out.stderr)
+    );
+    let md = String::from_utf8_lossy(&teach_out.stdout);
+    assert!(md.contains("Synthetic Construction Guide: drawing.dxf"));
+    assert!(md.contains("**Why This Step:**"));
+    assert!(md.contains("Source DXF"));
 }
