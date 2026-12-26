@@ -11,7 +11,7 @@ CADLearn follows a three-phase roadmap governed by *Evidence-Gated Development* 
 | **M2 — Real AutoCAD Calibration & CivKit Plug-in** | Phase 1B | All 5 real AutoCAD 2027 (`R26.0`) `.LOG` + `.DXF` benchmarks (`s01–s05`) captured & verified (`s01` 11/11, `s03` 10/10, `s04` GUI circle gap, `s05` `NOTACOMMAND` + pre-existing `RECTANG`, `s02` mod/undo gaps); CivKit `101 Embedded Object` `MTEXT` bug fixed; `GeometrySceneDto` `1.1.0` & `ReconstructedProcessDto` `1.1.0`; extractors split by category | Verified |
 | **M3 — AI Strategy Gate** | End of Phase 1 | Evidence-based choice between (a) packed local AI, (b) external agent/MCP integration, or (c) pure deterministic mode | Decided: Pure deterministic (no AI) for now; `cadl-explainer` & JSON DTOs remain open for future MCP or local model |
 | **M4 — Desktop Application** | Phase 2 | Separate Tauri 2 workspace (`apps/desktop/`) stabilized for real-world use (`.lesson.json` resume, edit preservation across filters, unsaved-changes guard, search, section editing, resizable splitters, local prefs, screenshot attachments, real SVG arc/hatch contours, strict `sandbox=""`, scoped print CSS) & live `/unslop` Light Drafting-Paper UI verified | Verified |
-| **M5 — AutoCAD Guided Coach Plugin** | Phase 3 | Thin AutoCAD .NET (`net10.0`, C#) `PaletteSet` (`integrations/autocad/`) talking to local Rust engine for live step-by-step student coaching | Planned |
+| **M5 — AutoCAD Guided Coach Plugin** | Phase 3 | Thin AutoCAD .NET (`net10.0-windows`, C#) `PaletteSet` (`integrations/autocad/`) talking to local Rust engine (`cadl coach-stdio`) for live step-by-step read-only coaching | Implemented (Rust replay engine + stdio IPC + thin C# plugin; in-host `NETLOAD` checklist pending AutoCAD host) |
 
 ---
 

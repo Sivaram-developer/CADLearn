@@ -342,12 +342,12 @@ fn ingests_real_autocad_2027_paired_session_fixture_verbatim() {
     let dxf_meta = session.dxf_drawing().expect("dxf present").metadata();
     assert_eq!(
         log_meta.sha256,
-        "193230b120683eea592886241abf5a30d0cc82e566317dfb02d2fb79e40bb45e"
+        "7b5c2c00e3d97c373a07a036a059ccd14f309224f4b65b5101af0bc1c64ad8c2"
     );
     assert_eq!(
         dxf_meta.sha256,
-        "17eb644c4de4383ecd21ed46dba9c1ac571126f4ec2a6a20575a7d75fd641b27"
+        "16e4281e412aa4a433b41c8cd60298557b220c3fa3eb2a0f02265d4a391cbaad"
     );
-    assert_eq!(log_meta.byte_len, 10_847);
-    assert_eq!(dxf_meta.byte_len, 127_722);
+    assert_eq!(log_meta.byte_len, 10_771);
+    assert_eq!(dxf_meta.byte_len, 127_738);
 }

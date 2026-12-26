@@ -7,7 +7,8 @@ use cadl_analysis::{CivKitDxfAnalyzer, DxfAnalyzer};
 use cadl_ingest::{IngestOptions, ingest_dxf_bytes};
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_command_log};
 use cadl_reconstruct::{
-    EpistemicTag, ReconstructOptions, StepLifecycle, TypedOperation, reconstruct_process,
+    EpistemicTag, MatchConfidence, ReconstructOptions, StepLifecycle, StepMatchStatus,
+    TypedOperation, reconstruct_process,
 };
 
 fn run_pair(
@@ -49,6 +50,28 @@ fn s02_modify_undo_recovery_reports_honest_modification_and_undo_gaps() {
         include_bytes!("../../../tests/fixtures/sessions/s02_modify_undo_recovery/drawing.dxf");
     let (process, scene) = run_pair("s02", log, dxf);
     assert!(process.autocad_verified);
+    assert!(!process.verification.tested_versions.is_empty());
+    assert!(!process.verification.untested_target_versions.is_empty());
+    assert!(
+        process
+            .steps
+            .iter()
+            .filter(|s| s.lifecycle == StepLifecycle::Active
+                && matches!(
+                    s.operation,
+                    TypedOperation::Offset { .. }
+                        | TypedOperation::Trim { .. }
+                        | TypedOperation::Extend { .. }
+                        | TypedOperation::Fillet { .. }
+                        | TypedOperation::Chamfer { .. }
+                        | TypedOperation::Copy { .. }
+                        | TypedOperation::Move { .. }
+                        | TypedOperation::Mirror { .. }
+                        | TypedOperation::Rotate { .. }
+                        | TypedOperation::Erase { .. }
+                ))
+            .all(|s| s.match_status == StepMatchStatus::Unverified)
+    );
     assert!(!scene.entities.is_empty());
     assert!(
         process
@@ -104,6 +127,11 @@ fn s03_layers_hatch_dims_matches_all_ten_entities_including_associative_hatches(
     assert_eq!(hatch_steps.len(), 2);
     for hs in hatch_steps {
         assert_eq!(hs.geometry_matches.len(), 1);
+        assert_eq!(hs.match_status, StepMatchStatus::Confirmed);
+        assert_eq!(
+            hs.geometry_matches[0].match_confidence,
+            MatchConfidence::High
+        );
         assert_eq!(
             hs.geometry_matches[0].confidence,
             EpistemicTag::EstablishedGeometry

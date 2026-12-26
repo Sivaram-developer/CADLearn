@@ -12,6 +12,7 @@ publish.workspace = true
 
 [dependencies]
 cadl-analysis.workspace = true
+cadl-explainer.workspace = true
 cadl-log-parser.workspace = true
 cadl-reconstruct.workspace = true
 serde.workspace = true

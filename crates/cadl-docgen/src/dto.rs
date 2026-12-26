@@ -4,15 +4,55 @@
 //! is kept distinct from instructor-editable presentation fields (`instructor_note`, `visible`,
 //! `display_order`, `title`).
 
+use std::collections::BTreeMap;
+
 use cadl_analysis::SourceDxfDto;
-use cadl_log_parser::SourceLogDto;
-use cadl_reconstruct::{EpistemicTag, GapItemDto, GeometryCorrelationStatus, StepLifecycle};
+use cadl_explainer::StepExplanationDto;
+use cadl_log_parser::{SourceLogDto, VerificationStatusDto};
+use cadl_reconstruct::{
+    EpistemicTag, GapItemDto, GeometryCorrelationStatus, StepLifecycle, StepMatchStatus,
+};
 use serde::{Deserialize, Serialize};
 
 /// Stable schema identifier for serialized editable lessons.
 pub const LESSON_SCHEMA_ID: &str = "cadl.docgen.lesson";
 /// Semantic version of [`LessonDto`].
-pub const LESSON_SCHEMA_VERSION: &str = "1.1.0";
+pub const LESSON_SCHEMA_VERSION: &str = "1.2.0";
+
+/// Stable schema identifier for reusable instructor lesson templates.
+pub const TEMPLATE_SCHEMA_ID: &str = "cadl.docgen.template";
+/// Semantic version of [`LessonTemplateDto`].
+pub const TEMPLATE_SCHEMA_VERSION: &str = "1.0.0";
+
+/// Reusable lesson boilerplate and annotation snippets (strictly free of session provenance).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LessonTemplateDto {
+    /// Template schema identifier (`cadl.docgen.template`).
+    pub schema: String,
+    /// Template schema version (`1.0.0`).
+    pub schema_version: String,
+    /// Human-readable template name.
+    pub name: String,
+    /// Default subtitle applied to matching lessons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_subtitle: Option<String>,
+    /// Mapping from `section_id` to preferred display heading.
+    #[serde(default)]
+    pub section_title_overrides: BTreeMap<String, String>,
+    /// Reusable instructor note snippets available for one-click insertion.
+    #[serde(default)]
+    pub annotation_snippets: Vec<String>,
+    /// Default badge export preference.
+    #[serde(default = "default_true")]
+    pub default_show_badges: bool,
+    /// Default appendix export preference.
+    #[serde(default = "default_true")]
+    pub default_include_appendix: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
 
 /// Optional image screenshot attached to a lesson step for offline HTML/JSON portability.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +110,18 @@ pub struct LessonStepDto {
     pub parameters: Vec<LessonParamDto>,
     /// Matched DXF geometry descriptions when geometry correlation ran.
     pub geometry_refs: Vec<String>,
+    /// Granular correlation outcome carried from Layer 4.
+    #[serde(default)]
+    pub match_status: StepMatchStatus,
+    /// Candidate DXF handles retained when `match_status` is `Ambiguous`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidate_handles: Vec<String>,
+    /// Explicit rationale for match, ambiguity, or lack of verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_explanation: Option<String>,
+    /// Optional verified Layer 5 explanation overlay (never overwrites `auto_summary`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<StepExplanationDto>,
     /// Explicit caveats or uncertainty notes for this step.
     pub caveats: Vec<String>,
     /// Optional instructor-attached screenshot images (PNG/JPEG data URLs).
@@ -101,7 +153,10 @@ pub struct LessonDto {
     pub title: String,
     /// Optional editable subtitle or learning objective.
     pub subtitle: Option<String>,
-    /// Whether upstream command-log parsing was verified on genuine AutoCAD captures.
+    /// Per-version verification status distinguishing tested captures from target compatibility.
+    #[serde(default)]
+    pub verification: VerificationStatusDto,
+    /// Legacy alias retained for `1.0.0`/`1.1.0` consumers; `true` iff `verification.is_verified()`.
     pub autocad_verified: bool,
     /// Whether DXF geometry was correlated.
     pub geometry_correlation_status: GeometryCorrelationStatus,

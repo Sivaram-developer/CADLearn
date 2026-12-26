@@ -5,7 +5,9 @@
 
 use cadl_log_parser::{ParsedLogDto, RecordKind};
 
-use crate::dto::{EpistemicTag, GapItemDto, ReconstructedStepDto, StepLifecycle, TypedOperation};
+use crate::dto::{
+    EpistemicTag, GapItemDto, ReconstructedStepDto, StepLifecycle, StepMatchStatus, TypedOperation,
+};
 
 /// Applies conservative `UNDO`/`REDO`/`OOPS` tracking over ordered steps and records any gaps.
 pub(crate) fn apply_undo_tracking(
@@ -72,6 +74,38 @@ pub(crate) fn apply_undo_tracking(
                 let mut undone = 0usize;
                 while undone < requested {
                     if let Some(target_idx) = active_undoable_indices.pop() {
+                        let echo_mismatch = match &echoed_undo_cmd {
+                            Some(echo) if is_single_command_echo(echo) => !steps[target_idx]
+                                .normalized_command
+                                .as_deref()
+                                .is_some_and(|c| c.eq_ignore_ascii_case(echo)),
+                            _ => false,
+                        };
+                        if echo_mismatch && requested == 1 {
+                            let echo_text = echoed_undo_cmd.as_deref().unwrap_or("");
+                            let target_id = steps[target_idx].step_id.clone();
+                            steps[target_idx].match_status = StepMatchStatus::Ambiguous;
+                            steps[target_idx].match_explanation = Some(format!(
+                                "UNDO {step_id} echoed '{echo_text}', which disagrees with '{target_id}'; reversal was not forced."
+                            ));
+                            steps[target_idx].notes.push(format!(
+                                "Ambiguous reversal: {step_id} (lines {line_start}..={line_end}) echoed '{echo_text}', disagreeing with this command."
+                            ));
+                            gaps.push(GapItemDto {
+                                code: "UNDO_ECHO_MISMATCH".to_owned(),
+                                epistemic: EpistemicTag::Unknown,
+                                message: format!(
+                                    "UNDO '{step_id}' (lines {line_start}..={line_end}) echoed '{echo_text}', which disagrees with candidate target '{target_id}' ({:?}); preserving both steps without forcing reversal.",
+                                    steps[target_idx].normalized_command
+                                ),
+                                line_start: Some(line_start),
+                                line_end: Some(line_end),
+                                entity_handle: None,
+                            });
+                            // Restore candidate so downstream UNDOs still reflect preserved ambiguity.
+                            active_undoable_indices.push(target_idx);
+                            break;
+                        }
                         steps[target_idx].lifecycle = StepLifecycle::SupersededByUndo;
                         steps[target_idx].superseded_by_step_id = Some(step_id.clone());
                         let note = match &echoed_undo_cmd {
@@ -107,6 +141,34 @@ pub(crate) fn apply_undo_tracking(
                 }
             }
             "REDO" | "OOPS" => {
+                let candidate_ref = steps[..idx].iter().rev().find(|prior| {
+                    if cmd == "REDO" {
+                        matches!(
+                            &prior.operation,
+                            TypedOperation::UndoOrRedo { command, .. } if command == "UNDO"
+                        )
+                    } else {
+                        matches!(&prior.operation, TypedOperation::Erase { .. })
+                    }
+                });
+                let paired_note = candidate_ref.map(|p| {
+                    format!(
+                        "Likely refers to prior {} step '{}' (lines {}..={}); state restoration remains unverified without checkpoint DXFs.",
+                        if cmd == "REDO" { "UNDO" } else { "ERASE" },
+                        p.step_id,
+                        p.line_start,
+                        p.line_end
+                    )
+                });
+                steps[idx].match_status = StepMatchStatus::Unverified;
+                steps[idx].match_explanation = paired_note.clone().or_else(|| {
+                    Some(format!(
+                        "{cmd} cannot prove exact restored entities from command log alone."
+                    ))
+                });
+                if let Some(n) = paired_note {
+                    steps[idx].notes.push(n);
+                }
                 gaps.push(GapItemDto {
                     code: format!("{cmd}_STATE_UNCERTAIN"),
                     epistemic: EpistemicTag::Unknown,
@@ -121,4 +183,12 @@ pub(crate) fn apply_undo_tracking(
             _ => {}
         }
     }
+}
+
+fn is_single_command_echo(echo: &str) -> bool {
+    let t = echo.trim();
+    !t.is_empty()
+        && !t.contains(char::is_whitespace)
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }

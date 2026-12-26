@@ -35,7 +35,7 @@ fn cli_reconstruct_and_export_md_succeed_end_to_end() {
     let rec_json: serde_json::Value =
         serde_json::from_slice(&rec_out.stdout).expect("valid reconstruct json");
     assert_eq!(rec_json["schema"], "cadl.reconstruct.process");
-    assert_eq!(rec_json["schema_version"], "1.1.0");
+    assert_eq!(rec_json["schema_version"], "1.2.0");
 
     // 2. export-md -> Markdown file + Lesson JSON file
     let md_path = out_dir.join("lesson.md");

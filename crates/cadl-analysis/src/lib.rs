@@ -17,6 +17,7 @@
 
 mod bbox;
 mod civkit;
+pub mod diff;
 pub mod dto;
 
 use std::fmt;
@@ -24,6 +25,7 @@ use std::fmt;
 use cadl_ingest::IngestedDxf;
 
 pub use civkit::CivKitDxfAnalyzer;
+pub use diff::{DiffEntityEntryDto, SceneDiffDto, diff_dxf_scenes};
 
 pub use dto::{
     AnalysisDiagnosticDto, AnalysisDiagnosticSeverity, BBox2Dto, BlockSummaryDto, EntitySummaryDto,

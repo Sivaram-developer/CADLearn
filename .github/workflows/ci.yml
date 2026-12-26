@@ -13,6 +13,19 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  hygiene-check:
+    name: Hygiene (privacy & boundaries)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check fixture privacy and manifest SHA-256 hashes
+        run: python3 scripts/check_fixture_privacy.py
+
+      - name: Check crate dependency boundaries
+        run: python3 scripts/check_boundaries.py
+
   rust-check:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

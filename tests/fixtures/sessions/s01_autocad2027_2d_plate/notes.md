@@ -2,7 +2,7 @@
 
 - **Captured:** 2026-12-25 in **Autodesk AutoCAD 2027 (`R26.0`, English, Windows x64)** from clean `acadiso.dwt` template (`$INSUNITS = 4` mm, `$MEASUREMENT = 1` metric).
 - **Exported DXF:** `AC1032` (AutoCAD 2018 ASCII DXF), 16 decimal places of precision, `$DWGCODEPAGE = ANSI_1252`.
-- **Byte-exact preservation:** Both `session.log` (10,847 bytes) and `drawing.dxf` (127,722 bytes) are unmodified raw AutoCAD 2027 outputs.
+- **Privacy-scrubbed preservation:** Both `session.log` (10,771 bytes) and `drawing.dxf` (127,738 bytes) retain exact AutoCAD 2027 structure, coordinates, handles, and line terminators; local user paths (`LOGFILENAME`, DWG source path) and `$LASTSAVEDBY` were replaced with neutral placeholders via `scripts/sanitize_session.py`.
 
 ## Commands Exercised
 1. `LIMITS` (`0,0` to `420,297`)

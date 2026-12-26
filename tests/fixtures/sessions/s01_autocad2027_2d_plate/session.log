@@ -7,7 +7,7 @@ Command: LOGFILEON
 
 Command: LOGFILENAME
 
-LOGFILENAME = "C:\Users\SIVARAM\AppData\Local\Autodesk\AutoCAD 2027\R26.0\enu\cadl_s01_autocad2027_12b5b3e26.log" (read only)
+LOGFILENAME = "C:\CADLearnFixtures\logs\cadl_s01_autocad2027_12b5b3e26.log" (read only)
 Command: LIMITS
 
 Reset Model space limits:
@@ -298,5 +298,5 @@ Specify corner of window, enter a scale factor (nX or nXP), or
 
 Command: LOGFILENAME
 
-LOGFILENAME = "C:\Users\SIVARAM\AppData\Local\Autodesk\AutoCAD 2027\R26.0\enu\cadl_s01_autocad2027_12b5b3e26.log" (read only)
+LOGFILENAME = "C:\CADLearnFixtures\logs\cadl_s01_autocad2027_12b5b3e26.log" (read only)
 Command: LOGFILEOFF

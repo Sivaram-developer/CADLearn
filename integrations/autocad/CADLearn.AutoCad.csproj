@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>CADLearn.AutoCad</RootNamespace>
+    <AssemblyName>CADLearn.AutoCad</AssemblyName>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AutoCadDir Condition="'$(AutoCadDir)' == ''"></AutoCadDir>
+  </PropertyGroup>
+
+  <!--
+    When AutoCadDir points at an AutoCAD 2024-2027 installation containing acmgd.dll,
+    acdbmgd.dll, and accoremgd.dll, enable the live PaletteSet + event-hook adapter.
+    Without AutoCadDir, the pure protocol and stdio IPC client still build cleanly.
+  -->
+  <PropertyGroup Condition="'$(AutoCadDir)' != '' And Exists('$(AutoCadDir)\acmgd.dll') And Exists('$(AutoCadDir)\acdbmgd.dll') And Exists('$(AutoCadDir)\accoremgd.dll')">
+    <DefineConstants>$(DefineConstants);AUTOCAD_SDK</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="$(DefineConstants.Contains('AUTOCAD_SDK'))">
+    <Reference Include="acmgd">
+      <HintPath>$(AutoCadDir)\acmgd.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="acdbmgd">
+      <HintPath>$(AutoCadDir)\acdbmgd.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="accoremgd">
+      <HintPath>$(AutoCadDir)\accoremgd.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

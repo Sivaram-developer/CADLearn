@@ -12,16 +12,78 @@ use crate::{CommandOutcome, DiagnosticSeverity, EvidenceStatus, RecordKind};
 /// Stable schema identifier for serialized parsed command-log transcripts.
 pub const PARSER_SCHEMA_ID: &str = "cadl.log_parser.transcript";
 /// Semantic version of [`ParsedLogDto`].
-pub const PARSER_SCHEMA_VERSION: &str = "1.0.0";
+pub const PARSER_SCHEMA_VERSION: &str = "1.2.0";
+
+fn default_cad_family() -> String {
+    "autocad".to_owned()
+}
+
+/// Per-version verification status separating tested releases from broader target compatibility.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerificationStatusDto {
+    /// Releases backed by passing golden captures (e.g. `["AutoCAD 2027 (R26.0)"]`).
+    #[serde(default)]
+    pub tested_versions: Vec<String>,
+    /// Broader target releases not yet backed by real captures (e.g. `["AutoCAD 2024–2026"]`).
+    #[serde(default)]
+    pub untested_target_versions: Vec<String>,
+    /// Fixture IDs backing `tested_versions`.
+    #[serde(default)]
+    pub fixture_ids: Vec<String>,
+    /// Capture environment notes (GUI vs headless console, OS, locale).
+    #[serde(default)]
+    pub capture_notes: String,
+}
+
+impl VerificationStatusDto {
+    /// Baseline verification metadata for the privacy-scrubbed AutoCAD 2027 `s01`–`s05` captures.
+    #[must_use]
+    pub fn autocad_2027_baseline() -> Self {
+        Self {
+            tested_versions: vec!["AutoCAD 2027 (R26.0, Windows, English)".to_owned()],
+            untested_target_versions: vec![
+                "AutoCAD 2024".to_owned(),
+                "AutoCAD 2025".to_owned(),
+                "AutoCAD 2026".to_owned(),
+            ],
+            fixture_ids: vec![
+                "s01_autocad2027_2d_plate".to_owned(),
+                "s02_modify_undo_recovery".to_owned(),
+                "s03_layers_hatch_dims".to_owned(),
+                "s04_blocks_and_gui_gaps".to_owned(),
+                "s05_edge_cases_multiline".to_owned(),
+            ],
+            capture_notes: "Calibrated on s01/s04 desktop GUI (acad.exe) and s02/s03/s05 accoreconsole.exe captures; AutoCAD 2024–2026 captures pending.".to_owned(),
+        }
+    }
+
+    /// Returns an explicitly unverified status (safe default for legacy JSON or new parsers).
+    #[must_use]
+    pub fn unverified() -> Self {
+        Self::default()
+    }
+
+    /// Returns `true` when at least one release has passing golden capture evidence.
+    #[must_use]
+    pub fn is_verified(&self) -> bool {
+        !self.tested_versions.is_empty()
+    }
+}
 
 /// Versioned JSON output emitted by `cadl-log-parser`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParsedLogDto {
     /// Contract schema identifier (`cadl.log_parser.transcript`).
     pub schema: String,
-    /// Contract schema version (`1.0.0`).
+    /// Contract schema version (`1.2.0`).
     pub schema_version: String,
-    /// Whether parser rules have been verified against genuine AutoCAD 2027 `.LOG` captures.
+    /// CAD family identifier produced by the [`crate::CommandLogParser`] adapter (e.g. `"autocad"`).
+    #[serde(default = "default_cad_family")]
+    pub cad_family: String,
+    /// Per-version verification status separating tested captures from target compatibility claims.
+    #[serde(default)]
+    pub verification: VerificationStatusDto,
+    /// Legacy alias retained for `1.0.0`/`1.1.0` consumers; `true` iff `verification.is_verified()`.
     pub autocad_2027_verified: bool,
     /// Explicit assumptions relied on by this parser version.
     pub format_assumptions: Vec<String>,

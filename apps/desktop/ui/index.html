@@ -28,6 +28,8 @@
       </div>
 
       <div class="toolbar-group" role="group" aria-label="Export controls">
+        <button id="btn-toggle-left" class="btn-xs" type="button" title="Toggle session sidebar (Ctrl+[)">Left</button>
+        <button id="btn-toggle-right" class="btn-xs" type="button" title="Toggle inspector (Ctrl+])">Right</button>
         <button id="btn-export-json" class="btn" type="button" disabled title="Save editable Lesson IR (Ctrl+S)">
           <span>Save IR</span>
           <kbd class="keycap">Ctrl+S</kbd>
@@ -58,8 +60,13 @@
             <dt>DXF</dt><dd id="meta-dxf" class="muted">None</dd>
             <dt>Units</dt><dd id="meta-units" class="muted">—</dd>
             <dt>Correlation</dt><dd id="meta-corr" class="muted">—</dd>
-            <dt>Calibration</dt><dd id="meta-verified" class="muted">—</dd>
+            <dt>Tested</dt><dd id="meta-verified" class="muted">—</dd>
+            <dt>Untested</dt><dd id="meta-untested" class="muted">—</dd>
           </dl>
+          <div class="template-row">
+            <button id="btn-apply-template" class="btn-xs" type="button" disabled>Apply template</button>
+            <button id="btn-save-template" class="btn-xs" type="button" disabled>Save template</button>
+          </div>
         </section>
 
         <section class="panel">
@@ -168,14 +175,17 @@
             <span id="svg-info" class="mono-meta">No DXF attached</span>
             <div class="zoom-controls">
               <button id="btn-zoom-out" class="btn-xs" type="button" aria-label="Zoom out">−</button>
-              <button id="btn-zoom-fit" class="btn-xs" type="button">Fit</button>
+              <button id="btn-zoom-fit" class="btn-xs" type="button" title="Fit entire drawing">Fit All</button>
+              <button id="btn-zoom-sel" class="btn-xs" type="button" title="Fit selected entity">Fit Sel</button>
               <button id="btn-zoom-in" class="btn-xs" type="button" aria-label="Zoom in">+</button>
+              <button id="btn-compare-dxf" class="btn-xs" type="button" title="Compare before/after DXF checkpoints">Compare</button>
             </div>
           </div>
+          <div id="compare-panel" class="compare-panel hidden"></div>
           <div id="svg-stage" class="svg-stage">
             <div class="muted center-msg">Attach an ASCII .DXF file to preview verified geometry</div>
           </div>
-          <div id="svg-hover" class="hover-bar">Select a step to highlight correlated DXF handles</div>
+          <div id="svg-hover" class="hover-bar">Select a step or click a DXF entity to inspect evidence</div>
         </div>
 
         <div id="tab-log" class="tab-panel">
@@ -201,6 +211,27 @@
         </div>
       </aside>
     </main>
+
+    <!-- Slim interactive reconstruction timeline (hidden until a session loads) -->
+    <div id="timeline-bar" class="timeline-bar hidden" role="region" aria-label="Reconstruction playback timeline">
+      <div class="timeline-controls">
+        <button id="btn-tl-prev" class="btn-xs" type="button" title="Previous step">Prev</button>
+        <button id="btn-tl-play" class="btn-xs" type="button" title="Play / pause">Play</button>
+        <button id="btn-tl-next" class="btn-xs" type="button" title="Next step">Next</button>
+        <select id="sel-tl-speed" class="btn-xs" aria-label="Playback speed">
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+        </select>
+      </div>
+      <input id="tl-scrubber" class="tl-scrubber" type="range" min="0" max="0" value="0" aria-label="Reconstruction step scrubber" />
+      <label class="tl-toggle">
+        <input id="chk-tl-filtered" type="checkbox" />
+        <span>All steps</span>
+      </label>
+      <span id="tl-status" class="mono-meta">0 / 0</span>
+      <span id="tl-note" class="tl-note"></span>
+    </div>
   </div>
 
   <!-- Dedicated print container populated only during Print / Save PDF -->

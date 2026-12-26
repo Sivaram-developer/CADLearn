@@ -85,6 +85,42 @@ pub(super) fn extract_trim(block: &CommandBlockDto) -> ExtractedCommand {
     }
 }
 
+pub(super) fn extract_extend(block: &CommandBlockDto) -> ExtractedCommand {
+    let mut options = Vec::new();
+    let mut selection_notes = Vec::new();
+    for entry in &block.inputs {
+        match &entry.input {
+            ParsedInput::OptionKeyword { matched_option, .. } => {
+                options.push(matched_option.clone());
+            }
+            ParsedInput::FreeText { raw } | ParsedInput::Coordinate { raw, .. } => {
+                let t = raw.trim();
+                if !t.is_empty() {
+                    selection_notes.push(t.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    let summary = if options.is_empty() {
+        "EXTEND geometry".to_owned()
+    } else {
+        format!("EXTEND geometry (options: {})", options.join(", "))
+    };
+    let notes = vec![
+        "EXTEND boundary/target entities are picked graphically and not listed by handle in LOGFILEON."
+            .to_owned(),
+    ];
+    ExtractedCommand {
+        operation: TypedOperation::Extend {
+            options,
+            selection_notes,
+        },
+        summary,
+        notes,
+    }
+}
+
 pub(super) fn extract_fillet(
     block: &CommandBlockDto,
     records: &[LogRecordDto],
@@ -121,7 +157,10 @@ pub(super) fn extract_fillet(
     ExtractedCommand {
         operation: TypedOperation::Fillet { radius, options },
         summary,
-        notes: Vec::new(),
+        notes: vec![
+            "FILLET target entity handles are omitted from standard LOGFILEON transcripts."
+                .to_owned(),
+        ],
     }
 }
 
@@ -179,7 +218,10 @@ pub(super) fn extract_chamfer(
             options,
         },
         summary,
-        notes: Vec::new(),
+        notes: vec![
+            "CHAMFER target entity handles are omitted from standard LOGFILEON transcripts."
+                .to_owned(),
+        ],
     }
 }
 
@@ -223,7 +265,10 @@ pub(super) fn extract_copy(block: &CommandBlockDto, epistemic: EpistemicTag) -> 
             options,
         },
         summary,
-        notes: Vec::new(),
+        notes: vec![
+            "COPY selection-set entity handles are omitted from standard LOGFILEON transcripts."
+                .to_owned(),
+        ],
     }
 }
 
@@ -252,7 +297,10 @@ pub(super) fn extract_move(block: &CommandBlockDto, epistemic: EpistemicTag) -> 
             displacement,
         },
         summary,
-        notes: Vec::new(),
+        notes: vec![
+            "MOVE selection-set entity handles are omitted from standard LOGFILEON transcripts."
+                .to_owned(),
+        ],
     }
 }
 
@@ -315,7 +363,10 @@ pub(super) fn extract_mirror(
             erase_source,
         },
         summary,
-        notes: Vec::new(),
+        notes: vec![
+            "MIRROR selection-set entity handles are omitted from standard LOGFILEON transcripts."
+                .to_owned(),
+        ],
     }
 }
 
@@ -354,7 +405,10 @@ pub(super) fn extract_rotate(block: &CommandBlockDto, epistemic: EpistemicTag) -
             reference_mode,
         },
         summary,
-        notes: Vec::new(),
+        notes: vec![
+            "ROTATE selection-set entity handles are omitted from standard LOGFILEON transcripts."
+                .to_owned(),
+        ],
     }
 }
 
