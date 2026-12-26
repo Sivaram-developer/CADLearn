@@ -119,7 +119,8 @@ With both **headless AutoCAD `2027` (`accoreconsole.exe`)** and **interactive li
 | Binary `.DWG` (`AC1032`) runtime round-trip (Section 8) | **PASS (Disposable DWG)** | `extract_scene` (`dbmod: 0`, 13 entities) + `convert_dwg_to_dxf` + `cadl analyze` verified on AutoCAD `2027`-saved `s01_binary.dwg`; committed `.dwg` fixture remains **OPEN** |
 | Committed scrubbed binary `.DWG` fixture under `tests/fixtures/` | **OPEN** | Not yet committed in repository; runtime path passed using disposable `AC1032` `.dwg` |
 | AutoCAD `2025` (`.NET 8` / `net8.0-windows`) in-host qualification | **OPEN (UNVERIFIED)** | Host absent on this workstation; build-only pass (`e11f7572...` / `63b11280...`) |
-| ~30-exercise Tier 1–6 human recording campaign | **OPEN** | Rebuilt `Cadl.Autocad.Live.dll` (`83b0addf...`) ready for live recording per `.agents/skills/cad-exercise-recording/SKILL.md` |
+| ~30-exercise Tier 1–6 human recording campaign | **OPEN (`0/30` human)** | Campaign plan in `docs/EXERCISE_RECORDING_CAMPAIGN.md`; Exercise 1 live-observer qualification passed (`gui_automation_qual`, Section 9), unblocking genuine human recordings |
+| Live re-smoke of rebuilt `Cadl.Autocad.Live.dll` (`83b0addf...`) | **PASS (Section 9)** | Exercise 1 (`t1_01_ortho_datum_frame`, `sess_1a746b51...`) passed `trace-replay`, DXF hash parity, source preservation, and byte-identical `kb-build` |
 
 ---
 
@@ -181,4 +182,31 @@ Following Slice E commit `c32bc8a` (separate from `ebe809c`), AutoCAD `2027` GUI
 1. **Committed scrubbed binary `.DWG` fixture** under `tests/fixtures/` (disposable `AC1032` runtime round-trip passed; no `.dwg` file has been committed yet).
 2. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent on this machine; build-only pass).
 3. **~30-exercise Tier 1–6 human recording campaign** in live AutoCAD using rebuilt `Cadl.Autocad.Live.dll` (`83b0addfd8f1...`) and `.agents/skills/cad-exercise-recording/SKILL.md`.
-4. **Live re-smoke of rebuilt `Cadl.Autocad.Live.dll` (`83b0addf...`)**: `live_qual_02` passed on `3eb19ae6...`; re-confirm the rebuilt DLL during Exercise 1 of the human recording campaign (no C# code changes occurred in `Cadl.Autocad.Live` since `da470c6`, only rebuild).
+4. **Live re-smoke of rebuilt `Cadl.Autocad.Live.dll` (`83b0addf...`):** Superseded as **PASS** by Section 9 below.
+
+---
+
+## 9. Exercise 1 Live Qualification (`t1_01_ortho_datum_frame`, Rebuilt `Cadl.Autocad.Live.dll`)
+
+Qualified the rebuilt default `integrations/autocad/Cadl.Autocad.Live/bin/x64/Release/net10.0-windows/Cadl.Autocad.Live.dll` (SHA-256 `83b0addfd8f1a723cc51c25d6c4d9c389798abbee3cec66ecae9a81474099bb7`) in the actual **AutoCAD `2027` GUI (`acad.exe R26.0.60.0.0`, `"26.0s (LMS Tech)"`, `net10.0-windows`)**.
+
+> **Provenance Note:** Driven interactively via desktop UI automation (`windows-mcp`) — tagged truthfully as `operator_kind: "gui_automation_qual"`, **not** counted as a manual human recording (`0/30` `human_manual` recordings completed).
+
+| Check | Outcome | Observed Evidence |
+| --- | --- | --- |
+| Assembly load (`NETLOAD`) | **PASS** | `Command: nil`, zero security prompt, `Cadl.Autocad.Live.dll` (`83b0addfd8f1...`) |
+| Disposable input & isolation | **PASS** | `C:\CADLearnSessions\t1_01_live_qual_input\drawing.dxf` (`AC1032`, `$INSUNITS=4`) SHA-256 before == after (`3a52f3b20e4a2ccc58d63695fdee7f0b45c2c4ca01f4745b2da989b22de3330b`); AutoCAD exited cleanly via `_.QUIT` without saving |
+| Session manifest & outputs | **PASS** | `session_id: "sess_1a746b51399a491383dd825ceae85a1e"`, `status: "completed"`, `events.jsonl` (`17557` bytes, SHA-256 `0f6819394a756d02d5d69be088b9864546df3f9e3d17d6974f8fcbe2d30c5194`), `drawing.dxf` (`78183` bytes, SHA-256 `37340ff7eea59c1f087e83dc90dce45067384d71b153c9f7c4aeee0dcd3e9503` matching `paired_dxf_sha256`) |
+| `cadl trace-replay` parity | **PASS** | EXIT `0`, `event_count: 39` (`seq 0..38`), `completed_command_count: 4` (`RECTANG`, `LINE`, `CIRCLE`, `ZOOM`), `cancelled_command_count: 0`, `failed_command_count: 0`, `open_commands: []`, `warnings: []`, `stage_marker: "datum_and_hole"` (`seq 14`), genuine `CIRCLE` `7B` `(0,0,R=0) -> (50,30,R=8)` delta (`seq 32..33`). **C# == Rust `state_sha256` exact match:** `seq 1` (`f0f3cd9fb994b55916e65e2a024b9b9534479a875e21b9a4fa9e7599c919ba68`, `matched: true`) and `seq 37` (`220976f3c21086eef7a2e6e379b5e2b4c37127eb65c788a8c88d475979e832fc`, `matched: true`) |
+| `cadl analyze --dxf --feature-graph --defects` | **PASS** | EXIT `0`, `3` entities (`79` `LWPOLYLINE` area `6000.0`, `7A` `LINE` len `100.0`, `7B` `CIRCLE` `(50,30)` `R=8.0`), `parallel_offset: 1` (`30.0`). Caught real template warning **`UNITS_HEADER_CONFLICT`** (`$INSUNITS = 4` mm vs AutoCAD default `$MEASUREMENT = 0` imperial) |
+| Deterministic `cadl kb-build` smoke | **PASS** | Two runs exited `0`, **byte-identical** `cadl.knowledge.kb` `1.0.0` (SHA-256 `1f25f4de7331c8a9926ad29369711cd5266df43aa5c2a9653f7aed0da2b7a720`), `motif_offset_a7c88a40` (`variants: 1`, `epistemic: "inferred"`), `pitfalls: ["defect_units_header_conflict"]` |
+| PII scan | **PASS** | Zero personal username/path matches in `session.manifest.json`, `events.jsonl`, or `drawing.dxf` |
+
+### Practical Findings Folded Into Recording Campaign
+1. Metric templates must set **both** `$INSUNITS = 4` **and** `$MEASUREMENT = 1` (command `MEASUREMENT` -> `1`) to prevent AutoCAD defaulting `$MEASUREMENT = 0` and raising `UNITS_HEADER_CONFLICT`.
+2. Write `exercise.json` in **UTF-8 without BOM** (PowerShell 5.1 `Set-Content -Encoding UTF8` writes a BOM that `serde_json` rejects).
+
+### Items Still Explicitly OPEN
+1. **Committed scrubbed binary `.DWG` fixture** under `tests/fixtures/`.
+2. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent).
+3. **30-exercise human recording campaign (`0/30` `human_manual` recordings)** — unblocked for live AutoCAD `2027` collection now that Exercise 1 observer qualification passed.
