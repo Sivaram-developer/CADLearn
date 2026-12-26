@@ -1,8 +1,8 @@
 # AutoCAD Host Qualification Report (`Slice B`)
 
-**Date:** `2026-12-25`  
-**Git baseline:** `b2dfaa5` (Slice B) + qualification fixes applied in this commit  
-**Overall Disposition:** **PASS WITH STATED LIMITS** (Headless AutoCAD `2027` `accoreconsole.exe`: **PASS**; Live AutoCAD `2027` `acad.exe`: **NOT VERIFIED — non-interactive launch timed out**; AutoCAD `2025` `.NET 8`: **NOT VERIFIED — host absent**)
+**Date:** `2026-12-26`  
+**Git baseline:** `b2dfaa5` (Slice B) + headless qualification commit `640d8e1` + live-observer qualification fixes in this commit  
+**Overall Disposition:** **PASS WITH STATED LIMITS — Slice C (`crates/cadl-knowledge`) AUTHORIZED** (Headless AutoCAD `2027` `accoreconsole.exe`: **PASS**; Live AutoCAD `2027` `acad.exe`: **PASS** interactive `live_qual_02`; AutoCAD `2025` `.NET 8`: **NOT VERIFIED — host absent**)
 
 > Successful compilation and offline bridge tests are **not** treated as proof of AutoCAD host compatibility. Every status below reflects direct execution evidence captured on this machine.
 
@@ -23,19 +23,28 @@
 | AutoCAD `2025` (`R25.0`, `.NET 8`) | **Not installed** (`C:\Program Files\Autodesk\AutoCAD 2025\{acad,accoreconsole}.exe` both absent) |
 | NuGet Packages (`net8.0-windows`) | `AutoCAD.NET.Core 25.0.0`, `AutoCAD.NET 25.0.1` (`25.0.0` broken `-V058` pin; `25.0.2` targets `net10.0`) |
 | NuGet Packages (`net10.0-windows`) | `AutoCAD.NET.Core 26.0.0`, `AutoCAD.NET 26.0.0` |
+| Rebuilt `Cadl.Autocad.Core.dll` (`net10.0-windows`) | SHA-256 `100a0c6edbe3b47142de20496a663a41dbb6fd51f6da4fd4b129c75e7553ddc7` (`net8.0-windows`: `323fb68ae31b151b23a65e863ad978f6187a2f53e18666ef6e35a927ee992cb7`) |
+| Rebuilt `Cadl.Autocad.Live.dll` (`net10.0-windows`) | SHA-256 `3eb19ae693dc9025a5c414fd3f4f12f11f4f4e13ef4b95807fb8d1bb16b2a37a` |
 | Qualification Source Drawing | `tests/fixtures/sessions/s01_autocad2027_2d_plate/drawing.dxf` (SHA-256 `17eb644c4de4383ecd21ed46dba9c1ac571126f4ec2a6a20575a7d75fd641b27`) |
 
 ---
 
-## 2. Four Real-Host Bugs Caught & Fixed During Qualification
+## 2. Real-Host Bugs Caught & Fixed During Qualification
 
-Offline compilation and mock bridge tests missed all four of these; every single one was caught by real AutoCAD `2027` execution:
+Offline compilation and mock bridge tests missed all of these; every single one was caught by real AutoCAD `2027` execution:
 
+### A. Headless Qualification Fixes (`640d8e1`)
 1. **Missing `accoreconsole.runtimeconfig.json` (`crates/cadl-bridge/src/clr.rs`):** AutoCAD `2027` ships `acdbmgd.runtimeconfig.json` rather than `accoreconsole.runtimeconfig.json`. Added `resolve_host_runtimeconfig_path()` checking `<exe_stem>.runtimeconfig.json` first and falling back to `acdbmgd.runtimeconfig.json` / `AcDbMgd.runtimeconfig.json`.
 2. **Leaked `job.transition.lock` on Windows NTFS (`integrations/autocad/Cadl.Autocad.Core/AtomicProtocol.cs`):** `using FileStream _ = new(...)` stayed open inside `finally { File.Delete(lockPath); }`, causing `IOException` on delete and blocking subsequent `WriteReceipt()`. Fixed by explicitly disposing and nulling `lockStream` before deleting `lockPath`.
 3. **Working-copy sharing violation (`integrations/autocad/Cadl.Autocad.Core/AtomicProtocol.cs`):** `accoreconsole.exe /i working_copy.dxf` holds the drawing open, so `File.OpenRead(workingCopyPath)` failed with a sharing violation. Fixed `Sha256FileHex()` to open with `FileShare.ReadWrite | FileShare.Delete`.
 4. **`extract_scene` JSON contract mismatch (`integrations/autocad/Cadl.Autocad.Core/HeadlessJobRunner.cs`):** `output_scene.json` emitted `CanonicalEntityRecordDto` (`cadl-trace` shape) omitting `EntitySummaryDto.origin`, causing `cadl analyze --scene` to fail (`missing field 'origin'`). Fixed `extract_scene` to project `origin: "dxf_stored"`, `bbox_2d`, `length`, `area`, and `INSUNITS`-derived `units`.
 5. **Working-directory log leakage (`crates/cadl-bridge/src/supervisor.rs`):** `accoreconsole.exe` writes `working_copy_*.log` and `ErrorReports/` into the child process CWD. Fixed `ProcessAccoreExecutor` to set `.current_dir(job_dir.path())` so all host logs stay strictly inside the isolated job directory.
+
+### B. Interactive Live-Observer Fixes (This Commit, Caught in `live_qual_01`)
+6. **Cross-language canonical `state_sha256` mismatch (`AtomicProtocol.cs` + `crates/cadl-trace/src/replay.rs`):** C# `System.Text.Json` emits `0` for `0.0`, escapes additional HTML/ASCII chars by default, and writes object properties in declaration order rather than sorted key order, while Rust `serde_json` emits `0.0`. Added matching canonical key-sorted JSON serializers in both Rust and C# (`0.0`/`-0.0` -> `0`, exact finite integer-valued floats `< 2^53` without `.0`, ordinal-sorted keys, minimal string escaping).
+7. **Unseeded opening baseline keyframe (`crates/cadl-trace/src/replay.rs`):** Starting recording on an existing 13-entity drawing emits a `SceneKeyframe` at `seq: 1` (`command_count: 0`). Replay previously started empty and flagged all 13 pre-existing handles as `missing_handles`. Fixed replay to seed state from an opening baseline keyframe **only** before any `EntityDelta` or command has occurred and **only** when its own canonical `state_sha256` (and `sysvars`, if `SessionStart` was recorded) verifies. Added regression test `seeds_verified_opening_baseline_keyframe_and_rejects_tampered_baseline`.
+8. **Observer control commands leaked into trace (`integrations/autocad/Cadl.Autocad.Live/LiveReactorManager.cs`):** `CADL_RECORD_START` emitted an orphan `Ended` event (empty command stack warning), and `CADL_RECORD_STOP` emitted an unclosed `WillStart` (inflating `command_count` to `2` and leaving `nest_depth: 1` on `session_end`). Filtered out `CADL_RECORD_START`/`STOP`/`PAUSE`/`RESUME`/`MARK_STAGE` (ignoring leading `_`/`.`) across command lifecycle reactors.
+9. **No-op `ObjectModified` deltas (`integrations/autocad/Cadl.Autocad.Live/LiveReactorManager.cs`):** AutoCAD fired two identical `modified` notifications on handle `30C` right after `appended` (`before == after`). Fixed `OnObjectModified` to skip notifications whose `CanonicalJson(before)` equals `CanonicalJson(after)`.
 
 ---
 
@@ -45,27 +54,31 @@ Offline compilation and mock bridge tests missed all four of these; every single
 
 | Test Case | Outcome | Observed Evidence |
 | --- | --- | --- |
-| `cadl bridge-qualify` (`net10.0-windows` DLL) | **PASS** | `qualified: true`, `host_clr: "net10_windows"`, `worker_clr: "net10_windows"`, SHA-256 `61898cbdb8a1...` |
-| `cadl bridge-qualify` (`net8.0-windows` DLL) | **PASS** | `qualified: false`, refused with `CLR compatibility mismatch (host=Net10Windows, worker=Net8Windows)` |
-| `q_extract_v4` (`extract_scene` on disposable `s01` DXF) | **PASS** | `EXIT=0`, `LOCK_LEAKED=False`, `autocad_version: "26.0"`, `dbmod: 0`, `job.claimed.json` + `receipt.done.json`, `worker_dll_sha256: "22c096e5a7c5..."`, `output_sha256: "03af1e343bb8..."`, **13 entities** extracted (`2 XLINE`, `2 LWPOLYLINE`, `1 HATCH`, `4 LINE`, `1 ARC`, `2 CIRCLE`, `1 DIMENSION`). Round-tripped into `cadl analyze --scene output_scene.json --feature-graph`: **EXIT `0`** (`drawing_diag: 161.245`, `collinear_trim_split: 2`, `endpoint_coincident: 4`, `parallel_offset: 9`). |
-| `q_convert` (`convert_dwg_to_dxf` on disposable `s01` DXF) | **PASS** | `EXIT=0`, `LOCK_LEAKED=False`, `dbmod: 0`, `receipt.done.json`, `exported.dxf` verified via `cadl analyze --dxf`: **EXIT `0`**, `11` interpreted entities (+ `2 XLINE` unsupported, matching source `s01`). |
-| `q_bad_hash` (tampered `worker_dll_sha256`) | **PASS** | `EXIT=0`, `LOCK_LEAKED=False`, clean `receipt.failed.json` (`WORKER_EXCEPTION: Worker DLL SHA-256 mismatch`). |
-| `q_unimpl` (`execute_plan_steps`, deferred to Slice D) | **PASS** | `EXIT=0`, `LOCK_LEAKED=False`, clean `receipt.failed.json` (`WORKER_EXCEPTION: execute_plan_steps is deferred to Slice D`). |
-| `q_cancel` (pre-cancelled `job.cancelled.json`) | **PASS** | `EXIT=0`, `LOCK_LEAKED=False`, refused execution; zero `job.claimed.json` and zero receipt written. |
-| `q_timeout` (interrupted at 1s wall-clock timeout) | **PASS** | `TIMEOUT_KILLED`, `LOCK_LEAKED=False`, zero leaked child process. |
+| `cadl bridge-qualify` (`net10.0-windows` DLL, rebuilt) | **PASS** | `qualified: true`, `host_clr: "net10_windows"`, `worker_clr: "net10_windows"`, SHA-256 `100a0c6edbe3b47142de20496a663a41dbb6fd51f6da4fd4b129c75e7553ddc7` |
+| `cadl bridge-qualify` (`net8.0-windows` DLL, rebuilt) | **PASS** | `qualified: false`, refused with `CLR compatibility mismatch (host=Net10Windows, worker=Net8Windows)`, SHA-256 `323fb68ae31b151b23a65e863ad978f6187a2f53e18666ef6e35a927ee992cb7` |
+| `q_extract_v4` (`extract_scene` on disposable `s01` DXF, `640d8e1`) | **PASS** | `EXIT=0`, `LOCK_LEAKED=False`, `autocad_version: "26.0"`, `dbmod: 0`, `job.claimed.json` + `receipt.done.json`, `worker_dll_sha256: "22c096e5a7c5..."`, `output_sha256: "03af1e343bb8..."`, **13 entities** extracted (`2 XLINE`, `2 LWPOLYLINE`, `1 HATCH`, `4 LINE`, `1 ARC`, `2 CIRCLE`, `1 DIMENSION`). Round-tripped into `cadl analyze --scene output_scene.json --feature-graph`: **EXIT `0`** (`drawing_diag: 161.245`, `collinear_trim_split: 2`, `endpoint_coincident: 4`, `parallel_offset: 9`). |
+| `q_convert` (`convert_dwg_to_dxf` on disposable `s01` DXF, `640d8e1`) | **PASS** | `EXIT=0`, `LOCK_LEAKED=False`, `dbmod: 0`, `receipt.done.json`, `exported.dxf` verified via `cadl analyze --dxf`: **EXIT `0`**, `11` interpreted entities (+ `2 XLINE` unsupported, matching source `s01`). |
+| `q_bad_hash` (tampered `worker_dll_sha256`, `640d8e1`) | **PASS** | `EXIT=0`, `LOCK_LEAKED=False`, clean `receipt.failed.json` (`WORKER_EXCEPTION: Worker DLL SHA-256 mismatch`). |
+| `q_unimpl` (`execute_plan_steps`, deferred to Slice D, `640d8e1`) | **PASS** | `EXIT=0`, `LOCK_LEAKED=False`, clean `receipt.failed.json` (`WORKER_EXCEPTION: execute_plan_steps is deferred to Slice D`). |
+| `q_cancel` (pre-cancelled `job.cancelled.json`, `640d8e1`) | **PASS** | `EXIT=0`, `LOCK_LEAKED=False`, refused execution; zero `job.claimed.json` and zero receipt written. |
+| `q_timeout` (interrupted at 1s wall-clock timeout, `640d8e1`) | **PASS** | `TIMEOUT_KILLED`, `LOCK_LEAKED=False`, zero leaked child process. |
 | Original drawing isolation (all runs above) | **PASS** | `s01_autocad2027_2d_plate/drawing.dxf` SHA-256 before == after (`17eb644c4de4383ecd21ed46dba9c1ac571126f4ec2a6a20575a7d75fd641b27`). |
 
 ### B. Live Observation Path — AutoCAD `2027` `acad.exe` (`net10.0-windows`)
 
 | Test Case | Outcome | Observed Evidence & Limitation |
 | --- | --- | --- |
-| Automated non-interactive `acad.exe /b live_smoke.scr` (`Cadl.Autocad.Live.dll`) | **NOT VERIFIED (Timed Out)** | Timed out after `60s` (`LIVE_TIMEOUT_KILLING_PID=29156`, terminated cleanly); `SESSION_DIR_NOT_CREATED`. Non-interactive startup of GUI `acad.exe` likely awaited an interactive dialog/start screen or security trust prompt. **Interactive manual verification inside visible AutoCAD 2027 is required before claiming live observer qualification.** |
+| Automated non-interactive `acad.exe /b live_smoke.scr` (`640d8e1`) | **NOT VERIFIED (Timed Out)** | Timed out after `60s` (`LIVE_TIMEOUT_KILLING_PID=29156`, terminated cleanly); `SESSION_DIR_NOT_CREATED`. Superseded by interactive desktop run below. |
+| Interactive desktop run `live_qual_01` (pre-fix `Cadl.Autocad.Live.dll`) | **FAIL (Caught 4 Bugs)** | `session_id: "sess_f7a9bf9d4bd446a38c46a884970a5b6d"`, 19 events (`seq 0..18`). Loaded cleanly (`Command: nil`), captured `LINE` `30C` `(0,0)->(50,0)`, exported `drawing.dxf` (`4e9d799a6c4c730e104a2c592ab4a609a066b68c5239e83ea089f7b1f0cb1c0b`). Failed `cadl trace-replay` parity due to bugs #6–#9 above (both keyframes `matched: false`, 13 `missing_handles`, 2 observer-command warnings, 2 no-op `modified` deltas). |
+| Interactive desktop run `live_qual_02` (post-fix `Cadl.Autocad.Live.dll` `3eb19ae693dc...`) | **PASS** | `session_id: "sess_58471cc2e1f14eb1a05432f41d8e1c4c"`, `autocad_release: "26.0s (LMS Tech)"`, `host_clr: "net10_windows"`, `status: "completed"`, 14 events (`seq 0..13`), zero security prompt, `[CADL] Recording stopped cleanly -> C:\CADLearnSessions\live_qual_02`. |
+| `cadl trace-replay --trace C:\CADLearnSessions\live_qual_02\events.jsonl` | **PASS** | **EXIT `0`**, `event_count: 14`, `completed_command_count: 1`, `cancelled_command_count: 0`, `failed_command_count: 0`, `open_commands: []`, `warnings: []`, `entities: 14` (`13` baseline + `30C` `LINE` `(0,0)->(50,0)`), zero no-op `modified` deltas. **Cross-language C# == Rust `state_sha256` exact match:** `seq 1` (`609d72eefae9cafdfa3e1f7cf7ca5d52479bc68c82b054114a44ec20e423a8fe`, `matched: true`) and `seq 12` (`980ed1f8aa8b78ef4107967f270d6eef920eb251f14d16be9b42f636729d9a40`, `matched: true`). |
+| Paired `DXFOUT` & source isolation (`live_qual_02`) | **PASS** | `drawing.dxf` SHA-256 `6386235a35140f34179ff26d6efde3f20685a8f7b7e4d32d8f6f46d79e28d9e2` matches `session.manifest.json` `paired_dxf_sha256` identically; `cadl analyze --dxf` EXIT `0` confirms handle `"30C"` `LINE` is stored. Source `s01` fixture SHA-256 unchanged (`17eb644c4de4383ecd21ed46dba9c1ac571126f4ec2a6a20575a7d75fd641b27`). |
 
-Manual interactive checklist for AutoCAD `2027` `acad.exe`:
-1. Open a **disposable copy** of `s01_autocad2027_2d_plate/drawing.dxf` in AutoCAD `2027`.
-2. Run `NETLOAD` -> `integrations\autocad\Cadl.Autocad.Live\bin\x64\Release\net10.0-windows\Cadl.Autocad.Live.dll`.
-3. Run `CADL_RECORD_START`, enter a neutral temp path (e.g., `C:\CADLearnSessions\live_qual_01`), draw one `LINE` from `0,0` to `50,0`, then run `CADL_RECORD_STOP`.
-4. Verify `cadl trace-replay --trace C:\CADLearnSessions\live_qual_01\events.jsonl` exits `0` with matching `SceneKeyframe` checksums (`matched: true`).
+All four interactive manual checklist steps passed in real AutoCAD `2027` (`acad.exe R26.0.60.0.0`, `net10.0-windows`):
+1. Disposable copy opened cleanly at `C:\CADLearnSessions\live_qual_02_input\drawing.dxf`.
+2. `NETLOAD` loaded `integrations\autocad\Cadl.Autocad.Live\bin\x64\Release\net10.0-windows\Cadl.Autocad.Live.dll` with `Command: nil`.
+3. `CADL_RECORD_START` -> `_.LINE` `0,0` `50,0` Enter -> `CADL_RECORD_STOP` produced complete `session.manifest.json`, `events.jsonl`, and `drawing.dxf`.
+4. `cadl trace-replay` exited `0` with `warnings: []`, `open_commands: []`, and `matched: true` on both `SceneKeyframe` records (`seq 1` and `seq 12`).
 
 ### C. AutoCAD `2025` (`.NET 8` / `net8.0-windows`)
 
@@ -80,4 +93,11 @@ Manual interactive checklist for AutoCAD `2027` `acad.exe`:
 1. **Binary `.DWG` fixture:** Headless qualification used disposable `.dxf` input because no scrubbed public `.dwg` fixture is committed in `tests/fixtures/`. Binary `.DWG` extraction and `DxfOut` conversion should be exercised on a scrubbed `.dwg` sample once added.
 2. **Headless `layers` / `blocks` / `length` / `area`:** `HeadlessJobRunner.cs` `extract_scene` currently emits entity records with `bbox_2d: null`, `length: null`, `area: null`, and empty `layers`/`blocks` tables (sufficient for entity/handle/feature-graph inspection; CivKit remains the authoritative source for DXF areas/lengths/layer tables).
 3. **`execute_plan_steps`:** Intentionally returns `receipt.failed.json` (`deferred to Slice D`).
-4. **Live `acad.exe` & AutoCAD `2025`:** Pending interactive AutoCAD `2027` verification and access to an AutoCAD `2025` `.NET 8` host.
+4. **Extra `Editor.PromptedForPoint` cursor-tracking samples:** During `LINE`, AutoCAD fired intermediate `prompt_interaction` points (`seq 4–7`, `seq 10`) reflecting cursor rubber-band/hover tracking between the typed endpoints `[0,0,0]` (`seq 3`) and `[50,0,0]` (`seq 8`). All are preserved verbatim; Slice C's provenance DAG should correlate picks with `EntityDelta` endpoints rather than treating every `prompt_interaction` as a committed vertex.
+5. **Rebuilt `Cadl.Autocad.Core.dll` headless jobs:** Full headless job cases (`q_extract_v4` through `q_timeout`) passed at commit `640d8e1`; after the `AtomicProtocol.cs` canonical-JSON addition, `bridge-qualify` (`net10.0` `qualified: true`, `net8.0` `qualified: false`) was re-verified and canonical hashing was validated live in AutoCAD `2027`. Full headless job replay should be re-run before Slice D's `execute_plan_steps`.
+6. **AutoCAD `2025` (`.NET 8`):** Remains explicitly **NOT VERIFIED (Host Absent)** until tested on an AutoCAD `2025`–`2026.1.1` host.
+
+---
+
+## 5. Slice Authorization
+With both **headless AutoCAD `2027` (`accoreconsole.exe`)** and **interactive live AutoCAD `2027` (`acad.exe`)** qualified independently on `net10.0-windows` (and AutoCAD `2025` `.NET 8` kept explicitly `UNVERIFIED`), **Slice C (`crates/cadl-knowledge`) is authorized to proceed.**

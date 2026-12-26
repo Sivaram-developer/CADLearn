@@ -15,6 +15,15 @@ namespace Cadl.Autocad.Live;
 
 public sealed class LiveReactorManager : IDisposable
 {
+    private static readonly HashSet<string> ObserverCommands = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CADL_RECORD_START",
+        "CADL_RECORD_STOP",
+        "CADL_RECORD_PAUSE",
+        "CADL_RECORD_RESUME",
+        "CADL_RECORD_MARK_STAGE",
+    };
+
     private static readonly HashSet<string> TrackedSysVars = new(StringComparer.OrdinalIgnoreCase)
     {
         "UCSORG", "UCSXDIR", "UCSYDIR", "UCSNAME",
@@ -181,9 +190,15 @@ public sealed class LiveReactorManager : IDisposable
         CoreApp.SystemVariableChanged -= OnSystemVariableChanged;
     }
 
+    private static bool IsObserverCommand(string? globalName)
+    {
+        if (string.IsNullOrWhiteSpace(globalName)) return false;
+        return ObserverCommands.Contains(globalName.TrimStart('_', '.'));
+    }
+
     private void OnCommandWillStart(object sender, CommandEventArgs e)
     {
-        if (_paused) return;
+        if (_paused || IsObserverCommand(e.GlobalCommandName)) return;
         ulong cid = _nextCommandId++;
         _commandStack.Push(cid);
         EmitEvent(cid, new
@@ -196,7 +211,7 @@ public sealed class LiveReactorManager : IDisposable
 
     private void OnCommandEnded(object sender, CommandEventArgs e)
     {
-        if (_paused) return;
+        if (_paused || IsObserverCommand(e.GlobalCommandName)) return;
         ulong? cid = _commandStack.Count > 0 ? _commandStack.Pop() : null;
         _completedCommands++;
         _beforeSnapshots.Clear();
@@ -214,7 +229,7 @@ public sealed class LiveReactorManager : IDisposable
 
     private void OnCommandCancelled(object sender, CommandEventArgs e)
     {
-        if (_paused) return;
+        if (_paused || IsObserverCommand(e.GlobalCommandName)) return;
         ulong? cid = _commandStack.Count > 0 ? _commandStack.Pop() : null;
         _beforeSnapshots.Clear();
         EmitEvent(cid, new
@@ -227,7 +242,7 @@ public sealed class LiveReactorManager : IDisposable
 
     private void OnCommandFailed(object sender, CommandEventArgs e)
     {
-        if (_paused) return;
+        if (_paused || IsObserverCommand(e.GlobalCommandName)) return;
         ulong? cid = _commandStack.Count > 0 ? _commandStack.Pop() : null;
         _beforeSnapshots.Clear();
         EmitEvent(cid, new
@@ -271,6 +286,14 @@ public sealed class LiveReactorManager : IDisposable
         CanonicalEntityRecordDto? after = CanonicalSerializer.TrySerializeEntity(entity);
         if (after is null) return;
         if (!_beforeSnapshots.Remove(after.Handle, out CanonicalEntityRecordDto? before))
+        {
+            return;
+        }
+        // Skip AutoCAD internal no-op ObjectModified notifications where canonical state is unchanged.
+        if (string.Equals(
+                AtomicProtocol.CanonicalJson(before),
+                AtomicProtocol.CanonicalJson(after),
+                StringComparison.Ordinal))
         {
             return;
         }

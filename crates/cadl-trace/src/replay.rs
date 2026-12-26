@@ -9,6 +9,7 @@ use cadl_analysis::{
     LayerSummaryDto, UnitsStatusDto, ValueOrigin,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Number, Value};
 
 use crate::{
     CanonicalEntityRecordDto, CommandPhase, EntityDeltaDto, RecordingStatus, SysVarValueDto,
@@ -23,15 +24,110 @@ struct CanonicalStateDigestInput<'a> {
 }
 
 /// Computes the canonical lowercase hex SHA-256 over sorted `(entities, sysvars)` JSON.
+///
+/// Uses canonical key-sorted JSON with normalized integer-valued finite floats (e.g. `0.0` -> `0`,
+/// `-0.0` -> `0`) and minimal string escaping so Rust `serde_json` and C# `System.Text.Json`
+/// produce byte-identical digests across AutoCAD `.NET 8` and `.NET 10` hosts.
 pub fn compute_state_sha256(
     entities: &BTreeMap<String, CanonicalEntityRecordDto>,
     sysvars: &BTreeMap<String, SysVarValueDto>,
 ) -> Result<String, TraceError> {
     let payload = CanonicalStateDigestInput { entities, sysvars };
-    let bytes = serde_json::to_vec(&payload).map_err(|err| TraceError::Serialization {
+    let value = serde_json::to_value(&payload).map_err(|err| TraceError::Serialization {
         message: err.to_string(),
     })?;
-    Ok(cadl_ingest::sha256_hex(&bytes))
+    let mut out = String::with_capacity(256);
+    write_canonical_json(&value, &mut out)?;
+    Ok(cadl_ingest::sha256_hex(out.as_bytes()))
+}
+
+fn write_canonical_json(value: &Value, out: &mut String) -> Result<(), TraceError> {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(num) => write_canonical_number(num, out)?,
+        Value::String(s) => write_canonical_string(s, out),
+        Value::Array(items) => {
+            out.push('[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out)?;
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            let mut entries: Vec<(&str, &Value)> =
+                map.iter().map(|(k, v)| (k.as_str(), v)).collect();
+            entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            out.push('{');
+            for (idx, (key, val)) in entries.into_iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_canonical_string(key, out);
+                out.push(':');
+                write_canonical_json(val, out)?;
+            }
+            out.push('}');
+        }
+    }
+    Ok(())
+}
+
+fn write_canonical_number(num: &Number, out: &mut String) -> Result<(), TraceError> {
+    if let Some(i) = num.as_i64() {
+        out.push_str(&i.to_string());
+        return Ok(());
+    }
+    if let Some(u) = num.as_u64() {
+        out.push_str(&u.to_string());
+        return Ok(());
+    }
+    let Some(f) = num.as_f64() else {
+        return Err(TraceError::NonFiniteValue {
+            detail: format!("unrepresentable JSON number '{num}'"),
+        });
+    };
+    if !f.is_finite() {
+        return Err(TraceError::NonFiniteValue {
+            detail: format!("non-finite JSON number '{num}'"),
+        });
+    }
+    if f == 0.0 {
+        out.push('0');
+        return Ok(());
+    }
+    // Emit exact integer-valued IEEE-754 floats without `.0` to match System.Text.Json / JCS.
+    if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 {
+        let as_int = f as i64;
+        out.push_str(&as_int.to_string());
+        return Ok(());
+    }
+    out.push_str(&f.to_string());
+    Ok(())
+}
+
+fn write_canonical_string(s: &str, out: &mut String) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// Verification result emitted for one `SceneKeyframe` encountered during replay.
@@ -208,6 +304,7 @@ fn replay_internal(
     let mut sysvars: BTreeMap<String, SysVarValueDto> = BTreeMap::new();
     let mut keyframe_checks: Vec<KeyframeCheckDto> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
+    let mut saw_entity_delta = false;
 
     for (idx, event) in events.iter().enumerate() {
         let expected_seq = idx as u64;
@@ -297,6 +394,7 @@ fn replay_internal(
                 }
             },
             TraceEventPayloadDto::EntityDelta { delta } => {
+                saw_entity_delta = true;
                 apply_delta(&mut entities, delta, event.seq)?;
             }
             TraceEventPayloadDto::SysVarDelta {
@@ -318,54 +416,91 @@ fn replay_internal(
                 active_ucs = Some(after.clone());
             }
             TraceEventPayloadDto::SceneKeyframe {
+                command_count,
                 state_sha256,
                 entities: kf_entities,
                 sysvars: kf_sysvars,
                 ..
             } => {
-                let actual_sha = compute_state_sha256(&entities, &sysvars)?;
-                let mut missing = Vec::new();
-                let mut extra = Vec::new();
-                let mut differing = Vec::new();
-                for (h, rec) in kf_entities {
-                    match entities.get(h) {
-                        None => missing.push(h.clone()),
-                        Some(cur) if cur != rec => differing.push(h.clone()),
-                        Some(_) => {}
+                // Opening baseline keyframe on a pre-existing drawing seeds initial state only
+                // before any entity delta or command has executed, and only when its own digest
+                // matches (plus sysvars match SessionStart if already recorded).
+                if !saw_entity_delta && entities.is_empty() && *command_count == 0 {
+                    let baseline_sha = compute_state_sha256(kf_entities, kf_sysvars)?;
+                    let mut diff_sysvars = Vec::new();
+                    if !sysvars.is_empty() {
+                        for (k, v) in kf_sysvars {
+                            if sysvars.get(k) != Some(v) {
+                                diff_sysvars.push(k.clone());
+                            }
+                        }
+                        for k in sysvars.keys() {
+                            if !kf_sysvars.contains_key(k) && !diff_sysvars.contains(k) {
+                                diff_sysvars.push(k.clone());
+                            }
+                        }
+                        diff_sysvars.sort();
                     }
-                }
-                for h in entities.keys() {
-                    if !kf_entities.contains_key(h) {
-                        extra.push(h.clone());
+                    let matched = baseline_sha == *state_sha256 && diff_sysvars.is_empty();
+                    if matched {
+                        entities = kf_entities.clone();
+                        sysvars = kf_sysvars.clone();
                     }
-                }
-                let mut diff_sysvars = Vec::new();
-                for (k, v) in kf_sysvars {
-                    if sysvars.get(k) != Some(v) {
-                        diff_sysvars.push(k.clone());
+                    keyframe_checks.push(KeyframeCheckDto {
+                        seq: event.seq,
+                        matched,
+                        expected_sha256: state_sha256.clone(),
+                        actual_sha256: baseline_sha,
+                        missing_handles: Vec::new(),
+                        extra_handles: Vec::new(),
+                        differing_handles: Vec::new(),
+                        differing_sysvars: diff_sysvars,
+                    });
+                } else {
+                    let actual_sha = compute_state_sha256(&entities, &sysvars)?;
+                    let mut missing = Vec::new();
+                    let mut extra = Vec::new();
+                    let mut differing = Vec::new();
+                    for (h, rec) in kf_entities {
+                        match entities.get(h) {
+                            None => missing.push(h.clone()),
+                            Some(cur) if cur != rec => differing.push(h.clone()),
+                            Some(_) => {}
+                        }
                     }
-                }
-                for k in sysvars.keys() {
-                    if !kf_sysvars.contains_key(k) && !diff_sysvars.contains(k) {
-                        diff_sysvars.push(k.clone());
+                    for h in entities.keys() {
+                        if !kf_entities.contains_key(h) {
+                            extra.push(h.clone());
+                        }
                     }
+                    let mut diff_sysvars = Vec::new();
+                    for (k, v) in kf_sysvars {
+                        if sysvars.get(k) != Some(v) {
+                            diff_sysvars.push(k.clone());
+                        }
+                    }
+                    for k in sysvars.keys() {
+                        if !kf_sysvars.contains_key(k) && !diff_sysvars.contains(k) {
+                            diff_sysvars.push(k.clone());
+                        }
+                    }
+                    diff_sysvars.sort();
+                    let matched = missing.is_empty()
+                        && extra.is_empty()
+                        && differing.is_empty()
+                        && diff_sysvars.is_empty()
+                        && actual_sha == *state_sha256;
+                    keyframe_checks.push(KeyframeCheckDto {
+                        seq: event.seq,
+                        matched,
+                        expected_sha256: state_sha256.clone(),
+                        actual_sha256: actual_sha,
+                        missing_handles: missing,
+                        extra_handles: extra,
+                        differing_handles: differing,
+                        differing_sysvars: diff_sysvars,
+                    });
                 }
-                diff_sysvars.sort();
-                let matched = missing.is_empty()
-                    && extra.is_empty()
-                    && differing.is_empty()
-                    && diff_sysvars.is_empty()
-                    && actual_sha == *state_sha256;
-                keyframe_checks.push(KeyframeCheckDto {
-                    seq: event.seq,
-                    matched,
-                    expected_sha256: state_sha256.clone(),
-                    actual_sha256: actual_sha,
-                    missing_handles: missing,
-                    extra_handles: extra,
-                    differing_handles: differing,
-                    differing_sysvars: diff_sysvars,
-                });
             }
             TraceEventPayloadDto::SessionEnd { status: end_st, .. } => {
                 status = *end_st;

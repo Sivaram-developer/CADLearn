@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -51,6 +52,20 @@ public static class AtomicProtocol
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
+    /// <summary>
+    /// Computes canonical key-sorted JSON matching Rust <c>cadl_trace::compute_state_sha256</c>:
+    /// ordinal-sorted object keys, normalized integer-valued finite floats (<c>0.0</c> -&gt; <c>0</c>,
+    /// <c>-0.0</c> -&gt; <c>0</c>), and minimal string escaping.
+    /// </summary>
+    public static string CanonicalJson(object value)
+    {
+        byte[] raw = JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions);
+        using var doc = JsonDocument.Parse(raw);
+        var sb = new StringBuilder(raw.Length);
+        WriteCanonicalElement(doc.RootElement, sb);
+        return sb.ToString();
+    }
+
     public static string ComputeStateSha256(
         SortedDictionary<string, CanonicalEntityRecordDto> entities,
         SortedDictionary<string, object> sysvars)
@@ -60,8 +75,120 @@ public static class AtomicProtocol
             ["entities"] = entities,
             ["sysvars"] = sysvars,
         };
-        byte[] json = JsonSerializer.SerializeToUtf8Bytes(envelope, JsonOptions);
-        return Sha256Hex(json);
+        byte[] canonical = Encoding.UTF8.GetBytes(CanonicalJson(envelope));
+        return Sha256Hex(canonical);
+    }
+
+    private static void WriteCanonicalElement(JsonElement el, StringBuilder sb)
+    {
+        switch (el.ValueKind)
+        {
+            case JsonValueKind.Null:
+                sb.Append("null");
+                break;
+            case JsonValueKind.True:
+                sb.Append("true");
+                break;
+            case JsonValueKind.False:
+                sb.Append("false");
+                break;
+            case JsonValueKind.Number:
+                WriteCanonicalNumber(el, sb);
+                break;
+            case JsonValueKind.String:
+                WriteCanonicalString(el.GetString() ?? string.Empty, sb);
+                break;
+            case JsonValueKind.Array:
+                sb.Append('[');
+                bool firstItem = true;
+                foreach (JsonElement item in el.EnumerateArray())
+                {
+                    if (!firstItem) sb.Append(',');
+                    firstItem = false;
+                    WriteCanonicalElement(item, sb);
+                }
+                sb.Append(']');
+                break;
+            case JsonValueKind.Object:
+                var props = new List<JsonProperty>();
+                foreach (JsonProperty p in el.EnumerateObject())
+                {
+                    props.Add(p);
+                }
+                props.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+                sb.Append('{');
+                for (int i = 0; i < props.Count; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    WriteCanonicalString(props[i].Name, sb);
+                    sb.Append(':');
+                    WriteCanonicalElement(props[i].Value, sb);
+                }
+                sb.Append('}');
+                break;
+            default:
+                throw new InvalidDataException($"Unsupported JSON token kind: {el.ValueKind}");
+        }
+    }
+
+    private static void WriteCanonicalNumber(JsonElement el, StringBuilder sb)
+    {
+        if (el.TryGetInt64(out long i64))
+        {
+            sb.Append(i64.ToString(CultureInfo.InvariantCulture));
+            return;
+        }
+        if (el.TryGetUInt64(out ulong u64))
+        {
+            sb.Append(u64.ToString(CultureInfo.InvariantCulture));
+            return;
+        }
+        double d = el.GetDouble();
+        if (!double.IsFinite(d))
+        {
+            throw new InvalidDataException($"Non-finite number in canonical JSON: {el.GetRawText()}");
+        }
+        if (d == 0.0)
+        {
+            sb.Append('0');
+            return;
+        }
+        if (Math.Truncate(d) == d && Math.Abs(d) < 9_007_199_254_740_992.0)
+        {
+            sb.Append(((long)d).ToString(CultureInfo.InvariantCulture));
+            return;
+        }
+        sb.Append(d.ToString("R", CultureInfo.InvariantCulture));
+    }
+
+    private static void WriteCanonicalString(string s, StringBuilder sb)
+    {
+        sb.Append('"');
+        foreach (char c in s)
+        {
+            switch (c)
+            {
+                case '"': sb.Append("\\\""); break;
+                case '\\': sb.Append("\\\\"); break;
+                case '\b': sb.Append("\\b"); break;
+                case '\f': sb.Append("\\f"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\t': sb.Append("\\t"); break;
+                default:
+                    if (c < 0x20)
+                    {
+                        sb.Append("\\u");
+                        sb.Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                    }
+                    else
+                    {
+                        sb.Append(c);
+                    }
+                    break;
+            }
+        }
+        sb.Append('"');
     }
 
     public static void WriteSyncedBytes(string path, byte[] bytes)

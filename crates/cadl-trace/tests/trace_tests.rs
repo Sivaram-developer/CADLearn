@@ -393,3 +393,126 @@ fn detects_keyframe_checksum_mismatch_without_silent_overwrite() {
     assert!(!tl.keyframe_checks[0].matched);
     assert_eq!(tl.keyframe_checks[0].differing_handles, vec!["H1"]);
 }
+
+#[test]
+fn seeds_verified_opening_baseline_keyframe_and_rejects_tampered_baseline() {
+    let sid = "s_baseline";
+    let mut initial_sysvars = BTreeMap::new();
+    initial_sysvars.insert("CLAYER".to_owned(), SysVarValueDto::Text("0".to_owned()));
+    initial_sysvars.insert("CHAMFERA".to_owned(), SysVarValueDto::Float(0.0));
+
+    let mut base_entities = BTreeMap::new();
+    base_entities.insert("2E0".to_owned(), line_rec("2E0", "0", 40.0));
+    let base_sha = compute_state_sha256(&base_entities, &initial_sysvars).expect("base hash");
+
+    let mut end_entities = base_entities.clone();
+    end_entities.insert("30C".to_owned(), line_rec("30C", "0", 50.0));
+    let end_sha = compute_state_sha256(&end_entities, &initial_sysvars).expect("end hash");
+
+    let events = vec![
+        env_evt(
+            sid,
+            0,
+            None,
+            0,
+            None,
+            TraceEventPayloadDto::SessionStart {
+                manifest: sample_manifest(sid),
+                initial_sysvars: initial_sysvars.clone(),
+            },
+        ),
+        env_evt(
+            sid,
+            1,
+            None,
+            0,
+            None,
+            TraceEventPayloadDto::SceneKeyframe {
+                command_count: 0,
+                entity_count: 1,
+                state_sha256: base_sha,
+                entities: base_entities.clone(),
+                sysvars: initial_sysvars.clone(),
+            },
+        ),
+        env_evt(
+            sid,
+            2,
+            Some(1),
+            1,
+            None,
+            TraceEventPayloadDto::CommandLifecycle {
+                phase: CommandPhase::WillStart,
+                global_name: "LINE".to_owned(),
+                local_name: None,
+                status_note: None,
+            },
+        ),
+        env_evt(
+            sid,
+            3,
+            Some(1),
+            1,
+            None,
+            TraceEventPayloadDto::EntityDelta {
+                delta: EntityDeltaDto::Appended {
+                    handle: "30C".to_owned(),
+                    after: Box::new(line_rec("30C", "0", 50.0)),
+                },
+            },
+        ),
+        env_evt(
+            sid,
+            4,
+            Some(1),
+            0,
+            None,
+            TraceEventPayloadDto::CommandLifecycle {
+                phase: CommandPhase::Ended,
+                global_name: "LINE".to_owned(),
+                local_name: None,
+                status_note: None,
+            },
+        ),
+        env_evt(
+            sid,
+            5,
+            None,
+            0,
+            None,
+            TraceEventPayloadDto::SceneKeyframe {
+                command_count: 1,
+                entity_count: 2,
+                state_sha256: end_sha,
+                entities: end_entities,
+                sysvars: initial_sysvars.clone(),
+            },
+        ),
+        env_evt(
+            sid,
+            6,
+            None,
+            0,
+            None,
+            TraceEventPayloadDto::SessionEnd {
+                final_command_count: 1,
+                status: RecordingStatus::Completed,
+            },
+        ),
+    ];
+
+    let tl = TraceTimeline::replay(&events).expect("baseline replay succeeds");
+    assert_eq!(tl.entities.len(), 2);
+    assert!(tl.warnings.is_empty());
+    assert!(tl.keyframe_checks.iter().all(|k| k.matched));
+
+    // Tampered baseline digest must NOT seed state silently.
+    let mut bad = events;
+    if let TraceEventPayloadDto::SceneKeyframe { state_sha256, .. } = &mut bad[1].payload {
+        *state_sha256 = "0".repeat(64);
+    }
+    let bad_tl = TraceTimeline::replay(&bad).expect("tampered baseline recorded");
+    assert!(!bad_tl.keyframe_checks[0].matched);
+    assert!(!bad_tl.keyframe_checks[1].matched);
+    assert_eq!(bad_tl.keyframe_checks[1].missing_handles, vec!["2E0"]);
+}
