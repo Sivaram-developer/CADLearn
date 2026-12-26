@@ -114,11 +114,12 @@ With both **headless AutoCAD `2027` (`accoreconsole.exe`)** and **interactive li
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| AutoCAD `2027` `accoreconsole.exe` headless suite (`640d8e1`) | **PASS (at `640d8e1`)** | Superseded for `execute_plan_steps` by Section 7 below |
-| Rebuilt `Cadl.Autocad.Core.dll` `execute_plan_steps` qualification (Section 7) | **PASS (5/5 scenarios)** | Qualified against `bin_qual_exec` (`cebefff2c018...`); rebuild default `bin\x64\Release` after closing AutoCAD GUI `PID 26888` |
-| Binary `.DWG` fixture qualification (extract + convert + round-trip) | **OPEN** | Scrubbed public `.dwg` fixture not yet committed under `tests/fixtures/` |
-| AutoCAD `2025` (`.NET 8` / `net8.0-windows`) in-host qualification | **OPEN (UNVERIFIED)** | Host absent on this workstation; build-only pass |
-| ~30-exercise Tier 1–6 human recording campaign | **OPEN** | Schema, DAG extractor, motif miner, pitfalls, and feedback ledger ready (`cadl-knowledge`) |
+| AutoCAD `2027` `accoreconsole.exe` headless suite (`640d8e1`) | **PASS (at `640d8e1`)** | Superseded by Sections 7 & 8 below |
+| Default `bin\x64\Release` rebuild + `execute_plan_steps` (Section 8) | **PASS (5/5 scenarios)** | `Cadl.Autocad.Core.dll` `923234af...` (`net10.0-windows`) & `Cadl.Autocad.Live.dll` `83b0addf...` rebuilt with `0 Warning(s), 0 Error(s)` |
+| Binary `.DWG` (`AC1032`) runtime round-trip (Section 8) | **PASS (Disposable DWG)** | `extract_scene` (`dbmod: 0`, 13 entities) + `convert_dwg_to_dxf` + `cadl analyze` verified on AutoCAD `2027`-saved `s01_binary.dwg`; committed `.dwg` fixture remains **OPEN** |
+| Committed scrubbed binary `.DWG` fixture under `tests/fixtures/` | **OPEN** | Not yet committed in repository; runtime path passed using disposable `AC1032` `.dwg` |
+| AutoCAD `2025` (`.NET 8` / `net8.0-windows`) in-host qualification | **OPEN (UNVERIFIED)** | Host absent on this workstation; build-only pass (`e11f7572...` / `63b11280...`) |
+| ~30-exercise Tier 1–6 human recording campaign | **OPEN** | Rebuilt `Cadl.Autocad.Live.dll` (`83b0addf...`) ready for live recording per `.agents/skills/cad-exercise-recording/SKILL.md` |
 
 ---
 
@@ -150,3 +151,34 @@ Validated the boundary between `cadl-planner` (pure Rust, simulator equivalence 
 3. **Default `bin\x64\Release` rebuild:** Because the interactive AutoCAD `2027` GUI (`PID 26888`) remained open from live qualification (locking `Live.dll` / `Core.dll`), this run qualified an isolated `bin_qual_exec` build (`cebefff2c018...`, deleted after capture). Rebuild `integrations/autocad/Cadl.Autocad.sln -c Release` after closing `PID 26888`.
 4. **No automated epistemic upgrade:** `UnverifiedSyntheticFallback` steps remain explicitly unverified even after matching DXF output in `accoreconsole.exe` — execution equivalence is reported independently of plan epistemic provenance.
 5. **Slice E (`crates/cadl-mcp`) remains gated** pending user review of this qualification report.
+
+---
+
+## 8. Default `bin\x64\Release` Rebuild & Binary `.DWG` Qualification (Post-Slice E `c32bc8a`)
+
+Following Slice E commit `c32bc8a` (separate from `ebe809c`), AutoCAD `2027` GUI was closed and the default solution outputs rebuilt cleanly without file locks (`dotnet build integrations/autocad/Cadl.Autocad.sln -c Release --nologo`: **0 Warning(s), 0 Error(s), `3.77s`**).
+
+### Rebuilt Default Assembly SHA-256 Digests (`bin\x64\Release`)
+
+| Assembly | Target | SHA-256 |
+| --- | --- | --- |
+| `Cadl.Autocad.Core.dll` | `net10.0-windows` | `923234af755698c24fa2d3d1987a7b455739c708f40110c6b7a29cc3cd14b54a` |
+| `Cadl.Autocad.Core.dll` | `net8.0-windows` | `e11f75729c43caee2737ea0cdd11b3cfe2d5973c4821dcef645059e85c0873d8` |
+| `Cadl.Autocad.Live.dll` | `net10.0-windows` | `83b0addfd8f1a723cc51c25d6c4d9c389798abbee3cec66ecae9a81474099bb7` |
+| `Cadl.Autocad.Live.dll` | `net8.0-windows` | `63b11280e1e54abf240c2b012ca637f7b70b413073a82b4f432dec724375a35e` |
+
+### Default `bin\x64\Release` Qualification Results (`accoreconsole.exe 26.0.60.0.0`)
+
+| Test Case | Outcome | Observed Evidence |
+| --- | --- | --- |
+| `cadl bridge-qualify` (`net10.0-windows` default DLL) | **PASS** | `qualified: true`, `host_clr: "net10_windows"`, `worker_clr: "net10_windows"`, SHA-256 `923234af755698c24fa2d3d1987a7b455739c708f40110c6b7a29cc3cd14b54a` |
+| `cadl bridge-qualify` (`net8.0-windows` default DLL) | **PASS** | `qualified: false` (expected refusal: `CLR compatibility mismatch (host=Net10Windows, worker=Net8Windows)`), SHA-256 `e11f75729c43caee2737ea0cdd11b3cfe2d5973c4821dcef645059e85c0873d8` |
+| `headless_plan_qual` (`5/5` scenarios on default DLL `923234af...`) | **PASS** (`28.41s`) | Case 1 `plan_structural_peel` (`sim_exact=true`, `autocad_reopen_exact=true`, `civkit_exact=true`, `dbmod=1`, out `c5c83473...`); Case 2 `plan_direct_primitives` (`sim_exact=true`, `autocad_reopen_exact=true`, `civkit_exact=true`, out `119cf533...`); Case 3 unverified fallback preserved (`UnverifiedSyntheticFallback`, `unverified_count=1`, out `f678c71a...`); Case 4a bad hatch order `Failed`; Case 4b valid hatch+dim `Done` (3 entities, out `dd74f03e...`); Case 5a bad fillet radius `Failed`; Case 5b pre-cancelled refused (`claimed=false`, `cancelled=true`, `receipt=false`, `lock_leaked=false`); Case 5c `1s` timeout `TIMEOUT_KILLED` (`lock_leaked=false`, `process=CLEAN`); `s01` & `blank` unchanged |
+| Disposable binary `.DWG` (`AC1032`) `extract_scene` | **PASS** | AutoCAD `2027` saved `s01_binary.dwg` (`34419` bytes, header `AC1032`, SHA-256 `74a61169d4625805320d77f9a6135ce2e9280ccc35f324a3421df8b591512b9a`). `dwg_extract` `rc=0`, `done=True`, `dbmod=0`, `lock_leaked=False`, `output_sha256: "03af1e343bb8ac7f950b71884c0d6ee3e9aaf2755e91547622f25a3b8fe7a2d3"` (matches DXF extraction `q_extract_v4` identically). `cadl analyze --scene --feature-graph` exit `0`: `13` entities (`ARC: 1`, `CIRCLE: 2`, `DIMENSION: 1`, `HATCH: 1`, `LINE: 4`, `LWPOLYLINE: 2`, `XLINE: 2`), `diag: 161.24515496597098` |
+| Disposable binary `.DWG` (`AC1032`) `convert_dwg_to_dxf` | **PASS** | `dwg_convert` `rc=0`, `done=True`, `dbmod=0`, `lock_leaked=False`, `output_sha256: "7d54815b094fb8ff22d328037b6cbe408c08df4c1587a2a2afe60b6bdc268a17"`. `cadl analyze --dxf exported.dxf` exit `0`: `11` interpreted entities (consistent with `s01` DXF). Both `s01_binary.dwg` and `s01` DXF SHA-256 unchanged (`17eb644c4de4383ecd21ed46dba9c1ac571126f4ec2a6a20575a7d75fd641b27`) |
+
+### Items Still Explicitly OPEN
+1. **Committed scrubbed binary `.DWG` fixture** under `tests/fixtures/` (disposable `AC1032` runtime round-trip passed; no `.dwg` file has been committed yet).
+2. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent on this machine; build-only pass).
+3. **~30-exercise Tier 1–6 human recording campaign** in live AutoCAD using rebuilt `Cadl.Autocad.Live.dll` (`83b0addfd8f1...`) and `.agents/skills/cad-exercise-recording/SKILL.md`.
+4. **Live re-smoke of rebuilt `Cadl.Autocad.Live.dll` (`83b0addf...`)**: `live_qual_02` passed on `3eb19ae6...`; re-confirm the rebuilt DLL during Exercise 1 of the human recording campaign (no C# code changes occurred in `Cadl.Autocad.Live` since `da470c6`, only rebuild).
