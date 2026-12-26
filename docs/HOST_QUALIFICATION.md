@@ -114,8 +114,39 @@ With both **headless AutoCAD `2027` (`accoreconsole.exe`)** and **interactive li
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| AutoCAD `2027` `accoreconsole.exe` headless suite (`640d8e1`) | **PASS (at `640d8e1`)** | Re-run required on rebuilt `Cadl.Autocad.Core.dll` (`100a0c6edbe3...`) |
-| Rebuilt `Cadl.Autocad.Core.dll` full headless job suite (`q_extract_v4`..`q_timeout`) | **OPEN** | Only `bridge-qualify` (`net10.0` true / `net8.0` false) was re-run after `da470c6` |
+| AutoCAD `2027` `accoreconsole.exe` headless suite (`640d8e1`) | **PASS (at `640d8e1`)** | Superseded for `execute_plan_steps` by Section 7 below |
+| Rebuilt `Cadl.Autocad.Core.dll` `execute_plan_steps` qualification (Section 7) | **PASS (5/5 scenarios)** | Qualified against `bin_qual_exec` (`cebefff2c018...`); rebuild default `bin\x64\Release` after closing AutoCAD GUI `PID 26888` |
 | Binary `.DWG` fixture qualification (extract + convert + round-trip) | **OPEN** | Scrubbed public `.dwg` fixture not yet committed under `tests/fixtures/` |
 | AutoCAD `2025` (`.NET 8` / `net8.0-windows`) in-host qualification | **OPEN (UNVERIFIED)** | Host absent on this workstation; build-only pass |
 | ~30-exercise Tier 1–6 human recording campaign | **OPEN** | Schema, DAG extractor, motif miner, pitfalls, and feedback ledger ready (`cadl-knowledge`) |
+
+---
+
+## 7. Headless `execute_plan_steps` Qualification (`AutoCAD 2027`, Post-Slice D `179de68`)
+
+Validated the boundary between `cadl-planner` (pure Rust, simulator equivalence `sim2d`) and real AutoCAD `2027` execution (`accoreconsole.exe 26.0.60.0.0`, `net10.0-windows`, `.NET 10.0.12`, `Cadl.Autocad.Core.dll` SHA-256 `cebefff2c018823728a8b4497711796d693c99a1fab71452420de0a26166eb38`) via reproducible ignored test `crates/cadl-cli/tests/headless_plan_qual.rs` (`cargo test -p cadl-cli --test headless_plan_qual -- --ignored --nocapture`, exit `0` in `37.56s`).
+
+### Two Additional Real-Host Bugs Caught & Fixed in `Cadl.Autocad.Core`
+1. **`eLockViolation` (`HeadlessJobRunner.cs`):** `CADL_RUN_JOB` executes with `CommandFlags.Session`, so mutating `doc.Database` threw `eLockViolation` until wrapped in `using DocumentLock _docLock = doc.LockDocument();`.
+2. **`eDegenerateGeometry` (`PlanStepExecutor.cs`):** Shrinking a closed `Polyline` to 0 vertices via `RemoveVertexAt` before re-adding filleted vertices threw `eDegenerateGeometry`. Fixed by appending the 8 rounded vertices before removing the original 4 (`NumberOfVertices` never drops below 8).
+
+### Execution & Separate Equivalence Matrix
+
+| Scenario | Plan ID & Operations | Receipt & Provenance | `sim2d` Exact | AutoCAD `2027` Reopen Exact | CivKit Reopen Exact | Output DXF SHA-256 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1. KB-aligned structural peel | `plan_structural_peel` (`motif_rounded_plate`: `_RECTANG` -> `_FILLET`) | **Done** (`dbmod: 1`, `step_deltas.jsonl`, no lock leak) | `true` | `true` | `true` | `f9c9216ac770cef14bca6578035fbd43eca21c2bc56ff5a2e9bc3099d56ce1db` |
+| 2. Geometrically valid alternative | `plan_direct_primitives` (explicit bulged `_PLINE`) | **Done** (`dbmod: 1`, `step_deltas.jsonl`, no lock leak) | `true` | `true` | `true` | `695c6238b7ec4be6950a76e6ff3e275b7a49a1aa5826bcfbf729514a64d83b29` |
+| 3. Unverified fallback plan | `plan_structural_peel` (unpeeled `_ARC`, `unverified_count: 1`) | **Done** (`epistemic` preserved: `UnverifiedSyntheticFallback` — **NOT upgraded**) | `true` | `true` | `true` | `86769ee5669a42dffe9e5d60d26941891c4596af5bd3b9987cceb00685ce441d` |
+| 4a. Hatch bad dependency order | `_HATCH` (`boundary=step-002` before creation) | **Failed** (`step_deltas.jsonl`: `"status":"failed"`, `"HATCH step 'step-001' depends on missing/unexecuted boundary step 'step-002'."`) | N/A | N/A | N/A | — |
+| 4b. Hatch + dim valid order | `_RECTANG` -> `_HATCH (ANSI31)` -> `_DIMLINEAR` | **Done** (`3` entities: `LWPOLYLINE`, `HATCH`, `DIMENSION`) | N/A | N/A (re-extracted via CivKit) | 3/3 types verified | `22562cf262d1506bbf9835a063fc3d17682f0a65ba5b1353f6cb7ea45980297f` |
+| 5a. Invalid geometry failure | `_RECTANG (100x60)` -> `_FILLET (radius=999)` | **Failed** (`lock_leaked: false`, `"FILLET radius 999 too large for rectangle edge lengths (60.00, 100.00)."`) | N/A | N/A | N/A | — |
+| 5b. Pre-cancelled job | `job.cancelled.json` passed to real `accoreconsole.exe` | **Refused** (`claimed: false`, `cancelled: true`, `receipt: false`, `lock_leaked: false`) | N/A | N/A | N/A | — |
+| 5c. Wall-clock timeout | `timeout_secs: 1` on real `accoreconsole.exe` | **Timeout Killed** (`lock_leaked: false`, `process: CLEAN`) | N/A | N/A | N/A | — |
+| Original drawing isolation | `s01_autocad2027_2d_plate/drawing.dxf` & `blank_source.dxf` | **PASS** (`s01_unchanged: true`, `blank_unchanged: true`, `s01_sha: 17eb644c4de4383ecd21ed46dba9c1ac571126f4ec2a6a20575a7d75fd641b27`) | — | — | — | — |
+
+### Known Limitations of `PlanStepExecutor.cs` (Before Slice E)
+1. **Implemented subset:** `UCS`, `LAYER`, `LINE`, `RECTANG`, `PLINE`, `CIRCLE`, `ARC`, `FILLET` (closed 4-vertex rectangular polyline), `ARRAYPOLAR`, `HATCH` (`AppendLoop` + `EvaluateHatch(true)`), and `DIMLINEAR` (`RotatedDimension`). Any other command (`OFFSET`, `TRIM`, `CHAMFER`, `MIRROR`, `ARRAYRECT`, `INSERT`, `TEXT`, standalone-line `FILLET`) fails loudly with `receipt.failed.json` (`NotSupportedException`).
+2. **Non-UI database execution:** `PlanStepExecutor.cs` drives `AcDbMgd` (`accoreconsole.exe`'s real AutoCAD `2027` geometry kernel) rather than interactive prompt strings, ensuring zero dialog blocking and deterministic handle capture in `step_deltas.jsonl`.
+3. **Default `bin\x64\Release` rebuild:** Because the interactive AutoCAD `2027` GUI (`PID 26888`) remained open from live qualification (locking `Live.dll` / `Core.dll`), this run qualified an isolated `bin_qual_exec` build (`cebefff2c018...`, deleted after capture). Rebuild `integrations/autocad/Cadl.Autocad.sln -c Release` after closing `PID 26888`.
+4. **No automated epistemic upgrade:** `UnverifiedSyntheticFallback` steps remain explicitly unverified even after matching DXF output in `accoreconsole.exe` — execution equivalence is reported independently of plan epistemic provenance.
+5. **Slice E (`crates/cadl-mcp`) remains gated** pending user review of this qualification report.

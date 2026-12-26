@@ -34,7 +34,6 @@ public sealed class HeadlessJobRunner
         {
             job = AtomicProtocol.ClaimJob(jobDir);
             string acadVersion = Application.GetSystemVariable("ACADVER")?.ToString() ?? "unknown";
-            int dbmod = Convert.ToInt32(Application.GetSystemVariable("DBMOD") ?? 0);
 
             if (!string.Equals(job.ExpectedHostClr, CadlContracts.CurrentHostClr, StringComparison.Ordinal))
             {
@@ -58,6 +57,8 @@ public sealed class HeadlessJobRunner
             Document doc = Application.DocumentManager.MdiActiveDocument
                 ?? throw new InvalidOperationException("No active document inside accoreconsole.exe.");
             string outputPath = Path.Combine(jobDir, job.OutputFileName);
+            string? stepDeltasFile = null;
+            List<string> diagnostics = [];
 
             switch (job.Operation)
             {
@@ -121,14 +122,21 @@ public sealed class HeadlessJobRunner
                 }
 
                 case "execute_plan_steps":
-                    throw new NotSupportedException(
-                        "execute_plan_steps is deferred to Slice D (reverse-construction plan verification).");
+                {
+                    using DocumentLock _docLock = doc.LockDocument();
+                    PlanStepExecutionResult res =
+                        PlanStepExecutor.Execute(doc.Database, jobDir, job.Steps, outputPath);
+                    stepDeltasFile = res.StepDeltasFile;
+                    diagnostics = res.Diagnostics;
+                    break;
+                }
 
                 default:
                     throw new NotSupportedException($"Unsupported headless operation '{job.Operation}'.");
             }
 
             string outputSha = AtomicProtocol.Sha256FileHex(outputPath);
+            int finalDbmod = Convert.ToInt32(Application.GetSystemVariable("DBMOD") ?? 0);
             AtomicProtocol.WriteReceipt(jobDir, new JobReceiptDto
             {
                 JobId = job.JobId,
@@ -137,9 +145,11 @@ public sealed class HeadlessJobRunner
                 AutocadVersion = acadVersion,
                 WorkerDllSha256 = workerSha,
                 InputDrawingSha256 = inputSha,
-                Dbmod = dbmod,
+                Dbmod = finalDbmod,
                 OutputFileName = job.OutputFileName,
                 OutputSha256 = outputSha,
+                StepDeltasFile = stepDeltasFile,
+                Diagnostics = diagnostics,
             });
         }
         catch (System.Exception ex)
@@ -161,6 +171,9 @@ public sealed class HeadlessJobRunner
                     WorkerDllSha256 = workerSha,
                     InputDrawingSha256 = job.InputDrawingSha256,
                     Dbmod = Convert.ToInt32(Application.GetSystemVariable("DBMOD") ?? 0),
+                    StepDeltasFile = File.Exists(Path.Combine(jobDir, "step_deltas.jsonl"))
+                        ? "step_deltas.jsonl"
+                        : null,
                     Error = new BridgeErrorDetailDto
                     {
                         Code = "WORKER_EXCEPTION",
