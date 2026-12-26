@@ -16,6 +16,7 @@ members = [
     "crates/cadl-explainer",
     "crates/cadl-docgen",
     "crates/cadl-cli",
+    "crates/cadl-mcp",
 ]
 exclude = [
     "crates/civkit-drawing/fuzz",

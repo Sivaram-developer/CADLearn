@@ -23,6 +23,7 @@ Every layer boundary exposes versioned, self-describing JSON DTOs decoupled from
 | Plan | `cadl-planner` | `cadl.planner.result` | `1.0.0` | Slice D Implemented |
 | L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.1.0` | Slice D Implemented (backward-compatible with `1.0.0` JSON) |
 | L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.1.0` | Slice D Implemented (backward-compatible with `1.0.0` JSON) |
+| MCP | `cadl-mcp` | `tools/list` + `tools/call` (12 tools, JSON-RPC 2.0 stdio) | `1.0.0` | Slice E Implemented (replaceable transport, zero core logic) |
 
 ## 2. Versioning Policy
 
@@ -66,3 +67,10 @@ pub trait DxfAnalyzer {
 - `cadl teach (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--title <title>] [--out <lesson.md>] [--lesson-json <lesson.json>]`
 - `cadl reconstruct --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <json>]`
 - `cadl export-md --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <lesson.md>] [--lesson-json <lesson.json>]`
+
+## 6. Replaceable Stdio MCP Server (`cadl-mcp`)
+
+- `cadl-mcp [--workspace-root <dir>] [--accore <accoreconsole.exe>] [--worker-dll <Cadl.Autocad.Core.dll>]`
+- Speaks newline-delimited JSON-RPC 2.0 (MCP `2024-11-05` / `2025-03-26`) over stdin/stdout with zero duplicated core logic.
+- Without `--accore`, both execution submission and cancellation are disabled (`EXECUTION_DISABLED`) while read-only inspection/planning/teaching tools remain available.
+- When `--accore` is supplied, `--worker-dll` and `--workspace-root` are required at startup; all three paths are pinned and cannot be overridden by callers (`EXECUTION_PATH_OVERRIDE_FORBIDDEN`).

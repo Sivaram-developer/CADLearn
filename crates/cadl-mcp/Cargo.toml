@@ -1,0 +1,31 @@
+# Licensed under the Apache License, Version 2.0 (see LICENSE).
+[package]
+name = "cadl-mcp"
+description = "CADL replaceable pure-Rust stdio MCP server wrapping existing deterministic CADLearn libraries"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cadl-mcp"
+path = "src/main.rs"
+
+[dependencies]
+cadl-analysis.workspace = true
+cadl-bridge.workspace = true
+cadl-docgen.workspace = true
+cadl-ingest.workspace = true
+cadl-knowledge.workspace = true
+cadl-log-parser.workspace = true
+cadl-planner.workspace = true
+cadl-reconstruct.workspace = true
+cadl-trace.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

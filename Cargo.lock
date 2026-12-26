@@ -95,6 +95,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadl-mcp"
+version = "0.1.0"
+dependencies = [
+ "cadl-analysis",
+ "cadl-bridge",
+ "cadl-docgen",
+ "cadl-ingest",
+ "cadl-knowledge",
+ "cadl-log-parser",
+ "cadl-planner",
+ "cadl-reconstruct",
+ "cadl-trace",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cadl-planner"
 version = "0.1.0"
 dependencies = [
