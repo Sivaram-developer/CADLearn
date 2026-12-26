@@ -3,35 +3,48 @@
 //! Licensed under the Apache License, Version 2.0.
 //!
 //! # Responsibilities
-//! - Define the versioned [`GeometrySceneDto`] contract (`cadl.analysis.geometry_scene` `1.0.0`).
+//! - Define the versioned [`GeometrySceneDto`] contract (`cadl.analysis.geometry_scene` `1.1.0`,
+//!   backward-compatible with `1.0.0` JSON).
 //! - Define the [`DxfAnalyzer`] trait boundary so any DXF reader backend (such as CivKit)
 //!   can plug in cleanly without changing `cadl-ingest`, `cadl-log-parser`, `cadl-reconstruct`,
 //!   or `cadl-docgen`.
 //! - Provide [`CivKitDxfAnalyzer`] backed by the vendored Apache-2.0 CivKit DXF reader crates
 //!   and [`NullDxfAnalyzer`] when running in `.LOG`-only mode.
+//! - Provide deterministic [`FeatureGraphExtractor`] (`cadl.analysis.feature_graph` `1.0.0`)
+//!   and [`DefectDetector`] (`cadl.analysis.defects` `1.0.0`), plus handle-based scene diffing.
 //!
 //! # Boundaries
 //! - Upstream: Layer 1 (`cadl-ingest`).
 //! - Downstream: Layer 4 (`cadl-reconstruct`) and Layer 6 (`cadl-docgen`).
-//! - Purely deterministic; makes no AI or network calls.
+//! - Purely deterministic; zero AutoCAD runtime, AI/LLM, MCP, or network dependencies.
 
 mod bbox;
 mod civkit;
+pub mod defects;
 pub mod diff;
 pub mod dto;
+pub mod feature_graph;
 
 use std::fmt;
 
 use cadl_ingest::IngestedDxf;
 
 pub use civkit::CivKitDxfAnalyzer;
+pub use defects::{
+    DEFECTS_SCHEMA_ID, DEFECTS_SCHEMA_VERSION, DefectDetector, DefectDetectorOptions,
+    DefectSeverity, DrawingDefectDto, DrawingDefectsDto,
+};
 pub use diff::{DiffEntityEntryDto, SceneDiffDto, diff_dxf_scenes};
-
 pub use dto::{
-    AnalysisDiagnosticDto, AnalysisDiagnosticSeverity, BBox2Dto, BlockSummaryDto, EntitySummaryDto,
-    GEOMETRY_SCENE_SCHEMA_ID, GEOMETRY_SCENE_SCHEMA_VERSION, GeometrySceneDto, HatchBoundaryDto,
-    HatchEdgeDto, HatchPathDto, LayerSummaryDto, Point2Dto, PolylineVertexDto, SourceDxfDto,
-    UnitsStatusDto, ValueOrigin,
+    AnalysisDiagnosticDto, AnalysisDiagnosticSeverity, BBox2Dto, BlockSummaryDto,
+    EntityGeometryDetailDto, EntitySummaryDto, GEOMETRY_SCENE_SCHEMA_ID,
+    GEOMETRY_SCENE_SCHEMA_VERSION, GeometrySceneDto, HatchBoundaryDto, HatchBoundaryEdgeDto,
+    HatchEdgeDto, HatchLoopDto, HatchLoopKindDto, HatchPathDto, LayerSummaryDto, Point2Dto,
+    Point3Dto, PolylineVertexDto, SourceDxfDto, UnitsStatusDto, ValueOrigin, VertexBulgeDto,
+};
+pub use feature_graph::{
+    FEATURE_GRAPH_SCHEMA_ID, FEATURE_GRAPH_SCHEMA_VERSION, FeatureGraphDiagnosticDto,
+    FeatureGraphDto, FeatureGraphExtractor, FeatureGraphOptions, GeometricRelationDto,
 };
 
 /// Errors produced while analyzing a DXF file or validating a serialized geometry scene.

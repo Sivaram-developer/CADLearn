@@ -8,8 +8,8 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 
 use cadl_analysis::{
-    BBox2Dto, EntitySummaryDto, GeometrySceneDto, HatchBoundaryDto, HatchEdgeDto, Point2Dto,
-    PolylineVertexDto, UnitsStatusDto,
+    BBox2Dto, EntitySummaryDto, GeometrySceneDto, HatchBoundaryDto, HatchBoundaryEdgeDto,
+    Point2Dto, PolylineVertexDto, UnitsStatusDto,
 };
 
 /// Configuration for deterministic 2D SVG rendering.
@@ -478,11 +478,11 @@ fn append_bulge_step(
     );
 }
 
-fn append_edges_path(d: &mut String, edges: &[HatchEdgeDto], proj: &Projection) {
+fn append_edges_path(d: &mut String, edges: &[HatchBoundaryEdgeDto], proj: &Projection) {
     let mut need_move = true;
     for edge in edges {
         match *edge {
-            HatchEdgeDto::Line { start, end } => {
+            HatchBoundaryEdgeDto::Line { start, end } => {
                 let (x1, y1) = proj.map(start);
                 let (x2, y2) = proj.map(end);
                 if need_move {
@@ -491,7 +491,7 @@ fn append_edges_path(d: &mut String, edges: &[HatchEdgeDto], proj: &Projection) 
                 }
                 let _ = write!(d, "L {x2:.2} {y2:.2} ");
             }
-            HatchEdgeDto::Arc {
+            HatchBoundaryEdgeDto::Arc {
                 center,
                 radius,
                 start_deg,

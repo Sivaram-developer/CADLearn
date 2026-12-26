@@ -1,4 +1,4 @@
-//! Versioned editable Lesson IR (`cadl.docgen.lesson` `1.0.0`).
+//! Versioned editable Lesson IR (`cadl.docgen.lesson` `1.2.0`).
 //!
 //! Immutable deterministic evidence (commands, line numbers, exact parameters, epistemic tags)
 //! is kept distinct from instructor-editable presentation fields (`instructor_note`, `visible`,
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 /// Stable schema identifier for serialized editable lessons.
 pub const LESSON_SCHEMA_ID: &str = "cadl.docgen.lesson";
-/// Semantic version of [`LessonDto`].
+/// Semantic version of [`LessonDto`] (backward-compatible with `1.0.0`/`1.1.0` JSON).
 pub const LESSON_SCHEMA_VERSION: &str = "1.2.0";
 
 /// Stable schema identifier for reusable instructor lesson templates.
@@ -127,6 +127,24 @@ pub struct LessonStepDto {
     /// Optional instructor-attached screenshot images (PNG/JPEG data URLs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<StepAttachmentDto>,
+    /// Factual rationale explaining why this operation is recommended (v1.1+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    /// Originating `cadl-knowledge` motif ID, if applicable (v1.1+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motif_id: Option<String>,
+    /// Originating `cadl-knowledge` workflow variant ID, if applicable (v1.1+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_id: Option<String>,
+    /// Alternative valid construction paths surfaced for this step (v1.1+).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternative_workflows: Vec<String>,
+    /// Pitfall warnings linked from the Knowledge Base (v1.1+).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pitfall_warnings: Vec<String>,
+    /// Provenance citations back to source knowledge recordings (v1.1+).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pattern_provenance: Vec<String>,
 }
 
 /// Logical lesson section grouping one or more steps.
@@ -142,12 +160,12 @@ pub struct LessonSectionDto {
     pub step_ids: Vec<String>,
 }
 
-/// Editable, format-agnostic teaching-document IR (`cadl.docgen.lesson` `1.0.0`).
+/// Editable, format-agnostic teaching-document IR (`cadl.docgen.lesson` `1.2.0`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LessonDto {
     /// Contract schema identifier (`cadl.docgen.lesson`).
     pub schema: String,
-    /// Contract schema version (`1.0.0`).
+    /// Contract schema version (`1.2.0`).
     pub schema_version: String,
     /// Editable lesson title.
     pub title: String,
@@ -172,6 +190,9 @@ pub struct LessonDto {
     pub gaps: Vec<GapItemDto>,
     /// Explicit limitations and verification disclosures.
     pub limitations: Vec<String>,
+    /// Explicit ambiguity disclosures when multiple valid construction paths exist (v1.1+).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambiguity_notes: Vec<String>,
 }
 
 impl LessonDto {

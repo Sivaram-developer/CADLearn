@@ -1,6 +1,6 @@
 # CADLearn API & Schema Contracts
 
-Every layer boundary exposes versioned, self-describing JSON DTOs decoupled from internal Rust structs. Consumers (CLI, Desktop App, AutoCAD Plugin, or external AI agents) rely exclusively on these contracts.
+Every layer boundary exposes versioned, self-describing JSON DTOs decoupled from internal Rust structs. Consumers (CLI, MCP server, Desktop App, AutoCAD Plugin, or external AI agents) rely exclusively on these contracts.
 
 ## 1. Schema Registry
 
@@ -9,11 +9,23 @@ Every layer boundary exposes versioned, self-describing JSON DTOs decoupled from
 | L1 | `cadl-ingest` | `cadl.ingest.session` | `1.0.0` | Implemented |
 | L1 (Error) | `cadl-ingest` | `cadl.ingest.error` | `1.0.0` | Implemented |
 | L2 | `cadl-log-parser` | `cadl.log_parser.transcript` | `1.2.0` | Implemented (`CommandLogParser` trait + `AutoCadLogParser` + `VerificationStatusDto`, backward-compat `autocad_2027_verified`) |
-| L3 | `cadl-analysis` | `cadl.analysis.geometry_scene` | `1.1.0` | Implemented (`CivKitDxfAnalyzer`, backward-compat `1.0.0`) |
-| L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.2.0` | Implemented (`MatchConfidence`, `StepMatchStatus`, candidates, `EXTEND`, undo mismatch guard) |
+| L3 | `cadl-analysis` | `cadl.analysis.geometry_scene` | `1.1.0` | Implemented (`CivKitDxfAnalyzer`, flat + rich `detail` fields, backward-compatible with `1.0.0` JSON) |
+| L3 | `cadl-analysis` | `cadl.analysis.feature_graph` | `1.0.0` | Slice A Implemented |
+| L3 | `cadl-analysis` | `cadl.analysis.defects` | `1.0.0` | Slice A Implemented |
+| L3 | `cadl-analysis` / CLI | `cadl.analysis.bundle` | `1.0.0` | Slice A Implemented |
+| Obs | `cadl-trace` | `cadl.trace.manifest` | `1.0.0` | Slice B Implemented & AutoCAD 2027 qualified |
+| Obs | `cadl-trace` | `cadl.trace.event` | `1.0.0` | Slice B Implemented & AutoCAD 2027 qualified |
+| IPC | `cadl-bridge` | `cadl.bridge.job` | `1.0.0` | Slice B Implemented & AutoCAD 2027 qualified |
+| IPC | `cadl-bridge` | `cadl.bridge.receipt` | `1.0.0` | Slice B Implemented & AutoCAD 2027 qualified |
+| IPC | `cadl-bridge` | `cadl.bridge.qualification` | `1.0.0` | Slice B Implemented & AutoCAD 2027 qualified |
+| Know | `cadl-knowledge` | `cadl.knowledge.kb` | `1.0.0` | Slice C Implemented |
+| Know | `cadl-knowledge` | `cadl.knowledge.feedback` | `1.0.0` | Slice C Implemented |
+| Plan | `cadl-planner` | `cadl.planner.result` | `1.0.0` | Slice D Implemented |
+| L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.2.0` | Implemented (match confidence, candidates, `EXTEND`, undo mismatch guard, synthetic plan provenance, backward-compat `1.0.0`/`1.1.0`) |
 | L5 | `cadl-explainer` | `cadl.explainer.step` | `1.0.0` | Implemented (offline-default trait + anti-fabrication verifier; no default HTTP deps) |
-| L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.2.0` | Implemented (per-version verification, match statuses, optional explanation overlay, MD/HTML/SVG) |
+| L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.2.0` | Implemented (per-version verification, match statuses, plan provenance, optional explanation overlay, MD/HTML/SVG) |
 | L6 (Template) | `cadl-docgen` | `cadl.docgen.template` | `1.0.0` | Implemented (reusable boilerplate & annotation snippets without session provenance) |
+| MCP | `cadl-mcp` | `tools/list` + `tools/call` (12 tools, JSON-RPC 2.0 stdio) | `1.0.0` | Slice E Implemented (replaceable transport, zero core logic) |
 | Phase 3 (Coach) | `cadl-cli` | `cadl.coach.{plan,event,feedback}` | `1.0.0` | Implemented (pure-Rust replay engine + stdio NDJSON IPC + thin AutoCAD `.NET` plugin) |
 
 ## 2. Versioning Policy
@@ -45,14 +57,28 @@ pub trait DxfAnalyzer {
 
 ## 5. CLI Contract (`cadl-cli`)
 
-`cadl` writes valid JSON (or Markdown for `export-md`) to `--out <path>` or `stdout`, and human-readable errors to `stderr` with non-zero exit codes on failure:
+`cadl` writes valid JSON (or Markdown/HTML for `export-md`/`export-html`/`teach`) to `--out <path>` or `stdout`, and human-readable errors to `stderr` with non-zero exit codes on failure:
 
-- `cadl ingest --log <path> [--dxf <path>] [--out <json>]`
-- `cadl parse-log --log <path> [--allow-win1252] [--out <json>]`
+- `cadl ingest --log <path> [--dxf <path>] [--allow-win1252] [--out <json>]`
+- `cadl parse-log --log <path> [--allow-win1252] [--no-filter] [--out <json>]`
+- `cadl analyze (--dxf <path> | --scene <scene.json>) [--feature-graph] [--defects] [--all] [--out <json>]`
 - `cadl analyze-dxf --dxf <path> [--out <scene.json>]`
+- `cadl trace-replay --trace <events.jsonl> [--at-seq <N>] [--out <json>]`
+- `cadl bridge-qualify --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> [--out <json>]`
+- `cadl kb-build --exercises <dir> [--feedback <feedback.json>] [--out <kb.json>]`
+- `cadl feedback --kb <kb.json> --ledger <feedback.json> [--out <kb.json>]`
+- `cadl plan (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--out <plan.json>]`
+- `cadl teach (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--title <title>] [--out <lesson.md>] [--lesson-json <lesson.json>]`
 - `cadl reconstruct --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <json>]`
 - `cadl export-md --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <lesson.md>] [--lesson-json <lesson.json>]`
 - `cadl export-html --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <lesson.html>] [--lesson-json <lesson.json>]`
 - `cadl coach-plan --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--title <title>] [--out <plan.json>]`
 - `cadl coach-verify --plan <plan.json> --events <events.jsonl> [--out <feedback.jsonl>]`
 - `cadl coach-stdio --plan <plan.json>` (read-only NDJSON stdio IPC for `integrations/autocad/`)
+
+## 6. Replaceable Stdio MCP Server (`cadl-mcp`)
+
+- `cadl-mcp [--workspace-root <dir>] [--accore <accoreconsole.exe>] [--worker-dll <Cadl.Autocad.Core.dll>]`
+- Speaks newline-delimited JSON-RPC 2.0 (MCP `2024-11-05` / `2025-03-26`) over stdin/stdout with zero duplicated core logic.
+- Without `--accore`, both execution submission and cancellation are disabled (`EXECUTION_DISABLED`) while read-only inspection/planning/teaching tools remain available.
+- When `--accore` is supplied, `--worker-dll` and `--workspace-root` are required at startup; all three paths are pinned and cannot be overridden by callers (`EXECUTION_PATH_OVERRIDE_FORBIDDEN`).

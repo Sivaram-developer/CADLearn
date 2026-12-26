@@ -186,6 +186,12 @@ Specify radius of circle or [Diameter]: 4";
         hatch_solid: None,
         hatch_paths: None,
         dimension_type: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: None,
     });
     scene.entities.push(EntitySummaryDto {
         handle: Some("10B".to_owned()),
@@ -209,6 +215,12 @@ Specify radius of circle or [Diameter]: 4";
         hatch_solid: None,
         hatch_paths: None,
         dimension_type: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: None,
     });
     scene.entities.push(EntitySummaryDto {
         handle: Some("10C".to_owned()),
@@ -232,6 +244,12 @@ Specify radius of circle or [Diameter]: 4";
         hatch_solid: None,
         hatch_paths: None,
         dimension_type: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: None,
     });
 
     let process = reconstruct_process(&transcript, Some(&scene), &ReconstructOptions::default());
@@ -420,6 +438,12 @@ Command:";
             hatch_solid: None,
             hatch_paths: None,
             dimension_type: None,
+            color_aci: None,
+            true_color: None,
+            linetype: None,
+            lineweight: None,
+            extrusion: None,
+            detail: None,
         });
     }
 

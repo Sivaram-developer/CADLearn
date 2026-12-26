@@ -1,35 +1,46 @@
-# CADLearn (CADL) — AutoCAD Drawing Process Explainer & Interactive CAD Tutor
+# CADLearn (CADL) — Deterministic AutoCAD Learning Engine, MCP Server & Process Explainer
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-CADL converts AutoCAD drawing sessions (command logs from `LOGFILEON` plus optional ASCII `.DXF` drawings) into structured, accurate, student-friendly teaching materials. It distinguishes explicitly between **observed command-log evidence**, **established DXF geometry**, **heuristic inferences**, and **unknown/missing information**.
+CADL is a deterministic, pure-Rust AutoCAD learning engine that combines **geometry/feature/defect analysis**, **live AutoCAD observation traces**, **isolated headless AutoCAD execution**, **compiled workflow knowledge bases**, **reverse-construction planning**, a **replaceable stdio MCP server (`cadl-mcp`)**, and **command-log lesson generation**. It distinguishes explicitly between **observed command-log evidence**, **observed live reactor traces**, **established DXF geometry**, **verified synthetic plans**, **heuristic inferences**, **unverified synthetic fallbacks**, and **unknown/missing information**.
 
-## Three-Phase Roadmap
+## Strategic Direction
 
-1. **Phase 1 — Core Engine (`crates/`):** Deterministic `.LOG` ingestion, AutoCAD CLI parsing, backend-agnostic DXF geometry contract (`DxfAnalyzer`), typed 2D process reconstruction, editable Lesson IR, deterministic no-AI Markdown export, and `cadl` CLI — culminating in an evidence-gated **AI Strategy Decision** (local AI / external AI agents / no AI).
-2. **Phase 2 — Desktop Application (`apps/desktop/`):** Separate Tauri 2 workspace calling the Rust engine in-process with a zero-build HTML/CSS/ES-module UI to inspect, filter, edit, preview 2D DXF SVG geometry, and export lessons to Markdown, standalone HTML, JSON IR, and Print-to-PDF.
-3. **Phase 3 — AutoCAD Plugin & Interactive Tutor (`integrations/autocad/`):** Thin AutoCAD .NET (`net10.0`, C#) docked `PaletteSet` in **Guided Coach** mode — students describe what they want to build and CADL verifies each step live as they draw.
+`main` now consolidates the `autocad_mcp_learning_engine` architecture alongside the Phase 1B/2 core engine and desktop studio:
+
+1. **Deterministic Core Engine (`crates/`):** Analysis (`cadl-analysis`: geometry scene `1.1.0`, feature graph, defect detector, scene diff), live observation traces (`cadl-trace`), multi-target AutoCAD bridge (`cadl-bridge`), knowledge base compilation (`cadl-knowledge`), 2D construction planning (`cadl-planner`), command-log ingestion/parsing/reconstruction (`cadl-ingest`, `cadl-log-parser`, `cadl-reconstruct`), offline explainer boundary (`cadl-explainer`), lesson IR & MD/HTML/SVG export (`cadl-docgen`), and the `cadl` CLI (`cadl-cli`).
+2. **Replaceable MCP Transport (`crates/cadl-mcp`):** Pure-Rust newline-delimited JSON-RPC 2.0 stdio MCP server exposing 12 tools with zero duplicated core logic, strict path pinning, and opt-in execution.
+3. **AutoCAD .NET Integrations (`integrations/autocad/`):** Multi-target AutoCAD .NET (`net10.0-windows` for AutoCAD `2026.1.2+`/`2027`; `net8.0-windows` for AutoCAD `2025`–`2026.1.1`, C#) headless worker (`Cadl.Autocad.Core`) and live observer (`Cadl.Autocad.Live`) — qualified on AutoCAD `2027` — alongside the thin read-only Guided Coach `PaletteSet` (`CADLearn.AutoCad.csproj`). Independent `.LOG` and ASCII `.DXF` ingestion remains compatible with AutoCAD `2024–2027`.
+4. **Desktop Studio (`apps/desktop/`):** Separate Tauri 2 workspace calling the Rust engine in-process with a zero-build HTML/CSS/ES-module UI to inspect, filter, edit, preview 2D DXF SVG geometry, and export lessons to Markdown, standalone HTML, JSON IR, and Print-to-PDF.
 
 ## Workspace Layout
 
 | Layer | Crate | Role | Status |
 | --- | --- | --- | --- |
-| 1. Command-log ingestion | `crates/cadl-ingest` | Raw `.LOG`, `.DXF`, asset intake, encoding & SHA-256 provenance (`cadl.ingest.session` `1.0.0`) | Phase 1B verified |
-| 2. Command parsing & normalisation | `crates/cadl-log-parser` | AutoCAD CLI command parsing, alias mapping, params/coords, non-destructive filtering (`cadl.log_parser.transcript` `1.0.0`) | Phase 1B verified |
-| 3. Geometric analysis | `crates/cadl-analysis` (+ vendored `civkit-*`) | Backend-agnostic `GeometryScene` contract + `CivKitDxfAnalyzer` | Phase 1B verified |
-| 4. Drawing-process reconstruction | `crates/cadl-reconstruct` | Deterministic `.LOG` ↔ `.DXF` reconstruction with epistemic tags (`cadl.reconstruct.process` `1.0.0`) | Phase 1B verified |
-| 5. AI-assisted explanation | `crates/cadl-explainer` | Optional AI / agent boundary + numeric anti-fabrication verifier | Deferred (pure deterministic mode active) |
-| 6. Teaching-document generation | `crates/cadl-docgen` | Editable Lesson IR (`cadl.docgen.lesson` `1.0.0`), deterministic Markdown, 2D SVG preview, and offline print-ready HTML exporters | Phase 2 verified |
-| CLI | `crates/cadl-cli` | `cadl` CLI (`ingest`, `parse-log`, `analyze-dxf`, `reconstruct`, `export-md`, `export-html`) | Phase 2 verified |
-| Desktop Studio | `apps/desktop` | Separate Tauri 2 workspace + zero-build UI (filter panel, lesson editor, SVG preview, raw log inspector, MD/HTML/JSON/PDF export) | Phase 2 verified |
+| 1. Ingestion | `crates/cadl-ingest` | Raw `.LOG`, `.DXF`, asset intake, encoding & SHA-256 provenance (`cadl.ingest.session` `1.0.0`) | Verified |
+| 2. Command parsing | `crates/cadl-log-parser` | `CommandLogParser` trait + `AutoCadLogParser`, alias mapping, non-destructive filtering (`cadl.log_parser.transcript` `1.2.0`) | Verified |
+| 3. Geometric analysis | `crates/cadl-analysis` (+ vendored `civkit-*`) | Backend-agnostic `GeometrySceneDto` (`1.1.0`), `CivKitDxfAnalyzer`, `FeatureGraphExtractor`, `DefectDetector`, scene diff | Verified (Slice A + Phase 1B) |
+| Obs. Live trace | `crates/cadl-trace` | Live AutoCAD event trace DTOs (`cadl.trace.{manifest,event}` `1.0.0`) & deterministic replay with cross-language canonical SHA-256 | Qualified on AutoCAD 2027 |
+| IPC. Host bridge | `crates/cadl-bridge` | Isolated job directories, CLR compatibility checks, atomic protocol & `accoreconsole.exe` supervisor | Qualified on AutoCAD 2027 |
+| Know. Knowledge base | `crates/cadl-knowledge` | Deterministic workflow DAGs, motif grammar, pitfall catalog, feedback ledger (`cadl.knowledge.{kb,feedback}` `1.0.0`) | Implemented (Slice C) |
+| 4. Reconstruction | `crates/cadl-reconstruct` | Deterministic `.LOG` ↔ `.DXF` reconstruction, epistemic tags, match confidence, ambiguity preservation (`1.2.0`) | Verified |
+| Plan. Synthetic planner | `crates/cadl-planner` | 2D simulation, target-geometry diffing, deterministic reverse-construction planning (`cadl.planner.result` `1.0.0`) | Implemented (Slice D) |
+| 5. Explainer boundary | `crates/cadl-explainer` | Offline-default optional AI/agent trait + numeric anti-fabrication verifier (`1.0.0`) | Implemented (offline default) |
+| 6. Lesson generation | `crates/cadl-docgen` | Editable Lesson IR (`1.2.0`), templates (`1.0.0`), Markdown, 2D SVG preview, offline HTML exporters | Verified |
+| CLI | `crates/cadl-cli` | `cadl` CLI (`ingest`, `parse-log`, `analyze`, `analyze-dxf`, `trace-replay`, `bridge-qualify`, `kb-build`, `feedback`, `plan`, `teach`, `reconstruct`, `export-md`, `export-html`, `coach-*`) | Verified |
+| MCP | `crates/cadl-mcp` | Replaceable pure-Rust stdio JSON-RPC 2.0 MCP server (12 tools, allowlist & pinned execution) | Implemented (Slice E) |
+| Desktop Studio | `apps/desktop` | Separate Tauri 2 workspace + zero-build UI (Light Drafting-Paper theme, SVG preview, MD/HTML/JSON/PDF export) | Phase 2 verified |
 
 ## Documentation & Methodology
 
 CADLearn follows a customized **Evidence-Gated Development** workflow (`G1–G7`, Standard profile):
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Engine-first dependency rule & 3-phase architecture
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Engine-first dependency rule, layered architecture & MCP/AutoCAD surfaces
 - [docs/ENGINEERING_STANDARDS.md](docs/ENGINEERING_STANDARDS.md) — Epistemic trust rules & verification standards
-- [docs/API_DESIGN.md](docs/API_DESIGN.md) — Versioned JSON schemas & CLI contract
+- [docs/API_DESIGN.md](docs/API_DESIGN.md) — Versioned JSON schemas, CLI contract & `cadl-mcp` contract
+- [docs/HOST_QUALIFICATION.md](docs/HOST_QUALIFICATION.md) — Real AutoCAD `2027` (`accoreconsole.exe` & `acad.exe`) qualification evidence
+- [docs/EXERCISE_RECORDING_CAMPAIGN.md](docs/EXERCISE_RECORDING_CAMPAIGN.md) — 30-exercise tiered 2D recording plan & Exercise 1 live qualification status
+- [docs/CIVKIT_VENDORING.md](docs/CIVKIT_VENDORING.md) — Vendored CivKit crate boundaries & maintenance policy
 - [planning/IMPLEMENTATION_PLAN.md](planning/IMPLEMENTATION_PLAN.md) — Phased roadmap & milestones
 - [planning/MVP_SCOPE.md](planning/MVP_SCOPE.md) — In-scope items & explicit deferrals
 - [planning/ACCEPTANCE_CRITERIA.md](planning/ACCEPTANCE_CRITERIA.md) — `G1–G7` gate checklists
@@ -41,14 +52,19 @@ Internal project notes (internal decisions, AI handovers, scratch logs) live loc
 ## Verification Commands
 
 ```powershell
-# Core engine workspace
+# Hygiene gates
+python scripts/check_fixture_privacy.py
+python scripts/check_boundaries.py
+
+# Core engine workspace (including cadl-trace, cadl-bridge, cadl-knowledge, cadl-planner, cadl-mcp)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# Phase 2 desktop studio (Tauri 2)
+# Desktop studio (Tauri 2)
+cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml -- --check
+cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
-cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
 ## License

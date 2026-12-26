@@ -10,7 +10,7 @@ use crate::{lifecycle_label, ordered_visible_sections};
 /// Configuration for deterministic Markdown export.
 #[derive(Debug, Clone)]
 pub struct MarkdownOptions {
-    /// Include epistemic provenance badges (`[Observed]`, `[Geometry]`, `[Inferred]`, `[Unknown]`).
+    /// Include epistemic provenance badges (`[Observed]`, `[Geometry]`, `[Inferred]`, `[Unknown]`, etc.).
     pub show_epistemic_badges: bool,
     /// Include a collapsible/appendix section listing cancelled, undone, or filtered steps.
     pub include_non_active_appendix: bool,
@@ -48,8 +48,21 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
             "| Command Log | `{}` ({} bytes, SHA-256 `{short_hash}...`) |",
             log.file_name, log.byte_len
         );
+    } else if lesson.source_dxf.is_some() {
+        let _ = writeln!(
+            out,
+            "| Input Mode | Synthesized from DXF/scene + Knowledge Base (no command log) |"
+        );
     } else {
         let _ = writeln!(out, "| Command Log | Inline / in-memory transcript |");
+    }
+    if let Some(dxf) = &lesson.source_dxf {
+        let short_hash: String = dxf.sha256.chars().take(12).collect();
+        let _ = writeln!(
+            out,
+            "| Source DXF | `{}` ({} bytes, SHA-256 `{short_hash}...`) |",
+            dxf.file_name, dxf.byte_len
+        );
     }
     let corr_label = match lesson.geometry_correlation_status {
         GeometryCorrelationStatus::NotProvidedLogOnly => {
@@ -115,6 +128,16 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
             step_counter += 1;
             write_step(&mut out, step_counter, step, options);
         }
+    }
+
+    // Ambiguities & multiple valid interpretations
+    if !lesson.ambiguity_notes.is_empty() {
+        let _ = writeln!(out, "## Ambiguities & Alternative Interpretations");
+        let _ = writeln!(out);
+        for note in &lesson.ambiguity_notes {
+            let _ = writeln!(out, "- {note}");
+        }
+        let _ = writeln!(out);
     }
 
     // Gaps & Uncertainty
@@ -234,6 +257,35 @@ fn write_step(
             let _ = writeln!(out, "  - `[Geometry]` {g}");
         }
     }
+    if let Some(why) = &step.rationale {
+        let _ = writeln!(out, "- **Why This Step:** {why}");
+    }
+    if step.motif_id.is_some() || !step.pattern_provenance.is_empty() {
+        let mut refs = Vec::new();
+        if let Some(mid) = &step.motif_id {
+            refs.push(format!("motif `{mid}`"));
+        }
+        if let Some(vid) = &step.variant_id {
+            refs.push(format!("variant `{vid}`"));
+        }
+        for p in &step.pattern_provenance {
+            refs.push(format!("`{p}`"));
+        }
+        let _ = writeln!(out, "- **Pattern Provenance:** {}", refs.join(", "));
+    }
+    if !step.alternative_workflows.is_empty() {
+        let _ = writeln!(
+            out,
+            "- **Alternative Valid Workflows:** {}",
+            step.alternative_workflows.join(" | ")
+        );
+    }
+    if !step.pitfall_warnings.is_empty() {
+        let _ = writeln!(out, "- **Watch Out:**");
+        for w in &step.pitfall_warnings {
+            let _ = writeln!(out, "  - {w}");
+        }
+    }
     if let Some(exp) = &step.explanation {
         let _ = writeln!(
             out,
@@ -265,8 +317,11 @@ fn write_step(
 fn epistemic_badge(tag: EpistemicTag) -> &'static str {
     match tag {
         EpistemicTag::ObservedLog => "`[Observed]`",
+        EpistemicTag::ObservedTrace => "`[Observed Trace]`",
         EpistemicTag::EstablishedGeometry => "`[Geometry]`",
+        EpistemicTag::VerifiedSyntheticPlan => "`[Verified Plan]`",
         EpistemicTag::Inferred => "`[Inferred]`",
+        EpistemicTag::UnverifiedSyntheticFallback => "`[Unverified Fallback]`",
         EpistemicTag::Unknown => "`[Unknown]`",
     }
 }

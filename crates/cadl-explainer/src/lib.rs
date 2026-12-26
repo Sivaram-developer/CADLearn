@@ -65,6 +65,12 @@ mod tests {
             candidate_matches: Vec::new(),
             match_explanation: None,
             notes: Vec::new(),
+            rationale: None,
+            motif_id: None,
+            variant_id: None,
+            alternative_workflows: Vec::new(),
+            pitfall_warnings: Vec::new(),
+            pattern_provenance: Vec::new(),
         }
     }
 

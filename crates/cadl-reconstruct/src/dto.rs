@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Stable schema identifier for serialized reconstructed processes.
 pub const RECONSTRUCT_SCHEMA_ID: &str = "cadl.reconstruct.process";
-/// Semantic version of [`ReconstructedProcessDto`].
+/// Semantic version of [`ReconstructedProcessDto`] (backward-compatible with `1.0.0`/`1.1.0` JSON).
 pub const RECONSTRUCT_SCHEMA_VERSION: &str = "1.2.0";
 
 fn default_cad_family() -> String {
@@ -71,10 +71,16 @@ pub struct GeometryCandidateDto {
 pub enum EpistemicTag {
     /// Directly proven by explicit text in the AutoCAD command log.
     ObservedLog,
+    /// Directly proven by live AutoCAD reactor telemetry (`events.jsonl`).
+    ObservedTrace,
     /// Directly proven by parsed DXF geometry facts.
     EstablishedGeometry,
+    /// Reverse-constructed step verified by forward geometric replay equivalence (not historical).
+    VerifiedSyntheticPlan,
     /// Derived heuristically (e.g., inferred repeat, stage boundary, or undo pairing).
     Inferred,
+    /// Residual direct-draw step emitted when no higher-order motif peel matched target geometry.
+    UnverifiedSyntheticFallback,
     /// Missing, truncated, ambiguous, or GUI-only evidence.
     Unknown,
 }
@@ -371,7 +377,7 @@ pub enum TypedOperation {
         /// Verbatim text content collected from `Enter text:` or `MText:` lines.
         text_value: Option<String>,
     },
-    /// `INSERT` block reference command.
+    /// `INSERT` block reference command (from command-log parsing).
     Insert {
         /// Referenced block name.
         block_name: Option<String>,
@@ -382,6 +388,39 @@ pub enum TypedOperation {
         /// Optional Y scale factor.
         scale_y: Option<NumericParamDto>,
         /// Optional rotation angle in degrees.
+        rotation_deg: Option<NumericParamDto>,
+    },
+    /// `UCS` coordinate-frame command.
+    Ucs {
+        /// Optional origin coordinate.
+        origin: Option<CoordParamDto>,
+        /// Optional Z-axis rotation angle in degrees.
+        angle_deg: Option<NumericParamDto>,
+        /// Mode (`"Origin"`, `"Z"`, `"World"`, `"Object"`, etc.).
+        mode: Option<String>,
+    },
+    /// `ARRAY`, `ARRAYRECT`, or `ARRAYPOLAR` command.
+    Array {
+        /// Array mode (`"polar"`, `"rectangular"`, or `"path"`).
+        mode: String,
+        /// Number of array items.
+        count: Option<u32>,
+        /// Linear spacing or pitch radius when known.
+        spacing: Option<NumericParamDto>,
+        /// Angular step in degrees for polar arrays.
+        angle_deg: Option<NumericParamDto>,
+        /// Base/center point when known.
+        base_point: Option<CoordParamDto>,
+    },
+    /// `INSERT` block placement command (from synthetic planning).
+    BlockInsert {
+        /// Block definition name.
+        block_name: String,
+        /// Insertion point when known.
+        position: Option<CoordParamDto>,
+        /// Uniform scale factor when known.
+        scale: Option<NumericParamDto>,
+        /// Rotation angle in degrees when known.
         rotation_deg: Option<NumericParamDto>,
     },
     /// Lossless fallback for any other or unrecognized command.
@@ -458,6 +497,24 @@ pub struct ReconstructedStepDto {
     pub match_explanation: Option<String>,
     /// Explicit caveats or uncertainty notes for this step.
     pub notes: Vec<String>,
+    /// Deterministic factual rationale explaining why this operation is recommended (v1.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    /// Originating `cadl-knowledge` motif ID, when derived from or linked to a learned motif (v1.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motif_id: Option<String>,
+    /// Originating `cadl-knowledge` workflow variant ID, when applicable (v1.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_id: Option<String>,
+    /// Valid alternative construction path summaries available for this step/plan (v1.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternative_workflows: Vec<String>,
+    /// Pitfall warnings sourced from `cadl-knowledge` `PitfallCatalogEntryDto` (v1.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pitfall_warnings: Vec<String>,
+    /// Traceable provenance references back to originating KB sessions/digests (v1.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pattern_provenance: Vec<String>,
 }
 
 /// Inferred logical grouping of active steps into a teaching stage.
@@ -521,4 +578,7 @@ pub struct ReconstructedProcessDto {
     pub gaps: Vec<GapItemDto>,
     /// Standard limitations applicable to this reconstruction run.
     pub limitations: Vec<String>,
+    /// Explicit ambiguity disclosures when multiple valid interpretations exist (v1.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambiguity_notes: Vec<String>,
 }

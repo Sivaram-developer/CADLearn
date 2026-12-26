@@ -137,6 +137,12 @@ pub fn reconstruct_process(
             candidate_matches: Vec::new(),
             match_explanation: None,
             notes,
+            rationale: None,
+            motif_id: None,
+            variant_id: None,
+            alternative_workflows: Vec::new(),
+            pitfall_warnings: Vec::new(),
+            pattern_provenance: Vec::new(),
         });
     }
 
@@ -200,6 +206,7 @@ pub fn reconstruct_process(
         stages,
         gaps,
         limitations,
+        ambiguity_notes: Vec::new(),
     }
 }
 

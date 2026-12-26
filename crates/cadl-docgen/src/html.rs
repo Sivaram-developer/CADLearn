@@ -406,8 +406,11 @@ fn write_step_html(
 fn epistemic_badge_html(tag: EpistemicTag) -> String {
     let (cls, label) = match tag {
         EpistemicTag::ObservedLog => ("badge-observed", "Observed"),
+        EpistemicTag::ObservedTrace => ("badge-observed", "Observed Trace"),
         EpistemicTag::EstablishedGeometry => ("badge-geometry", "Geometry"),
+        EpistemicTag::VerifiedSyntheticPlan => ("badge-geometry", "Verified Plan"),
         EpistemicTag::Inferred => ("badge-inferred", "Inferred"),
+        EpistemicTag::UnverifiedSyntheticFallback => ("badge-ambiguous", "Unverified Fallback"),
         EpistemicTag::Unknown => ("badge-unknown", "Unknown"),
     };
     format!("<span class=\"badge {cls}\">{label}</span>")

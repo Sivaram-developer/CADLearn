@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 
 use cadl_ingest::IngestedDxf;
 use civkit_drawing::{
-    Boundary, Budget, Dimension, Drawing, Edge, Entity, EntityKind, ExtendedEntity,
-    ExtendedEntityKind, Hatch, Insert, Limits, Note, Point3, Polyline, Text, Where, read_dxf_with,
+    Boundary, Budget, Dimension, Drawing, Edge, EdgeKind, Entity, EntityKind, EntityStyle,
+    ExtendedEntity, ExtendedEntityKind, Hatch, Insert, Limits, Note, Point3, Polyline, Text, Where,
+    read_dxf_with,
 };
 use civkit_geometry::{
     Arc as GArc, Circle as GCircle, Point, Vertex as GVertex, WorkLimit, arc_length, circle_area,
@@ -20,9 +21,10 @@ use civkit_geometry::{
 use crate::bbox::{BBox2, ellipse_local_bbox, entity_local_bbox, spline_control_hull_bbox};
 use crate::{
     AnalysisDiagnosticDto, AnalysisDiagnosticSeverity, AnalysisError, BlockSummaryDto, DxfAnalyzer,
-    EntitySummaryDto, GeometrySceneDto, HatchBoundaryDto, HatchEdgeDto, HatchPathDto,
-    LayerSummaryDto, Point2Dto, PolylineVertexDto, UnitsStatusDto, ValueOrigin,
-    source_from_ingested,
+    EntityGeometryDetailDto, EntitySummaryDto, GeometrySceneDto, HatchBoundaryDto,
+    HatchBoundaryEdgeDto, HatchEdgeDto, HatchLoopDto, HatchLoopKindDto, HatchPathDto,
+    LayerSummaryDto, Point2Dto, Point3Dto, PolylineVertexDto, UnitsStatusDto, ValueOrigin,
+    VertexBulgeDto, source_from_ingested,
 };
 
 const BACKEND_NAME: &str = "civkit";
@@ -129,6 +131,10 @@ impl DxfAnalyzer for CivKitDxfAnalyzer {
         let mut scene = GeometrySceneDto::empty(BACKEND_NAME, Some(source_from_ingested(dxf)));
         let mut diagnostics = Vec::new();
 
+        scene.acadver = drawing.acadver().map(str::to_owned);
+        scene.dimlfac = drawing
+            .dimlfac()
+            .and_then(|v| finite_opt(v, "dimlfac", "HEADER", None, &mut diagnostics));
         scene.units = resolve_units(&drawing, &mut diagnostics);
         push_reader_notes(&drawing, &mut diagnostics);
 
@@ -143,6 +149,8 @@ impl DxfAnalyzer for CivKitDxfAnalyzer {
                     off: Some(layer.off),
                     frozen: Some(layer.frozen),
                     color_raw: layer.color_raw.map(i32::from),
+                    linetype: layer.linetype.map(|id| drawing.name(id).to_owned()),
+                    lineweight: layer.lineweight,
                 },
             );
         }
@@ -202,9 +210,12 @@ impl DxfAnalyzer for CivKitDxfAnalyzer {
                         ExtendedEntityKind::Mtext(_) => saw_mtext = true,
                         _ => {}
                     }
-                    scene
-                        .entities
-                        .push(convert_extended_entity(ext, layer_name, &mut diagnostics));
+                    scene.entities.push(convert_extended_entity(
+                        &drawing,
+                        ext,
+                        layer_name,
+                        &mut diagnostics,
+                    ));
                 }
                 Where::PaperSpace => {
                     paper_space_skipped += 1;
@@ -419,6 +430,8 @@ fn increment_layer_count(layers: &mut BTreeMap<String, LayerSummaryDto>, name: &
             off: None,
             frozen: None,
             color_raw: None,
+            linetype: None,
+            lineweight: None,
         });
     entry.entity_count = entry.entity_count.saturating_add(1);
 }
@@ -483,19 +496,68 @@ fn point2_opt(
     }
 }
 
-fn base_summary(
-    handle: Option<u64>,
+fn point3_opt(
+    p: Point3,
+    field: &str,
     entity_type: &str,
+    handle: Option<u64>,
+    diagnostics: &mut Vec<AnalysisDiagnosticDto>,
+) -> Option<Point3Dto> {
+    if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
+        Some(Point3Dto {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+        })
+    } else {
+        diagnostics.push(AnalysisDiagnosticDto {
+            severity: AnalysisDiagnosticSeverity::Warning,
+            code: "NON_FINITE_VALUE_OMITTED".to_owned(),
+            message: format!(
+                "Omitted non-finite {field} on {entity_type} {}.",
+                fmt_handle_label(handle)
+            ),
+        });
+        None
+    }
+}
+
+fn non_default_extrusion(
+    extrusion: Point3,
+    entity_type: &str,
+    handle: Option<u64>,
+    diagnostics: &mut Vec<AnalysisDiagnosticDto>,
+) -> Option<Point3Dto> {
+    if extrusion.x.abs() <= 1e-12
+        && extrusion.y.abs() <= 1e-12
+        && (extrusion.z - 1.0).abs() <= 1e-12
+    {
+        return None;
+    }
+    point3_opt(extrusion, "extrusion", entity_type, handle, diagnostics)
+}
+
+struct SummaryMeta {
+    handle: Option<u64>,
+    entity_type: &'static str,
     layer: String,
     origin: ValueOrigin,
     bbox_2d: Option<BBox2>,
+    style: EntityStyle,
+    extrusion: Point3,
+}
+
+fn base_summary(
+    drawing: &Drawing,
+    meta: SummaryMeta,
+    diagnostics: &mut Vec<AnalysisDiagnosticDto>,
 ) -> EntitySummaryDto {
     EntitySummaryDto {
-        handle: format_handle(handle),
-        entity_type: entity_type.to_owned(),
-        layer,
-        origin,
-        bbox_2d: bbox_2d.and_then(BBox2::into_dto),
+        handle: format_handle(meta.handle),
+        entity_type: meta.entity_type.to_owned(),
+        layer: meta.layer,
+        origin: meta.origin,
+        bbox_2d: meta.bbox_2d.and_then(BBox2::into_dto),
         center: None,
         start: None,
         end: None,
@@ -512,6 +574,17 @@ fn base_summary(
         hatch_solid: None,
         hatch_paths: None,
         dimension_type: None,
+        color_aci: meta.style.color_aci,
+        true_color: meta.style.true_color,
+        linetype: meta.style.linetype.map(|id| drawing.name(id).to_owned()),
+        lineweight: meta.style.lineweight,
+        extrusion: non_default_extrusion(
+            meta.extrusion,
+            meta.entity_type,
+            meta.handle,
+            diagnostics,
+        ),
+        detail: None,
     }
 }
 
@@ -530,11 +603,17 @@ fn convert_entity(
         ValueOrigin::DxfStored
     };
     let mut dto = base_summary(
-        handle,
-        entity_type,
-        layer,
-        origin,
-        entity_local_bbox(entity),
+        drawing,
+        SummaryMeta {
+            handle,
+            entity_type,
+            layer,
+            origin,
+            bbox_2d: entity_local_bbox(entity),
+            style: entity.style,
+            extrusion: entity.extrusion,
+        },
+        diagnostics,
     );
 
     match &entity.kind {
@@ -581,6 +660,11 @@ fn convert_entity(
             let e_opt = finite_opt(*end_deg, "end_deg", entity_type, handle, diagnostics);
             if let (Some(c), Some(r), Some(s_deg), Some(e_deg)) = (dto.center, r_opt, s_opt, e_opt)
             {
+                dto.detail = Some(EntityGeometryDetailDto::ArcAngles {
+                    start_deg: s_deg,
+                    end_deg: e_deg,
+                    ccw: true,
+                });
                 let (s_sin, s_cos) = s_deg.to_radians().sin_cos();
                 let (e_sin, e_cos) = e_deg.to_radians().sin_cos();
                 dto.start = point2_opt(
@@ -637,6 +721,39 @@ fn convert_entity(
         EntityKind::Insert(ins) => {
             dto.center = point2_opt(ins.point, "center", entity_type, handle, diagnostics);
             dto.block_name = Some(drawing.name(ins.block).to_owned());
+            if let (Some(scale), Some(rot), Some(col_sp), Some(row_sp)) = (
+                point3_opt(ins.scale, "scale", entity_type, handle, diagnostics),
+                finite_opt(
+                    ins.rotation_deg,
+                    "rotation_deg",
+                    entity_type,
+                    handle,
+                    diagnostics,
+                ),
+                finite_opt(
+                    ins.column_spacing,
+                    "column_spacing",
+                    entity_type,
+                    handle,
+                    diagnostics,
+                ),
+                finite_opt(
+                    ins.row_spacing,
+                    "row_spacing",
+                    entity_type,
+                    handle,
+                    diagnostics,
+                ),
+            ) {
+                dto.detail = Some(EntityGeometryDetailDto::InsertParams {
+                    scale,
+                    rotation_deg: rot,
+                    columns: ins.columns,
+                    rows: ins.rows,
+                    column_spacing: col_sp,
+                    row_spacing: row_sp,
+                });
+            }
         }
         EntityKind::Hatch(hatch) => {
             dto.hatch_pattern = Some(drawing.name(hatch.pattern).to_owned());
@@ -652,9 +769,10 @@ fn convert_entity(
                 dto.hatch_paths = Some(paths);
             }
             dto.area = compute_hatch_area(hatch, handle, max_validity_pairs, diagnostics);
+            dto.detail = Some(build_hatch_detail(drawing, hatch, handle, diagnostics));
         }
         EntityKind::Dimension(dim) => {
-            populate_dimension(dim, entity_type, handle, &mut dto, diagnostics);
+            populate_dimension(drawing, dim, entity_type, handle, &mut dto, diagnostics);
         }
         _ => {}
     }
@@ -715,6 +833,48 @@ fn populate_polyline(
         );
     }
 
+    let mut valid_verts = Vec::with_capacity(poly.vertices.len());
+    let mut all_verts_finite = true;
+    for v in poly.vertices.iter() {
+        if v.x.is_finite() && v.y.is_finite() && v.bulge.is_finite() {
+            valid_verts.push(VertexBulgeDto {
+                x: v.x,
+                y: v.y,
+                bulge: v.bulge,
+            });
+        } else {
+            all_verts_finite = false;
+        }
+    }
+    let elev_opt = finite_opt(
+        poly.elevation,
+        "elevation",
+        entity_type,
+        handle,
+        diagnostics,
+    );
+    if all_verts_finite && let Some(elevation) = elev_opt {
+        let source = match poly.source {
+            civkit_drawing::PolylineSource::Lightweight => "lwpolyline",
+            civkit_drawing::PolylineSource::Old => "polyline",
+        };
+        dto.detail = Some(EntityGeometryDetailDto::Polyline {
+            vertices: valid_verts,
+            closed: poly.closed,
+            elevation,
+            source: source.to_owned(),
+        });
+    } else if !all_verts_finite {
+        diagnostics.push(AnalysisDiagnosticDto {
+            severity: AnalysisDiagnosticSeverity::Warning,
+            code: "NON_FINITE_VALUE_OMITTED".to_owned(),
+            message: format!(
+                "Omitted vertex detail on {entity_type} {} due to non-finite vertex coordinate or bulge.",
+                fmt_handle_label(handle)
+            ),
+        });
+    }
+
     if poly.vertices.len() < 2 {
         return;
     }
@@ -758,9 +918,25 @@ fn populate_text(
 ) {
     dto.start = point2_opt(text.point, "start", entity_type, handle, diagnostics);
     dto.text_value = Some(text.value.to_string());
+    if let (Some(height), Some(rotation_deg)) = (
+        finite_opt(text.height, "height", entity_type, handle, diagnostics),
+        finite_opt(
+            text.rotation_deg,
+            "rotation_deg",
+            entity_type,
+            handle,
+            diagnostics,
+        ),
+    ) {
+        dto.detail = Some(EntityGeometryDetailDto::TextParams {
+            height,
+            rotation_deg,
+        });
+    }
 }
 
 fn populate_dimension(
+    drawing: &Drawing,
     dim: &Dimension,
     entity_type: &str,
     handle: Option<u64>,
@@ -769,10 +945,12 @@ fn populate_dimension(
 ) {
     dto.start = point2_opt(dim.first_point, "start", entity_type, handle, diagnostics);
     dto.end = point2_opt(dim.second_point, "end", entity_type, handle, diagnostics);
-    dto.length = dim
+    let measurement = dim
         .measurement
         .and_then(|v| finite_opt(v, "length", entity_type, handle, diagnostics));
-    dto.text_value = dim.text.as_deref().map(str::to_owned);
+    dto.length = measurement;
+    let text_override = dim.text.as_deref().map(str::to_owned);
+    dto.text_value = text_override.clone();
     dto.dimension_type = Some(
         match dim.dim_type & 0x07 {
             0 => "linear",
@@ -785,6 +963,32 @@ fn populate_dimension(
         }
         .to_owned(),
     );
+
+    if let (Some(first_point), Some(second_point)) = (dto.start, dto.end) {
+        dto.detail = Some(EntityGeometryDetailDto::DimensionAnchors {
+            dim_type: dim.dim_type,
+            def_point: dim
+                .def_point
+                .and_then(|p| point3_opt(p, "def_point", entity_type, handle, diagnostics)),
+            text_midpoint: dim
+                .text_midpoint
+                .and_then(|p| point3_opt(p, "text_midpoint", entity_type, handle, diagnostics)),
+            first_point,
+            second_point,
+            third_point: dim
+                .third_point
+                .and_then(|p| point3_opt(p, "third_point", entity_type, handle, diagnostics)),
+            fourth_point: dim
+                .fourth_point
+                .and_then(|p| point3_opt(p, "fourth_point", entity_type, handle, diagnostics)),
+            rotation_deg: dim
+                .rotation_deg
+                .and_then(|v| finite_opt(v, "rotation_deg", entity_type, handle, diagnostics)),
+            measurement,
+            text_override,
+            dim_style: dim.dim_style.map(|id| drawing.name(id).to_owned()),
+        });
+    }
 }
 
 fn extract_hatch_paths(hatch: &Hatch) -> Vec<HatchPathDto> {
@@ -830,7 +1034,7 @@ fn extract_hatch_paths(hatch: &Hatch) -> Vec<HatchPathDto> {
                                 && end.x.is_finite()
                                 && end.y.is_finite() =>
                         {
-                            es.push(HatchEdgeDto::Line {
+                            es.push(HatchBoundaryEdgeDto::Line {
                                 start: Point2Dto {
                                     x: start.x,
                                     y: start.y,
@@ -851,7 +1055,7 @@ fn extract_hatch_paths(hatch: &Hatch) -> Vec<HatchPathDto> {
                             && start_deg.is_finite()
                             && end_deg.is_finite() =>
                         {
-                            es.push(HatchEdgeDto::Arc {
+                            es.push(HatchBoundaryEdgeDto::Arc {
                                 center: Point2Dto {
                                     x: center.x,
                                     y: center.y,
@@ -881,6 +1085,134 @@ fn extract_hatch_paths(hatch: &Hatch) -> Vec<HatchPathDto> {
         });
     }
     out
+}
+
+fn build_hatch_detail(
+    drawing: &Drawing,
+    hatch: &Hatch,
+    handle: Option<u64>,
+    diagnostics: &mut Vec<AnalysisDiagnosticDto>,
+) -> EntityGeometryDetailDto {
+    let mut loops = Vec::with_capacity(hatch.paths.len());
+    for path in hatch.paths.iter() {
+        let kind = match &path.boundary {
+            Boundary::Polyline { vertices, closed } => {
+                let mut out_verts = Vec::with_capacity(vertices.len());
+                let mut ok = true;
+                for v in vertices.iter() {
+                    if v.x.is_finite() && v.y.is_finite() && v.bulge.is_finite() {
+                        out_verts.push(VertexBulgeDto {
+                            x: v.x,
+                            y: v.y,
+                            bulge: v.bulge,
+                        });
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    HatchLoopKindDto::Polyline {
+                        vertices: out_verts,
+                        closed: *closed,
+                    }
+                } else {
+                    HatchLoopKindDto::NotSupported {
+                        edge_kind: "non_finite_polyline".to_owned(),
+                    }
+                }
+            }
+            Boundary::Edges(edges) => {
+                let mut out_edges = Vec::with_capacity(edges.len());
+                let mut ok = true;
+                for e in edges.iter() {
+                    match *e {
+                        Edge::Line { start, end } => {
+                            if start.x.is_finite()
+                                && start.y.is_finite()
+                                && end.x.is_finite()
+                                && end.y.is_finite()
+                            {
+                                out_edges.push(HatchEdgeDto::Line {
+                                    start: Point2Dto {
+                                        x: start.x,
+                                        y: start.y,
+                                    },
+                                    end: Point2Dto { x: end.x, y: end.y },
+                                });
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        Edge::Arc {
+                            center,
+                            radius,
+                            start_deg,
+                            end_deg,
+                            counter_clockwise,
+                        } => {
+                            if center.x.is_finite()
+                                && center.y.is_finite()
+                                && radius.is_finite()
+                                && start_deg.is_finite()
+                                && end_deg.is_finite()
+                            {
+                                out_edges.push(HatchEdgeDto::Arc {
+                                    center: Point2Dto {
+                                        x: center.x,
+                                        y: center.y,
+                                    },
+                                    radius,
+                                    start_deg,
+                                    end_deg,
+                                    counter_clockwise,
+                                });
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if ok {
+                    HatchLoopKindDto::Edges { edges: out_edges }
+                } else {
+                    HatchLoopKindDto::NotSupported {
+                        edge_kind: "non_finite_edge".to_owned(),
+                    }
+                }
+            }
+            Boundary::NotSupported { edge } => HatchLoopKindDto::NotSupported {
+                edge_kind: match edge {
+                    EdgeKind::Ellipse => "ellipse".to_owned(),
+                    EdgeKind::Spline => "spline".to_owned(),
+                },
+            },
+        };
+        let source_handles = path
+            .source_handles
+            .as_ref()
+            .map(|hs| hs.iter().map(|h| format!("{h:X}")).collect());
+        loops.push(HatchLoopDto {
+            flags: path.flags,
+            kind,
+            source_handles,
+        });
+    }
+
+    EntityGeometryDetailDto::HatchLoops {
+        pattern_name: drawing.name(hatch.pattern).to_owned(),
+        solid: hatch.solid,
+        associative: hatch.associativity,
+        pattern_scale: hatch
+            .pattern_scale
+            .and_then(|v| finite_opt(v, "pattern_scale", "HATCH", handle, diagnostics)),
+        pattern_angle_deg: hatch
+            .pattern_angle_deg
+            .and_then(|v| finite_opt(v, "pattern_angle_deg", "HATCH", handle, diagnostics)),
+        loops,
+    }
 }
 
 fn compute_hatch_area(
@@ -1010,6 +1342,7 @@ fn edges_to_ring(
 }
 
 fn convert_extended_entity(
+    drawing: &Drawing,
     ext: &ExtendedEntity,
     layer: String,
     diagnostics: &mut Vec<AnalysisDiagnosticDto>,
@@ -1018,34 +1351,115 @@ fn convert_extended_entity(
     match &ext.kind {
         ExtendedEntityKind::Ellipse(ellipse) => {
             let mut dto = base_summary(
-                handle,
-                "ELLIPSE",
-                layer,
-                ValueOrigin::DxfStored,
-                ellipse_local_bbox(ellipse, ext.extrusion),
+                drawing,
+                SummaryMeta {
+                    handle,
+                    entity_type: "ELLIPSE",
+                    layer,
+                    origin: ValueOrigin::DxfStored,
+                    bbox_2d: ellipse_local_bbox(ellipse, ext.extrusion),
+                    style: ext.style,
+                    extrusion: ext.extrusion,
+                },
+                diagnostics,
             );
             dto.center = ellipse
                 .center
                 .and_then(|c| point2_opt(c, "center", "ELLIPSE", handle, diagnostics));
+            dto.detail = Some(EntityGeometryDetailDto::EllipseParams {
+                major_axis: ellipse
+                    .major_axis
+                    .and_then(|p| point3_opt(p, "major_axis", "ELLIPSE", handle, diagnostics)),
+                ratio: ellipse
+                    .ratio
+                    .and_then(|v| finite_opt(v, "ratio", "ELLIPSE", handle, diagnostics)),
+                start_param: ellipse
+                    .start_param
+                    .and_then(|v| finite_opt(v, "start_param", "ELLIPSE", handle, diagnostics)),
+                end_param: ellipse
+                    .end_param
+                    .and_then(|v| finite_opt(v, "end_param", "ELLIPSE", handle, diagnostics)),
+            });
             dto
         }
-        ExtendedEntityKind::Spline(spline) => base_summary(
-            handle,
-            "SPLINE",
-            layer,
-            ValueOrigin::DxfStored,
-            spline_control_hull_bbox(spline),
-        ),
+        ExtendedEntityKind::Spline(spline) => {
+            let mut dto = base_summary(
+                drawing,
+                SummaryMeta {
+                    handle,
+                    entity_type: "SPLINE",
+                    layer,
+                    origin: ValueOrigin::DxfStored,
+                    bbox_2d: spline_control_hull_bbox(spline),
+                    style: ext.style,
+                    extrusion: ext.extrusion,
+                },
+                diagnostics,
+            );
+            let control_points = spline
+                .control_points
+                .iter()
+                .filter_map(|p| point3_opt(*p, "control_point", "SPLINE", handle, diagnostics))
+                .collect();
+            let fit_points = spline
+                .fit_points
+                .iter()
+                .filter_map(|p| point3_opt(*p, "fit_point", "SPLINE", handle, diagnostics))
+                .collect();
+            dto.detail = Some(EntityGeometryDetailDto::SplineParams {
+                flags: spline.flags,
+                degree: spline.degree,
+                control_points,
+                fit_points,
+            });
+            dto
+        }
         ExtendedEntityKind::Mtext(mtext) => {
             let pt = mtext
                 .point
                 .and_then(|p| point2_opt(p, "start", "MTEXT", handle, diagnostics));
             let bbox = pt.and_then(|p| BBox2::from_point(p.x, p.y));
-            let mut dto = base_summary(handle, "MTEXT", layer, ValueOrigin::DxfStored, bbox);
+            let mut dto = base_summary(
+                drawing,
+                SummaryMeta {
+                    handle,
+                    entity_type: "MTEXT",
+                    layer,
+                    origin: ValueOrigin::DxfStored,
+                    bbox_2d: bbox,
+                    style: ext.style,
+                    extrusion: ext.extrusion,
+                },
+                diagnostics,
+            );
             dto.start = pt;
             dto.text_value = mtext.value.as_deref().map(str::to_owned);
+            dto.detail = Some(EntityGeometryDetailDto::MtextParams {
+                height: mtext
+                    .height
+                    .and_then(|v| finite_opt(v, "height", "MTEXT", handle, diagnostics)),
+                reference_width: mtext
+                    .reference_width
+                    .and_then(|v| finite_opt(v, "reference_width", "MTEXT", handle, diagnostics)),
+                attachment_point: mtext.attachment_point,
+                rotation_raw: mtext
+                    .rotation_raw
+                    .and_then(|v| finite_opt(v, "rotation_raw", "MTEXT", handle, diagnostics)),
+            });
             dto
         }
-        _ => base_summary(handle, "UNKNOWN", layer, ValueOrigin::Unavailable, None),
+        _ => base_summary(
+            drawing,
+            SummaryMeta {
+                handle,
+                entity_type: "UNKNOWN",
+                layer,
+                origin: ValueOrigin::Unavailable,
+                bbox_2d: None,
+                style: ext.style,
+                extrusion: ext.extrusion,
+            },
+            diagnostics,
+        ),
     }
 }

@@ -51,6 +51,12 @@ fn circle_entity(handle: &str, cx: f64, cy: f64, r: f64) -> EntitySummaryDto {
         hatch_solid: None,
         hatch_paths: None,
         dimension_type: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: None,
     }
 }
 
@@ -82,6 +88,12 @@ fn line_entity(handle: &str, x1: f64, y1: f64, x2: f64, y2: f64) -> EntitySummar
         hatch_solid: None,
         hatch_paths: None,
         dimension_type: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: None,
     }
 }
 
@@ -214,6 +226,12 @@ fn equivalent_sequences_do_not_force_line_chain_to_match_closed_rect_polyline() 
         hatch_solid: None,
         hatch_paths: None,
         dimension_type: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: None,
     });
 
     let log = "Command: LINE\r\nSpecify first point: 0,0\r\nSpecify next point: 20,0\r\nSpecify next point: 20,10\r\nSpecify next point: 0,10\r\nSpecify next point: C\r\nCommand:\r\n";

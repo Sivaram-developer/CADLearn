@@ -51,7 +51,7 @@ Every feature is either **In Scope** for its phase or **Deferred** with a stated
 ## Phase 3 — AutoCAD Plugin & Interactive Guided Coach (`integrations/autocad/`)
 
 ### In Scope
-- Thin AutoCAD .NET (`net10.0`, C#) docked `PaletteSet` communicating with local Rust CADL engine via IPC.
+- Thin AutoCAD .NET (`net10.0-windows` for AutoCAD `2026.1.2+`/`2027`; `net8.0-windows` for AutoCAD `2025`–`2026.1.1`, C#) docked `PaletteSet` communicating with local Rust CADL engine via IPC. Independent `.LOG` and ASCII `.DXF` ingestion supports AutoCAD `2024–2027`.
 - Guided Coach mode: student goal -> verified step-by-step AutoCAD plan -> live command/entity verification while the student draws.
 
 ### Deferred Beyond Phase 3

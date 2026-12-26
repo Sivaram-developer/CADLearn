@@ -26,14 +26,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadl-bridge"
+version = "0.1.0"
+dependencies = [
+ "cadl-ingest",
+ "cadl-trace",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cadl-cli"
 version = "0.1.0"
 dependencies = [
  "cadl-analysis",
+ "cadl-bridge",
  "cadl-docgen",
  "cadl-ingest",
+ "cadl-knowledge",
  "cadl-log-parser",
+ "cadl-planner",
  "cadl-reconstruct",
+ "cadl-trace",
+ "serde",
  "serde_json",
 ]
 
@@ -42,6 +57,7 @@ name = "cadl-docgen"
 version = "0.1.0"
 dependencies = [
  "cadl-analysis",
+ "cadl-explainer",
  "cadl-ingest",
  "cadl-log-parser",
  "cadl-reconstruct",
@@ -52,11 +68,27 @@ dependencies = [
 [[package]]
 name = "cadl-explainer"
 version = "0.1.0"
+dependencies = [
+ "cadl-reconstruct",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "cadl-ingest"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cadl-knowledge"
+version = "0.1.0"
+dependencies = [
+ "cadl-analysis",
+ "cadl-ingest",
+ "cadl-trace",
  "serde",
  "serde_json",
 ]
@@ -71,12 +103,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadl-mcp"
+version = "0.1.0"
+dependencies = [
+ "cadl-analysis",
+ "cadl-bridge",
+ "cadl-docgen",
+ "cadl-ingest",
+ "cadl-knowledge",
+ "cadl-log-parser",
+ "cadl-planner",
+ "cadl-reconstruct",
+ "cadl-trace",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cadl-planner"
+version = "0.1.0"
+dependencies = [
+ "cadl-analysis",
+ "cadl-docgen",
+ "cadl-knowledge",
+ "cadl-log-parser",
+ "cadl-reconstruct",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cadl-reconstruct"
 version = "0.1.0"
 dependencies = [
  "cadl-analysis",
  "cadl-ingest",
  "cadl-log-parser",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cadl-trace"
+version = "0.1.0"
+dependencies = [
+ "cadl-analysis",
+ "cadl-ingest",
  "serde",
  "serde_json",
 ]

@@ -3,7 +3,7 @@
 use cadl_analysis::{
     AnalysisError, BBox2Dto, DxfAnalyzer, EntitySummaryDto, GEOMETRY_SCENE_SCHEMA_ID,
     GEOMETRY_SCENE_SCHEMA_VERSION, GeometrySceneDto, LayerSummaryDto, NullDxfAnalyzer, Point2Dto,
-    UnitsStatusDto, ValueOrigin,
+    PolylineVertexDto, UnitsStatusDto, ValueOrigin,
 };
 use cadl_ingest::{IngestOptions, ingest_dxf_bytes};
 
@@ -31,6 +31,8 @@ fn geometry_scene_round_trips_json_and_preserves_unknown_units() {
         off: Some(false),
         frozen: Some(false),
         color_raw: Some(7),
+        linetype: None,
+        lineweight: None,
     });
     scene.entities.push(EntitySummaryDto {
         handle: None,
@@ -59,6 +61,12 @@ fn geometry_scene_round_trips_json_and_preserves_unknown_units() {
         hatch_solid: None,
         hatch_paths: None,
         dimension_type: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: None,
     });
 
     let json = scene.to_json_pretty().expect("serialize valid scene");
@@ -97,6 +105,12 @@ fn geometry_scene_rejects_non_finite_and_schema_mismatch() {
         hatch_solid: None,
         hatch_paths: None,
         dimension_type: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: None,
     });
 
     let err = bad.validate().expect_err("NaN center must fail validation");
@@ -107,6 +121,7 @@ fn geometry_scene_rejects_non_finite_and_schema_mismatch() {
     let v1 = GeometrySceneDto::from_json_str(v1_json).expect("1.0.0 JSON loads");
     assert_eq!(v1.entities[0].vertices, None);
     assert_eq!(v1.entities[0].hatch_paths, None);
+    assert_eq!(v1.entities[0].detail, None);
 
     // Non-finite polyline vertex bulge is rejected.
     let mut bad_bulge = GeometrySceneDto::empty("synthetic_test", None);
@@ -125,7 +140,7 @@ fn geometry_scene_rejects_non_finite_and_schema_mismatch() {
         text_value: None,
         block_name: None,
         closed: Some(false),
-        vertices: Some(vec![cadl_analysis::PolylineVertexDto {
+        vertices: Some(vec![PolylineVertexDto {
             x: 0.0,
             y: 0.0,
             bulge: f64::NAN,
@@ -136,6 +151,12 @@ fn geometry_scene_rejects_non_finite_and_schema_mismatch() {
         hatch_solid: None,
         hatch_paths: None,
         dimension_type: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: None,
     });
     assert!(matches!(
         bad_bulge.validate(),

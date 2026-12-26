@@ -1,32 +1,52 @@
-//! CADL CLI binary (`cadl`) exposing deterministic ingestion, parsing, reconstruction,
-//! and no-AI Markdown lesson export.
+//! CADL CLI binary (`cadl`) exposing deterministic ingestion, parsing, DXF geometry/feature/defect
+//! analysis, live trace replay, AutoCAD host qualification, knowledge compilation, synthetic
+//! planning, reconstruction, lesson export, and Guided Coach IPC.
 //!
 //! Licensed under the Apache License, Version 2.0.
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod coach;
 
-use cadl_analysis::{CivKitDxfAnalyzer, DxfAnalyzer, GeometrySceneDto};
+use cadl_analysis::{
+    CivKitDxfAnalyzer, DefectDetector, DxfAnalyzer, FeatureGraphExtractor, GeometrySceneDto,
+};
+use cadl_bridge::AccoreSupervisor;
 use cadl_docgen::{
     HtmlOptions, LessonBuildOptions, MarkdownOptions, build_lesson, render_html, render_markdown,
 };
 use cadl_ingest::{
     IngestOptions, SessionRequest, ingest_dxf_file, ingest_log_file, ingest_session_with_assets,
 };
+use cadl_knowledge::{
+    KnowledgeBaseDto, apply_feedback_to_kb, canonical_json_pretty, compile_knowledge_base,
+    load_exercises_from_dir, read_feedback_ledger, read_knowledge_base,
+};
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingested_log};
+use cadl_planner::{PlanOptions, plan_construction};
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
+use cadl_trace::{TraceTimeline, read_trace_jsonl};
+
+const ANALYSIS_BUNDLE_SCHEMA_ID: &str = "cadl.analysis.bundle";
+const ANALYSIS_BUNDLE_SCHEMA_VERSION: &str = "1.0.0";
 
 const USAGE: &str = "\
-cadl — CADLearn deterministic AutoCAD command-log and DXF engine CLI
+cadl — CADLearn deterministic AutoCAD command-log, DXF, planning, and teaching CLI
 
 USAGE:
   cadl ingest --log <path> [--dxf <path>] [--allow-win1252] [--out <json>]
   cadl parse-log --log <path> [--allow-win1252] [--no-filter] [--out <json>]
+  cadl analyze (--dxf <path> | --scene <scene.json>) [--feature-graph] [--defects] [--all] [--out <json>]
   cadl analyze-dxf --dxf <path> [--out <scene.json>]
+  cadl trace-replay --trace <events.jsonl> [--at-seq <N>] [--out <json>]
+  cadl bridge-qualify --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> [--out <json>]
+  cadl kb-build --exercises <dir> [--feedback <feedback.json>] [--out <kb.json>]
+  cadl feedback --kb <kb.json> --ledger <feedback.json> [--out <kb.json>]
+  cadl plan (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--out <plan.json>]
+  cadl teach (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--title <title>] [--out <lesson.md>] [--lesson-json <lesson.json>]
   cadl reconstruct --log <path> [--dxf <path> | --scene <scene.json>] [--allow-win1252] [--no-filter] [--out <json>]
   cadl export-md --log <path> [--dxf <path> | --scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <lesson.md>] [--lesson-json <lesson.json>]
   cadl export-html --log <path> [--dxf <path> | --scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <lesson.html>] [--lesson-json <lesson.json>]
@@ -64,7 +84,14 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "ingest" => cmd_ingest(&args[1..]),
         "parse-log" => cmd_parse_log(&args[1..]),
+        "analyze" => cmd_analyze(&args[1..]),
         "analyze-dxf" => cmd_analyze_dxf(&args[1..]),
+        "trace-replay" => cmd_trace_replay(&args[1..]),
+        "bridge-qualify" => cmd_bridge_qualify(&args[1..]),
+        "kb-build" => cmd_kb_build(&args[1..]),
+        "feedback" => cmd_feedback(&args[1..]),
+        "plan" => cmd_plan(&args[1..]),
+        "teach" => cmd_teach(&args[1..]),
         "reconstruct" => cmd_reconstruct(&args[1..]),
         "export-md" => cmd_export_md(&args[1..]),
         "export-html" => cmd_export_html(&args[1..]),
@@ -82,13 +109,24 @@ struct ParsedArgs {
     log: Option<PathBuf>,
     dxf: Option<PathBuf>,
     scene: Option<PathBuf>,
+    trace: Option<PathBuf>,
+    accore: Option<PathBuf>,
+    dll: Option<PathBuf>,
+    exercises: Option<PathBuf>,
+    feedback: Option<PathBuf>,
+    kb: Option<PathBuf>,
+    ledger: Option<PathBuf>,
     plan: Option<PathBuf>,
     events: Option<PathBuf>,
+    at_seq: Option<u64>,
     out: Option<PathBuf>,
     lesson_json: Option<PathBuf>,
     title: Option<String>,
     allow_win1252: bool,
     no_filter: bool,
+    feature_graph: bool,
+    defects: bool,
+    all: bool,
 }
 
 fn parse_flags(args: &[String]) -> Result<ParsedArgs, String> {
@@ -105,11 +143,39 @@ fn parse_flags(args: &[String]) -> Result<ParsedArgs, String> {
             "--scene" => {
                 parsed.scene = Some(PathBuf::from(next_value(args, &mut i, "--scene")?));
             }
+            "--trace" => {
+                parsed.trace = Some(PathBuf::from(next_value(args, &mut i, "--trace")?));
+            }
+            "--accore" => {
+                parsed.accore = Some(PathBuf::from(next_value(args, &mut i, "--accore")?));
+            }
+            "--dll" => {
+                parsed.dll = Some(PathBuf::from(next_value(args, &mut i, "--dll")?));
+            }
+            "--exercises" => {
+                parsed.exercises = Some(PathBuf::from(next_value(args, &mut i, "--exercises")?));
+            }
+            "--feedback" => {
+                parsed.feedback = Some(PathBuf::from(next_value(args, &mut i, "--feedback")?));
+            }
+            "--kb" => {
+                parsed.kb = Some(PathBuf::from(next_value(args, &mut i, "--kb")?));
+            }
+            "--ledger" => {
+                parsed.ledger = Some(PathBuf::from(next_value(args, &mut i, "--ledger")?));
+            }
             "--plan" => {
                 parsed.plan = Some(PathBuf::from(next_value(args, &mut i, "--plan")?));
             }
             "--events" => {
                 parsed.events = Some(PathBuf::from(next_value(args, &mut i, "--events")?));
+            }
+            "--at-seq" => {
+                let raw = next_value(args, &mut i, "--at-seq")?;
+                let seq = raw
+                    .parse::<u64>()
+                    .map_err(|err| format!("invalid --at-seq value '{raw}': {err}"))?;
+                parsed.at_seq = Some(seq);
             }
             "--out" => {
                 parsed.out = Some(PathBuf::from(next_value(args, &mut i, "--out")?));
@@ -123,6 +189,9 @@ fn parse_flags(args: &[String]) -> Result<ParsedArgs, String> {
             }
             "--allow-win1252" => parsed.allow_win1252 = true,
             "--no-filter" => parsed.no_filter = true,
+            "--feature-graph" => parsed.feature_graph = true,
+            "--defects" => parsed.defects = true,
+            "--all" => parsed.all = true,
             other => return Err(format!("unrecognized flag '{other}'")),
         }
         i += 1;
@@ -165,43 +234,29 @@ fn parse_options(no_filter: bool) -> ParserOptions {
     }
 }
 
-fn load_optional_scene(
-    dxf_path: Option<&PathBuf>,
-    scene_path: Option<&PathBuf>,
-    allow_win1252: bool,
-) -> Result<Option<GeometrySceneDto>, String> {
-    if dxf_path.is_some() && scene_path.is_some() {
-        return Err("pass either --dxf <path> or --scene <scene.json>, not both".to_owned());
-    }
-    if let Some(p) = dxf_path {
-        let ingested =
-            ingest_dxf_file(p, &ingest_options(allow_win1252)).map_err(|e| e.to_string())?;
-        let scene = CivKitDxfAnalyzer::default()
-            .analyze(&ingested)
-            .map_err(|e| e.to_string())?;
-        return Ok(Some(scene));
-    }
-    let Some(p) = scene_path else {
-        return Ok(None);
-    };
-    let text = fs::read_to_string(p)
-        .map_err(|err| format!("failed to read scene '{}': {err}", p.display()))?;
-    let scene = GeometrySceneDto::from_json_str(&text).map_err(|err| err.to_string())?;
-    Ok(Some(scene))
+fn analyze_dxf_path(path: &Path, allow_win1252: bool) -> Result<GeometrySceneDto, String> {
+    let ingested =
+        ingest_dxf_file(path, &ingest_options(allow_win1252)).map_err(|err| err.to_string())?;
+    CivKitDxfAnalyzer::default()
+        .analyze(&ingested)
+        .map_err(|err| err.to_string())
 }
 
-fn cmd_analyze_dxf(args: &[String]) -> Result<(), String> {
-    let opts = parse_flags(args)?;
-    let dxf_path = opts
-        .dxf
-        .ok_or_else(|| "`cadl analyze-dxf` requires --dxf <path>".to_owned())?;
-    let ingested = ingest_dxf_file(&dxf_path, &ingest_options(opts.allow_win1252))
-        .map_err(|e| e.to_string())?;
-    let scene = CivKitDxfAnalyzer::default()
-        .analyze(&ingested)
-        .map_err(|e| e.to_string())?;
-    let json = scene.to_json_pretty().map_err(|e| e.to_string())?;
-    write_output(opts.out.as_ref(), &format!("{json}\n"))
+fn load_scene_path(path: &Path) -> Result<GeometrySceneDto, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|err| format!("failed to read scene '{}': {err}", path.display()))?;
+    GeometrySceneDto::from_json_str(&text).map_err(|err| err.to_string())
+}
+
+fn resolve_optional_scene(opts: &ParsedArgs) -> Result<Option<GeometrySceneDto>, String> {
+    match (opts.dxf.as_deref(), opts.scene.as_deref()) {
+        (Some(_), Some(_)) => {
+            Err("pass either --dxf <path> or --scene <scene.json>, not both".to_owned())
+        }
+        (Some(dxf_path), None) => Ok(Some(analyze_dxf_path(dxf_path, opts.allow_win1252)?)),
+        (None, Some(scene_path)) => Ok(Some(load_scene_path(scene_path)?)),
+        (None, None) => Ok(None),
+    }
 }
 
 fn cmd_ingest(args: &[String]) -> Result<(), String> {
@@ -238,15 +293,166 @@ fn cmd_parse_log(args: &[String]) -> Result<(), String> {
     write_output(opts.out.as_ref(), &format!("{json}\n"))
 }
 
+fn cmd_analyze(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let scene = resolve_optional_scene(&opts)?.ok_or_else(|| {
+        "`cadl analyze` requires either --dxf <path> or --scene <scene.json>".to_owned()
+    })?;
+
+    let json = if opts.all || (opts.feature_graph && opts.defects) {
+        let feature_graph = FeatureGraphExtractor::default().extract(&scene);
+        let defects = DefectDetector::default().detect(&scene);
+        let bundle = serde_json::json!({
+            "schema": ANALYSIS_BUNDLE_SCHEMA_ID,
+            "schema_version": ANALYSIS_BUNDLE_SCHEMA_VERSION,
+            "scene": scene,
+            "feature_graph": feature_graph,
+            "defects": defects,
+        });
+        serde_json::to_string_pretty(&bundle)
+            .map_err(|err| format!("bundle serialization failed: {err}"))?
+    } else if opts.feature_graph {
+        let graph = FeatureGraphExtractor::default().extract(&scene);
+        graph.to_json_pretty().map_err(|err| err.to_string())?
+    } else if opts.defects {
+        let defects = DefectDetector::default().detect(&scene);
+        defects.to_json_pretty().map_err(|err| err.to_string())?
+    } else {
+        scene.to_json_pretty().map_err(|err| err.to_string())?
+    };
+
+    write_output(opts.out.as_ref(), &format!("{json}\n"))
+}
+
+fn cmd_analyze_dxf(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let dxf_path = opts
+        .dxf
+        .ok_or_else(|| "`cadl analyze-dxf` requires --dxf <path>".to_owned())?;
+    let scene = analyze_dxf_path(&dxf_path, opts.allow_win1252)?;
+    let json = scene.to_json_pretty().map_err(|err| err.to_string())?;
+    write_output(opts.out.as_ref(), &format!("{json}\n"))
+}
+
+fn cmd_trace_replay(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let trace_path = opts
+        .trace
+        .ok_or_else(|| "`cadl trace-replay` requires --trace <events.jsonl>".to_owned())?;
+    let events = read_trace_jsonl(&trace_path).map_err(|err| err.to_string())?;
+    let timeline = match opts.at_seq {
+        Some(seq) => TraceTimeline::replay_until_seq(&events, seq),
+        None => TraceTimeline::replay(&events),
+    }
+    .map_err(|err| err.to_string())?;
+    let json = serde_json::to_string_pretty(&timeline)
+        .map_err(|err| format!("timeline serialization failed: {err}"))?;
+    write_output(opts.out.as_ref(), &format!("{json}\n"))
+}
+
+fn cmd_bridge_qualify(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let accore = opts
+        .accore
+        .ok_or_else(|| "`cadl bridge-qualify` requires --accore <accoreconsole.exe>".to_owned())?;
+    let dll = opts
+        .dll
+        .ok_or_else(|| "`cadl bridge-qualify` requires --dll <Cadl.Autocad.Core.dll>".to_owned())?;
+    let qual = AccoreSupervisor::qualify_runtime(&accore, &dll).map_err(|err| err.to_string())?;
+    let json = serde_json::to_string_pretty(&qual)
+        .map_err(|err| format!("qualification serialization failed: {err}"))?;
+    write_output(opts.out.as_ref(), &format!("{json}\n"))
+}
+
+fn cmd_kb_build(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let ex_dir = opts
+        .exercises
+        .ok_or_else(|| "`cadl kb-build` requires --exercises <dir>".to_owned())?;
+    let exercises = load_exercises_from_dir(&ex_dir).map_err(|err| err.to_string())?;
+    let feedback = match opts.feedback.as_deref() {
+        Some(path) => Some(read_feedback_ledger(path).map_err(|err| err.to_string())?),
+        None => None,
+    };
+    let kb =
+        compile_knowledge_base(&exercises, feedback.as_ref()).map_err(|err| err.to_string())?;
+    let json = canonical_json_pretty(&kb).map_err(|err| err.to_string())?;
+    write_output(opts.out.as_ref(), &json)
+}
+
+fn cmd_feedback(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let kb_path = opts
+        .kb
+        .ok_or_else(|| "`cadl feedback` requires --kb <kb.json>".to_owned())?;
+    let ledger_path = opts
+        .ledger
+        .ok_or_else(|| "`cadl feedback` requires --ledger <feedback.json>".to_owned())?;
+    let mut kb = read_knowledge_base(&kb_path).map_err(|err| err.to_string())?;
+    let ledger = read_feedback_ledger(&ledger_path).map_err(|err| err.to_string())?;
+    apply_feedback_to_kb(&mut kb, &ledger).map_err(|err| err.to_string())?;
+    let json = canonical_json_pretty(&kb).map_err(|err| err.to_string())?;
+    write_output(opts.out.as_ref(), &json)
+}
+
+fn load_optional_kb(path: Option<&Path>) -> Result<KnowledgeBaseDto, String> {
+    match path {
+        Some(p) => read_knowledge_base(p).map_err(|err| err.to_string()),
+        None => Ok(KnowledgeBaseDto::empty()),
+    }
+}
+
+fn cmd_plan(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let scene = resolve_optional_scene(&opts)?.ok_or_else(|| {
+        "`cadl plan` requires either --dxf <path> or --scene <scene.json>".to_owned()
+    })?;
+    let kb = load_optional_kb(opts.kb.as_deref())?;
+    let plan_set = plan_construction(&scene, &kb, &PlanOptions::default());
+    let json = canonical_json_pretty(&plan_set).map_err(|err| err.to_string())?;
+    write_output(opts.out.as_ref(), &json)
+}
+
+fn cmd_teach(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let scene = resolve_optional_scene(&opts)?.ok_or_else(|| {
+        "`cadl teach` requires either --dxf <path> or --scene <scene.json>".to_owned()
+    })?;
+    let kb = load_optional_kb(opts.kb.as_deref())?;
+    let plan_set = plan_construction(&scene, &kb, &PlanOptions::default());
+    let process = plan_set.to_reconstructed_process(None);
+    let default_title = scene
+        .source
+        .as_ref()
+        .map(|s| format!("Synthetic Construction Guide: {}", s.file_name));
+    let lesson = build_lesson(
+        &process,
+        &LessonBuildOptions {
+            title: opts.title.or(default_title),
+            subtitle: Some(
+                "Deterministic reverse-construction guide grounded in geometry & cadl.knowledge.kb (not claimed historical)."
+                    .to_owned(),
+            ),
+        },
+    );
+    if let Some(json_path) = opts.lesson_json.as_ref() {
+        let json = canonical_json_pretty(&lesson).map_err(|err| err.to_string())?;
+        write_output(Some(json_path), &json)?;
+    }
+    let md = render_markdown(&lesson, &MarkdownOptions::default());
+    write_output(opts.out.as_ref(), &md)
+}
+
 fn cmd_reconstruct(args: &[String]) -> Result<(), String> {
     let opts = parse_flags(args)?;
     let log_path = opts
         .log
+        .as_ref()
         .ok_or_else(|| "`cadl reconstruct` requires --log <path>".to_owned())?;
-    let ingested = ingest_log_file(&log_path, &ingest_options(opts.allow_win1252))
+    let scene = resolve_optional_scene(&opts)?;
+    let ingested = ingest_log_file(log_path, &ingest_options(opts.allow_win1252))
         .map_err(|e| e.to_string())?;
     let transcript = parse_ingested_log(&ingested, &parse_options(opts.no_filter));
-    let scene = load_optional_scene(opts.dxf.as_ref(), opts.scene.as_ref(), opts.allow_win1252)?;
     let process = reconstruct_process(
         transcript.as_dto(),
         scene.as_ref(),
@@ -270,11 +476,12 @@ fn cmd_export_doc(args: &[String], as_html: bool) -> Result<(), String> {
     let cmd_name = if as_html { "export-html" } else { "export-md" };
     let log_path = opts
         .log
+        .as_ref()
         .ok_or_else(|| format!("`cadl {cmd_name}` requires --log <path>"))?;
-    let ingested = ingest_log_file(&log_path, &ingest_options(opts.allow_win1252))
+    let scene = resolve_optional_scene(&opts)?;
+    let ingested = ingest_log_file(log_path, &ingest_options(opts.allow_win1252))
         .map_err(|e| e.to_string())?;
     let transcript = parse_ingested_log(&ingested, &parse_options(opts.no_filter));
-    let scene = load_optional_scene(opts.dxf.as_ref(), opts.scene.as_ref(), opts.allow_win1252)?;
     let process = reconstruct_process(
         transcript.as_dto(),
         scene.as_ref(),
@@ -304,11 +511,12 @@ fn cmd_coach_plan(args: &[String]) -> Result<(), String> {
     let opts = parse_flags(args)?;
     let log_path = opts
         .log
+        .as_ref()
         .ok_or_else(|| "`cadl coach-plan` requires --log <path>".to_owned())?;
-    let ingested = ingest_log_file(&log_path, &ingest_options(opts.allow_win1252))
+    let scene = resolve_optional_scene(&opts)?;
+    let ingested = ingest_log_file(log_path, &ingest_options(opts.allow_win1252))
         .map_err(|e| e.to_string())?;
     let transcript = parse_ingested_log(&ingested, &parse_options(opts.no_filter));
-    let scene = load_optional_scene(opts.dxf.as_ref(), opts.scene.as_ref(), opts.allow_win1252)?;
     let process = reconstruct_process(
         transcript.as_dto(),
         scene.as_ref(),
@@ -320,7 +528,7 @@ fn cmd_coach_plan(args: &[String]) -> Result<(), String> {
     write_output(opts.out.as_ref(), &format!("{json}\n"))
 }
 
-fn load_coach_plan(path: &PathBuf) -> Result<coach::CoachPlanDto, String> {
+fn load_coach_plan(path: &Path) -> Result<coach::CoachPlanDto, String> {
     let text = fs::read_to_string(path)
         .map_err(|err| format!("failed to read coach plan '{}': {err}", path.display()))?;
     let plan: coach::CoachPlanDto = serde_json::from_str(&text)

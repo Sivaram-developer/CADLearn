@@ -8,10 +8,15 @@ members = [
     "crates/cadl-ingest",
     "crates/cadl-log-parser",
     "crates/cadl-analysis",
+    "crates/cadl-trace",
+    "crates/cadl-bridge",
+    "crates/cadl-knowledge",
     "crates/cadl-reconstruct",
+    "crates/cadl-planner",
     "crates/cadl-explainer",
     "crates/cadl-docgen",
     "crates/cadl-cli",
+    "crates/cadl-mcp",
 ]
 exclude = [
     "crates/civkit-drawing/fuzz",
@@ -32,8 +37,12 @@ civkit-drawing = { path = "crates/civkit-drawing" }
 cadl-ingest = { path = "crates/cadl-ingest" }
 cadl-log-parser = { path = "crates/cadl-log-parser" }
 cadl-analysis = { path = "crates/cadl-analysis" }
+cadl-trace = { path = "crates/cadl-trace" }
+cadl-bridge = { path = "crates/cadl-bridge" }
+cadl-knowledge = { path = "crates/cadl-knowledge" }
 cadl-reconstruct = { path = "crates/cadl-reconstruct" }
 cadl-explainer = { path = "crates/cadl-explainer" }
+cadl-planner = { path = "crates/cadl-planner" }
 cadl-docgen = { path = "crates/cadl-docgen" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
