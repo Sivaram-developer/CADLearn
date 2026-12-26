@@ -6,10 +6,13 @@ Adapted from *Evidence-Gated Development* (`G1–G7`, Standard profile). These r
 
 CADLearn is a teaching tool: confidently stating a wrong command, coordinate, or dimension misleads students.
 
-- **Explicit Epistemic Provenance:** Every reconstructed step, parameter, and explanation distinguishes four evidence levels:
+- **Explicit Epistemic Provenance:** Every reconstructed step, plan step, defect, and parameter distinguishes seven evidence levels:
   - `observed_log` — directly proven by literal command-log text and line numbers.
+  - `observed_trace` — directly observed from live AutoCAD reactor events (`Cadl.Autocad.Live`).
   - `established_geometry` — directly proven by parsed DXF geometry facts.
+  - `verified_synthetic_plan` — synthesized plan step verified by deterministic 2D replay equivalence (never claimed historical).
   - `inferred` — heuristic grouping, repeat detection, or stage boundary derived from evidence.
+  - `unverified_synthetic_fallback` — direct fallback entity step lacking a verified higher-order motif peel.
   - `unknown` — missing, truncated, ambiguous, or GUI-only information not present in the source files.
 - **Zero Silent Fabrication:** Never invent missing coordinates, units, entity handles, or AutoCAD commands. If `$INSUNITS` is absent, report units as unknown. If a step was done via mouse/GUI without log evidence, surface it as a gap rather than guessing.
 - **Lossless Source Preservation:** Raw `.LOG` and `.DXF` bytes and line numbers are never mutated or silently discarded. Filtered navigation commands (`ZOOM`, `PAN`, `REGEN`) remain in the transcript marked `filtered: true`.

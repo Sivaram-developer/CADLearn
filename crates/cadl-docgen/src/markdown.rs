@@ -71,25 +71,32 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
         GeometryCorrelationStatus::Correlated => "Correlated with DXF geometry scene",
     };
     let _ = writeln!(out, "| Geometry Correlation | {corr_label} |");
-    let tested_label = if lesson.verification.tested_versions.is_empty() {
-        if lesson.autocad_verified {
-            "Calibrated (legacy verification flag; version list not recorded)".to_owned()
+    if lesson.source_log.is_none() && lesson.source_dxf.is_some() {
+        let _ = writeln!(
+            out,
+            "| Verification | Synthetic plan (2D replay equivalence; not claimed historical) |"
+        );
+    } else {
+        let tested_label = if lesson.verification.tested_versions.is_empty() {
+            if lesson.autocad_verified {
+                "Calibrated (legacy verification flag; version list not recorded)".to_owned()
+            } else {
+                "None yet (rules not calibrated on real captures)".to_owned()
+            }
         } else {
-            "None yet (rules not calibrated on real captures)".to_owned()
-        }
-    } else {
-        lesson.verification.tested_versions.join(", ")
-    };
-    let untested_label = if lesson.verification.untested_target_versions.is_empty() {
-        "None specified".to_owned()
-    } else {
-        format!(
-            "{} (pending real captures)",
-            lesson.verification.untested_target_versions.join(", ")
-        )
-    };
-    let _ = writeln!(out, "| Tested Versions | {tested_label} |");
-    let _ = writeln!(out, "| Untested Target Range | {untested_label} |");
+            lesson.verification.tested_versions.join(", ")
+        };
+        let untested_label = if lesson.verification.untested_target_versions.is_empty() {
+            "None specified".to_owned()
+        } else {
+            format!(
+                "{} (pending real captures)",
+                lesson.verification.untested_target_versions.join(", ")
+            )
+        };
+        let _ = writeln!(out, "| Tested Versions | {tested_label} |");
+        let _ = writeln!(out, "| Untested Target Range | {untested_label} |");
+    }
     let _ = writeln!(out);
 
     let ordered_sections = ordered_visible_sections(lesson);
@@ -223,11 +230,15 @@ fn write_step(
         "### Step {display_num}: `{}` — {}{badge}{match_badge}",
         step.command, step.auto_summary
     );
-    let _ = writeln!(
-        out,
-        "- **Source:** `{}` (log lines {}–{})",
-        step.step_id, step.line_start, step.line_end
-    );
+    if step.line_start > 0 {
+        let _ = writeln!(
+            out,
+            "- **Source:** `{}` (log lines {}–{})",
+            step.step_id, step.line_start, step.line_end
+        );
+    } else {
+        let _ = writeln!(out, "- **Source:** `{}` (synthetic step)", step.step_id);
+    }
     if let Some(exp) = &step.match_explanation {
         let _ = writeln!(out, "- **Match Status:** {exp}");
     }
@@ -247,6 +258,7 @@ fn write_step(
         for param in &step.parameters {
             let line_ref = param
                 .line_number
+                .filter(|&n| n > 0)
                 .map_or_else(String::new, |n| format!(" (line {n})"));
             let _ = writeln!(out, "  - {}: `{}`{line_ref}", param.label, param.value);
         }

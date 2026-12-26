@@ -1,12 +1,20 @@
-# CADLearn Desktop (`apps/desktop/`)
+# CADLearn Workbench (`apps/desktop/`)
 
-Phase 2 desktop studio for CADLearn, built as a separate **Tauri 2** workspace calling the pure-Rust engine crates (`crates/cadl-*`) directly in-process, with a zero-build vanilla HTML/CSS/ES-module frontend (`ui/`).
+Tauri 2 desktop workbench calling the pure-Rust engine crates (`crates/cadl-*`) directly in-process, with a zero-build vanilla HTML/CSS/ES-module frontend (`ui/`) in a calm Light Drafting-Paper theme.
 
-## Features
+## Modes
 
-- **Zero Node.js / npm toolchain required:** vanilla HTML/CSS/ES modules (`ui/`) served by a standalone Tauri 2 Rust workspace (`src-tauri/`).
-- **Real-world editing:** open/save editable `.lesson.json`, preserve all edits (title, subtitle, section titles, instructor notes, visibility, step order, screenshot attachments) across non-destructive command filters, unified step & raw-log search (`Ctrl+F`), keyboard shortcuts (`Ctrl+O`, `Ctrl+S`, `Ctrl+P`, `↑/↓`), resizable 3-pane splitters, and local preferences persistence.
-- **Verified visuals & safety:** exact 2D SVG polyline/bulge/hatch contours with step-handle highlighting, PNG/JPEG magic-byte-checked step screenshots (<= 5 MiB), strict `sandbox=""` preview iframe, scoped print CSS, and native OS unsaved-changes guard.
+- **Plan and teach** *(default)* — analyze an ASCII `.dxf` into a feature graph and defect report, attach an optional `kb.json`, compare scored candidate plans on a common scale, edit guide titles/subtitles/notes, and load built-in `s01` or `f3` samples.
+- **Log lesson** — open paired `.log` + `.dxf` or `.lesson.json` files (plus bundled `s01` sample), toggle non-destructive command filters, apply/save templates, attach validated PNG/JPEG screenshots (`<= 5 MiB`), search steps & raw log (`Ctrl+F`), reorder/hide steps, and scrub playback.
+- **Knowledge base** — open, build from an exercises folder, fold feedback ledgers, inspect motifs/variants/pitfalls/grammar/thresholds, and save canonical `kb.json`.
+- **Live trace** — read-only `events.jsonl` replay scrubber with canonical SHA-256 keyframe checks, entity counts, and warnings.
+- **Host bridge** — read-only `.NET` CLR compatibility check (`net8.0` vs `net10.0`) for `accoreconsole.exe` + `Cadl.Autocad.Core.dll`, worker SHA-256 readout, and `cadl-mcp` launch command.
+
+## Shared Inspector & Safety
+
+- **Right inspector (4 tabs, isolated per mode):** **2D geometry** (pan/zoom SVG with handle highlighting for steps, relations, and defects + DXF checkpoint diff), **Analysis** (Relations & Defects), **Raw log**, and **Preview** (HTML in `sandbox=""` iframe & Markdown).
+- **Exports & shortcuts:** Markdown, standalone HTML, editable Lesson IR JSON (`Ctrl+S`), scoped Print-to-PDF (`Ctrl+P`), panel toggles (`Ctrl+[` / `Ctrl+]`), resizable 3-pane splitters, local prefs persistence, and native unsaved-changes guard (`core:window:allow-close` + `core:window:allow-destroy`).
+- **Zero Node.js / npm toolchain required:** vanilla ES modules served directly by `src-tauri/`.
 
 ## Prerequisites
 
@@ -19,8 +27,8 @@ Phase 2 desktop studio for CADLearn, built as a separate **Tauri 2** workspace c
 # Run headless backend unit tests (no GUI required)
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 
-# Launch the desktop app locally
+# Launch the desktop workbench locally
 cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
-Once open, click **Load AutoCAD 2027 Sample** to explore the real paired `s01_autocad2027_2d_plate` session, or drag-and-drop any `.LOG` and optional ASCII `.DXF` file onto the window.
+Once open, click **Load AutoCAD 2027 s01 plate** (or **Load f3 defect check**) in **Plan and teach**, or drag and drop `.dxf`, `.log`, `.jsonl`, or `.json` files onto the window.

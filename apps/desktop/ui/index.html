@@ -3,57 +3,140 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CADLearn — AutoCAD Teaching Studio</title>
+  <title>CADLearn Workbench</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div id="app-shell" class="app-shell">
+    <!-- Top context bar: quiet chrome, contextual actions -->
     <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true"></span>
-        <div class="brand-copy">
+      <div class="topbar-left">
+        <div class="brand">
+          <svg class="brand-glyph" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <rect x="2.5" y="2.5" width="15" height="15" rx="3" stroke="currentColor" stroke-width="1.5" />
+            <circle cx="10" cy="10" r="3.75" stroke="#0b5d8f" stroke-width="1.5" />
+            <path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+          </svg>
           <span class="brand-name">CADLearn</span>
-          <span id="dirty-indicator" class="dirty-tag hidden">Unsaved</span>
         </div>
+        <span class="topbar-sep" aria-hidden="true"></span>
+        <span id="active-mode-label" class="topbar-context">Plan and teach</span>
+        <span id="dirty-indicator" class="tag tag-warn hidden">Unsaved</span>
       </div>
 
-      <div class="toolbar-group" role="group" aria-label="Session intake">
-        <button id="btn-open-log" class="btn btn-primary" type="button" title="Open AutoCAD .LOG file (Ctrl+O)">
-          <span>Open .LOG</span>
-          <kbd class="keycap keycap-on-accent">Ctrl+O</kbd>
-        </button>
-        <button id="btn-open-dxf" class="btn" type="button">Attach .DXF</button>
-        <button id="btn-open-json" class="btn" type="button">Open .JSON</button>
-        <button id="btn-load-sample" class="btn" type="button">Load sample</button>
-      </div>
-
-      <div class="toolbar-group" role="group" aria-label="Export controls">
-        <button id="btn-toggle-left" class="btn-xs" type="button" title="Toggle session sidebar (Ctrl+[)">Left</button>
-        <button id="btn-toggle-right" class="btn-xs" type="button" title="Toggle inspector (Ctrl+])">Right</button>
-        <button id="btn-export-json" class="btn" type="button" disabled title="Save editable Lesson IR (Ctrl+S)">
-          <span>Save IR</span>
-          <kbd class="keycap">Ctrl+S</kbd>
-        </button>
-        <button id="btn-export-md" class="btn" type="button" disabled>Export .MD</button>
-        <button id="btn-export-html" class="btn" type="button" disabled>Export .HTML</button>
-        <button id="btn-print-pdf" class="btn" type="button" disabled title="Print or save PDF (Ctrl+P)">
-          <span>Print</span>
-          <kbd class="keycap">Ctrl+P</kbd>
-        </button>
+      <div class="topbar-right">
+        <div id="topbar-mode-actions" class="toolbar-group"></div>
+        <span class="topbar-sep" aria-hidden="true"></span>
+        <div class="toolbar-group" role="group" aria-label="Document export">
+          <button id="btn-export-json" class="btn" type="button" disabled title="Save editable lesson IR (Ctrl+S)">
+            <span>Save IR</span>
+            <kbd class="keycap">Ctrl+S</kbd>
+          </button>
+          <button id="btn-export-md" class="btn" type="button" disabled>Export .md</button>
+          <button id="btn-export-html" class="btn" type="button" disabled>Export .html</button>
+          <button id="btn-print-pdf" class="btn" type="button" disabled title="Print or save PDF (Ctrl+P)">
+            <span>Print</span>
+            <kbd class="keycap">Ctrl+P</kbd>
+          </button>
+        </div>
+        <span class="topbar-sep" aria-hidden="true"></span>
+        <div class="toolbar-group" role="group" aria-label="Layout panels">
+          <button id="btn-toggle-left" class="icon-btn active" type="button" title="Toggle sidebar (Ctrl+[)" aria-label="Toggle sidebar">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="2" />
+              <path d="M6 2.5v11" />
+            </svg>
+          </button>
+          <button id="btn-toggle-right" class="icon-btn active" type="button" title="Toggle inspector (Ctrl+])" aria-label="Toggle inspector">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="2" />
+              <path d="M10 2.5v11" />
+            </svg>
+          </button>
+        </div>
       </div>
     </header>
 
     <div id="status-bar" class="status-bar" role="status" aria-live="polite">
-      Open an AutoCAD <code>.LOG</code> file with optional ASCII <code>.DXF</code>, or load the AutoCAD 2027 sample
+      Open an ASCII <code>.dxf</code> drawing to analyze and synthesize a plan, or switch modes on the left rail
     </div>
 
     <main id="workspace" class="workspace">
-      <!-- Left Rail: Session files, filters, options, gaps -->
-      <aside class="pane pane-left" aria-label="Session controls">
-        <section class="panel">
-          <h2 class="panel-title">Session files</h2>
+      <!-- Left Rail: Mode Navigation + Contextual Controls -->
+      <aside class="pane pane-left" aria-label="Workbench navigation and session controls">
+        <nav class="mode-nav" aria-label="Workbench modes">
+          <button class="nav-item active" data-mode="plan" type="button">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 13l3.5-1L13 5.5 10.5 3 4 9.5 3 13z" />
+              <path d="M9.5 4l2.5 2.5" />
+            </svg>
+            <span>Plan and teach</span>
+          </button>
+          <button class="nav-item" data-mode="log" type="button">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 2.5h5.5L13 6v7.5H4z" />
+              <path d="M9.5 2.5V6H13" />
+              <path d="M6.5 9h4M6.5 11.5h2.5" />
+            </svg>
+            <span>Log lesson</span>
+          </button>
+          <button class="nav-item" data-mode="kb" type="button">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <ellipse cx="8" cy="4" rx="5" ry="2" />
+              <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4" />
+              <path d="M3 8c0 1.1 2.2 2 5 2s5-.9 5-2" />
+            </svg>
+            <span>Knowledge base</span>
+          </button>
+          <button class="nav-item" data-mode="trace" type="button">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 8h2.5l1.5-4 2.5 8 1.8-4H14" />
+            </svg>
+            <span>Live trace</span>
+          </button>
+          <button class="nav-item" data-mode="bridge" type="button">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2l5 2.2v3.6c0 3-2.1 5.3-5 6.2-2.9-.9-5-3.2-5-6.2V4.2L8 2z" />
+              <path d="M6 8.2l1.4 1.4 2.8-3" />
+            </svg>
+            <span>Host bridge</span>
+          </button>
+        </nav>
+
+        <!-- Sidebar context: Plan & teach -->
+        <div id="side-plan" class="side-context">
+          <div class="side-label">Target drawing</div>
+          <div id="dropzone-plan" class="dropzone">
+            Drop an ASCII <code>.dxf</code> or <code>.kb.json</code> file here
+          </div>
+          <dl class="meta-list">
+            <dt>DXF</dt><dd id="plan-meta-dxf" class="muted">None</dd>
+            <dt>KB</dt><dd id="plan-meta-kb" class="muted">Empty (pure peel)</dd>
+            <dt>Units</dt><dd id="plan-meta-units" class="muted">—</dd>
+            <dt>Entities</dt><dd id="plan-meta-entities" class="muted mono">—</dd>
+            <dt>Relations</dt><dd id="plan-meta-relations" class="muted mono">—</dd>
+            <dt>Defects</dt><dd id="plan-meta-defects" class="muted mono">—</dd>
+          </dl>
+
+          <div class="side-label">Candidate plans</div>
+          <div id="plan-selector-list" class="stack-list muted">Load a DXF drawing to compare plans</div>
+
+          <div class="side-label">Export options</div>
+          <label class="toggle-row">
+            <input id="chk-plan-badges" type="checkbox" checked />
+            <span>Include epistemic badges</span>
+          </label>
+          <label class="toggle-row">
+            <input id="chk-plan-appendix" type="checkbox" checked />
+            <span>Include non-active appendix</span>
+          </label>
+        </div>
+
+        <!-- Sidebar context: Log lesson -->
+        <div id="side-log" class="side-context hidden">
+          <div class="side-label">Session files</div>
           <div id="dropzone" class="dropzone">
-            Drop <code>.LOG</code>, <code>.DXF</code>, or <code>.JSON</code> files anywhere in this window
+            Drop <code>.log</code>, <code>.dxf</code>, or <code>.json</code> files anywhere
           </div>
           <dl id="session-meta" class="meta-list">
             <dt>Log</dt><dd id="meta-log" class="muted">None</dd>
@@ -63,14 +146,12 @@
             <dt>Tested</dt><dd id="meta-verified" class="muted">—</dd>
             <dt>Untested</dt><dd id="meta-untested" class="muted">—</dd>
           </dl>
-          <div class="template-row">
+          <div class="inline-actions">
             <button id="btn-apply-template" class="btn-xs" type="button" disabled>Apply template</button>
             <button id="btn-save-template" class="btn-xs" type="button" disabled>Save template</button>
           </div>
-        </section>
 
-        <section class="panel">
-          <h2 class="panel-title">Filters</h2>
+          <div class="side-label">Filters</div>
           <label class="toggle-row">
             <input id="chk-default-filter" type="checkbox" checked />
             <span>Hide navigation commands (<code>ZOOM</code>, <code>PAN</code>, <code>QSAVE</code>)</span>
@@ -81,10 +162,8 @@
           </label>
           <div class="subhead">Observed commands</div>
           <div id="cmd-filter-chips" class="chip-grid muted">Load a session to toggle commands</div>
-        </section>
 
-        <section class="panel">
-          <h2 class="panel-title">Display options</h2>
+          <div class="side-label">Display options</div>
           <label class="toggle-row">
             <input id="chk-show-hidden" type="checkbox" checked />
             <span>Show undone, cancelled, and hidden steps</span>
@@ -97,95 +176,420 @@
             <input id="chk-appendix" type="checkbox" checked />
             <span>Include non-active appendix</span>
           </label>
-        </section>
 
-        <section class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">Gaps and unknowns</h2>
+          <div class="side-head">
+            <span class="side-label in-head">Gaps and unknowns</span>
             <span id="gaps-count" class="mono-count">0</span>
           </div>
           <ul id="gaps-list" class="gaps-list">
             <li class="muted">No session loaded</li>
           </ul>
-        </section>
+        </div>
+
+        <!-- Sidebar context: Knowledge base -->
+        <div id="side-kb" class="side-context hidden">
+          <div class="side-label">Knowledge artifact</div>
+          <dl class="meta-list">
+            <dt>File</dt><dd id="kb-meta-file" class="muted">None</dd>
+            <dt>Schema</dt><dd id="kb-meta-schema" class="muted mono">—</dd>
+            <dt>Exercises</dt><dd id="kb-meta-exercises" class="muted mono">0</dd>
+            <dt>Motifs</dt><dd id="kb-meta-motifs" class="muted mono">0</dd>
+            <dt>Pitfalls</dt><dd id="kb-meta-pitfalls" class="muted mono">0</dd>
+            <dt>Feedback</dt><dd id="kb-meta-feedback" class="muted mono">0</dd>
+          </dl>
+          <div class="side-label">Epistemic rule</div>
+          <p class="side-note">
+            Geometric validity and observed human frequency are stored independently so common mistakes are never promoted into valid rules.
+          </p>
+        </div>
+
+        <!-- Sidebar context: Live trace -->
+        <div id="side-trace" class="side-context hidden">
+          <div class="side-label">Trace session</div>
+          <dl class="meta-list">
+            <dt>File</dt><dd id="trace-meta-file" class="muted">None</dd>
+            <dt>Session</dt><dd id="trace-meta-session" class="muted mono">—</dd>
+            <dt>AutoCAD</dt><dd id="trace-meta-release" class="muted">—</dd>
+            <dt>Host CLR</dt><dd id="trace-meta-clr" class="muted mono">—</dd>
+            <dt>Status</dt><dd id="trace-meta-status" class="muted">—</dd>
+            <dt>State SHA</dt><dd id="trace-meta-sha" class="muted mono">—</dd>
+          </dl>
+          <div class="side-label">Keyframe parity</div>
+          <div id="trace-keyframe-list" class="stack-list muted">Open an events.jsonl trace</div>
+        </div>
+
+        <!-- Sidebar context: Host bridge -->
+        <div id="side-bridge" class="side-context hidden">
+          <div class="side-label">Mode separation</div>
+          <p class="side-note">
+            Headless qualification never spawns AutoCAD, steals foreground focus, or touches live working drawings.
+          </p>
+          <div class="side-label">Verified CLR matrix</div>
+          <dl class="meta-list">
+            <dt>2027</dt><dd class="mono">net10.0-windows</dd>
+            <dt>2026.1.2+</dt><dd class="mono">net10.0-windows</dd>
+            <dt>2025–26.1.1</dt><dd class="mono">net8.0-windows</dd>
+            <dt>2024</dt><dd>LOG / DXF only</dd>
+          </dl>
+        </div>
       </aside>
 
       <div id="splitter-left" class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize left sidebar" tabindex="0"></div>
 
-      <!-- Center Pane: Interactive Lesson Editor -->
-      <section class="pane pane-center" aria-label="Lesson editor">
-        <div id="editor-empty" class="empty-state">
-          <h1>AutoCAD teaching studio</h1>
-          <p>
-            Convert AutoCAD command logs (<code>LOGFILEON</code>) and optional ASCII <code>.DXF</code>
-            drawings into verified, editable student teaching guides. Every statement retains its source
-            line range and epistemic status.
-          </p>
-          <div class="empty-actions">
-            <button id="btn-empty-sample" class="btn btn-primary" type="button">Load AutoCAD 2027 sample</button>
-            <button id="btn-empty-log" class="btn" type="button">Open .LOG file</button>
-            <button id="btn-empty-json" class="btn" type="button">Open .JSON lesson</button>
+      <!-- Center Fluid Workspace: 5 Dedicated Views -->
+      <section class="pane pane-center" aria-label="Main workspace">
+        <!-- VIEW 1: Plan & Teach (default — autocad_mcp_learning_engine primary workflow) -->
+        <div id="view-plan" class="mode-view active">
+          <div id="plan-empty" class="empty-state">
+            <h1>Synthetic planning from DXF geometry</h1>
+            <p>
+              Analyze an ASCII <code>.dxf</code> drawing into a relational feature graph and defect report, then synthesize ranked, replay-verified AutoCAD construction plans grounded in your optional knowledge base.
+            </p>
+            <div class="empty-actions">
+              <button id="btn-plan-empty-sample" class="btn btn-primary" type="button">Load AutoCAD 2027 s01 plate</button>
+              <button id="btn-plan-empty-dxf" class="btn" type="button">Open .dxf drawing</button>
+              <button id="btn-plan-empty-f3" class="btn" type="button">Load f3 defect check</button>
+            </div>
+            <div class="empty-meta">
+              Pure-Rust deterministic kernel · zero AI weights · never claimed historical
+            </div>
           </div>
-          <div id="recent-session-wrap" class="recent-wrap hidden">
-            <span class="muted">Last session:</span>
-            <button id="btn-restore-recent" class="link-btn" type="button"></button>
+
+          <div id="plan-content" class="view-content hidden">
+            <div class="disclosure-banner">
+              <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="6" />
+                <path d="M8 7.5v3.5M8 5h.01" />
+              </svg>
+              <span id="plan-disclosure-text">Synthetic construction plan verified by 2D replay equivalence (not claimed as the historical sequence)</span>
+            </div>
+
+            <div class="stat-strip">
+              <div class="stat-card">
+                <span class="stat-label">Entities</span>
+                <span id="stat-plan-entities" class="stat-value">0</span>
+                <span id="stat-plan-units" class="stat-meta">Units unknown</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">Relations</span>
+                <span id="stat-plan-relations" class="stat-value">0</span>
+                <span id="stat-plan-tol" class="stat-meta">Scale-relative</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">Defects</span>
+                <span id="stat-plan-defects" class="stat-value">0</span>
+                <span id="stat-plan-defect-meta" class="stat-meta">Clean geometry</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">Plans</span>
+                <span id="stat-plan-count" class="stat-value">0</span>
+                <span id="stat-plan-kb" class="stat-meta">Pure structural peel</span>
+              </div>
+            </div>
+
+            <section id="plan-compare-card" class="card">
+              <div class="card-head">
+                <h2>Selected plan score breakdown</h2>
+                <span id="plan-match-badge" class="tag">Exact match</span>
+              </div>
+              <div id="plan-score-bars" class="score-bars"></div>
+              <div id="plan-ambiguities" class="ambiguity-list hidden"></div>
+            </section>
+
+            <div class="lesson-header-edit">
+              <label class="field">
+                <span>Guide title</span>
+                <input id="inp-plan-title" type="text" placeholder="Synthetic construction guide" />
+              </label>
+              <label class="field">
+                <span>Subtitle or objective</span>
+                <textarea id="inp-plan-subtitle" rows="2" placeholder="Optional learning objective"></textarea>
+              </label>
+            </div>
+
+            <div id="plan-steps-container" class="steps-container"></div>
           </div>
         </div>
 
-        <div id="editor-content" class="editor-content hidden">
-          <div class="editor-toolbar">
-            <div class="search-wrap">
-              <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                <circle cx="7" cy="7" r="4.5" />
-                <path d="M10.5 10.5L14 14" stroke-linecap="round" />
-              </svg>
-              <input id="inp-search" type="search" placeholder="Filter steps and raw log" aria-label="Filter steps and raw log" />
-              <kbd class="keycap">Ctrl+F</kbd>
+        <!-- VIEW 2: Log Lesson (Phase 1B/2 full workflow preserved) -->
+        <div id="view-log" class="mode-view hidden">
+          <div id="editor-empty" class="empty-state">
+            <h1>Reconstruct lessons from command logs</h1>
+            <p>
+              Convert AutoCAD <code>LOGFILEON</code> transcripts and optional ASCII <code>.dxf</code> drawings into editable, student-friendly guides where every step retains its 1-based line range and epistemic status.
+            </p>
+            <div class="empty-actions">
+              <button id="btn-empty-sample" class="btn btn-primary" type="button">Load AutoCAD 2027 sample</button>
+              <button id="btn-empty-log" class="btn" type="button">Open .log file</button>
+              <button id="btn-empty-json" class="btn" type="button">Open .json lesson</button>
             </div>
-            <span id="search-count" class="mono-meta"></span>
+            <div id="recent-session-wrap" class="recent-wrap hidden">
+              <span class="muted">Last session</span>
+              <button id="btn-restore-recent" class="link-btn" type="button"></button>
+            </div>
           </div>
 
-          <div class="lesson-header-edit">
-            <label class="field">
-              <span>Lesson title</span>
-              <input id="inp-title" type="text" placeholder="AutoCAD drawing lesson" />
-            </label>
-            <label class="field">
-              <span>Subtitle or learning objective</span>
-              <input id="inp-subtitle" type="text" placeholder="Optional learning objective" />
-            </label>
+          <div id="editor-content" class="view-content hidden">
+            <div class="editor-toolbar">
+              <div class="search-wrap">
+                <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="7" cy="7" r="4.5" />
+                  <path d="M10.5 10.5L14 14" />
+                </svg>
+                <input id="inp-search" type="search" placeholder="Search steps and raw log" aria-label="Search steps and raw log" />
+                <kbd class="keycap">Ctrl+F</kbd>
+              </div>
+              <span id="search-count" class="mono-meta"></span>
+            </div>
+
+            <div class="lesson-header-edit">
+              <label class="field">
+                <span>Lesson title</span>
+                <input id="inp-title" type="text" placeholder="AutoCAD drawing lesson" />
+              </label>
+              <label class="field">
+                <span>Subtitle or learning objective</span>
+                <textarea id="inp-subtitle" rows="2" placeholder="Optional learning objective"></textarea>
+              </label>
+            </div>
+
+            <div id="steps-container" class="steps-container"></div>
+          </div>
+        </div>
+
+        <!-- VIEW 3: Knowledge Base -->
+        <div id="view-kb" class="mode-view hidden">
+          <div id="kb-empty" class="empty-state">
+            <h1>Deterministic workflow knowledge base</h1>
+            <p>
+              Inspect compiled <code>cadl.knowledge.kb</code> artifacts or build a new byte-identical knowledge base from staged AutoCAD exercise recordings. Apply instructor-approved feedback ledgers without leaving the workbench.
+            </p>
+            <div class="empty-actions">
+              <button id="btn-kb-empty-open" class="btn btn-primary" type="button">Open kb.json</button>
+              <button id="btn-kb-empty-build" class="btn" type="button">Build from exercises folder</button>
+            </div>
           </div>
 
-          <div id="steps-container" class="steps-container"></div>
+          <div id="kb-content" class="view-content hidden">
+            <div class="stat-strip">
+              <div class="stat-card">
+                <span class="stat-label">Exercises</span>
+                <span id="stat-kb-exercises" class="stat-value">0</span>
+                <span class="stat-meta">Verified sources</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">DAGs</span>
+                <span id="stat-kb-dags" class="stat-value">0</span>
+                <span class="stat-meta">Normalized graphs</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">Motifs</span>
+                <span id="stat-kb-motifs" class="stat-value">0</span>
+                <span id="stat-kb-rules" class="stat-meta">0 grammar rules</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">Pitfalls</span>
+                <span id="stat-kb-pitfalls" class="stat-value">0</span>
+                <span id="stat-kb-thresholds" class="stat-meta">0 threshold overrides</span>
+              </div>
+            </div>
+
+            <div class="subtabs" role="tablist" aria-label="Knowledge sections">
+              <button class="subtab active" data-kbtab="motifs" role="tab" type="button">Motifs and variants</button>
+              <button class="subtab" data-kbtab="pitfalls" role="tab" type="button">Pitfall catalog</button>
+              <button class="subtab" data-kbtab="grammar" role="tab" type="button">Grammar and thresholds</button>
+            </div>
+
+            <div id="kb-panel-motifs" class="subpanel active"></div>
+            <div id="kb-panel-pitfalls" class="subpanel hidden"></div>
+            <div id="kb-panel-grammar" class="subpanel hidden"></div>
+          </div>
+        </div>
+
+        <!-- VIEW 4: Live Trace Replay -->
+        <div id="view-trace" class="mode-view hidden">
+          <div id="trace-empty" class="empty-state">
+            <h1>Replay live AutoCAD observation traces</h1>
+            <p>
+              Read-only viewer for append-only <code>events.jsonl</code> streams emitted by <code>Cadl.Autocad.Live</code>. Scrub to any sequence number to inspect the reconstructed entity map, 2D SVG, feature graph, and canonical SHA-256 keyframe checks.
+            </p>
+            <div class="empty-actions">
+              <button id="btn-trace-empty-open" class="btn btn-primary" type="button">Open events.jsonl</button>
+            </div>
+          </div>
+
+          <div id="trace-content" class="view-content hidden">
+            <div class="stat-strip">
+              <div class="stat-card">
+                <span class="stat-label">Events</span>
+                <span id="stat-trace-events" class="stat-value">0</span>
+                <span id="stat-trace-seq" class="stat-meta">Replayed to end</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">Completed</span>
+                <span id="stat-trace-completed" class="stat-value">0</span>
+                <span id="stat-trace-cancelled" class="stat-meta">0 cancelled</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">Entities</span>
+                <span id="stat-trace-entities" class="stat-value">0</span>
+                <span id="stat-trace-keyframes" class="stat-meta">0 keyframes</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">Warnings</span>
+                <span id="stat-trace-warnings" class="stat-value">0</span>
+                <span id="stat-trace-open" class="stat-meta">0 open commands</span>
+              </div>
+            </div>
+
+            <div id="trace-warnings-box" class="card hidden">
+              <h2>Replay warnings</h2>
+              <ul id="trace-warnings-list" class="gaps-list"></ul>
+            </div>
+
+            <div class="card table-card">
+              <div class="card-head">
+                <h2>Event stream</h2>
+                <span class="mono-meta">Click any row to replay through that seq</span>
+              </div>
+              <div id="trace-table-wrap" class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th class="col-num">Seq</th>
+                      <th>Kind</th>
+                      <th class="col-num">Cmd</th>
+                      <th>Handle</th>
+                      <th>Summary</th>
+                    </tr>
+                  </thead>
+                  <tbody id="trace-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 5: Host Bridge Qualification -->
+        <div id="view-bridge" class="mode-view hidden">
+          <div class="view-content bridge-view">
+            <section class="card">
+              <div class="card-head">
+                <h2>Headless runtime qualification</h2>
+                <span class="tag tag-neutral">Read-only check</span>
+              </div>
+              <p class="card-desc">
+                Verify that an AutoCAD <code>accoreconsole.exe</code> host executable and a compiled <code>Cadl.Autocad.Core.dll</code> worker share a matching .NET CLR major version (<code>net8.0</code> vs <code>net10.0</code>) and inspect the worker SHA-256 digest without launching AutoCAD.
+              </p>
+              <div class="bridge-form">
+                <label class="field">
+                  <span>Host executable (<code>accoreconsole.exe</code>)</span>
+                  <div class="input-with-btn">
+                    <input id="inp-bridge-accore" type="text" placeholder="C:\Program Files\Autodesk\AutoCAD 2027\accoreconsole.exe" />
+                    <button id="btn-bridge-pick-accore" class="btn" type="button">Browse</button>
+                  </div>
+                </label>
+                <label class="field">
+                  <span>Worker assembly (<code>Cadl.Autocad.Core.dll</code>)</span>
+                  <div class="input-with-btn">
+                    <input id="inp-bridge-dll" type="text" placeholder="integrations\autocad\Cadl.Autocad.Core\bin\x64\Release\net10.0-windows\Cadl.Autocad.Core.dll" />
+                    <button id="btn-bridge-pick-dll" class="btn" type="button">Browse</button>
+                  </div>
+                </label>
+                <div class="empty-actions">
+                  <button id="btn-bridge-qualify" class="btn btn-primary" type="button">Check compatibility</button>
+                </div>
+              </div>
+              <div id="bridge-result" class="bridge-result hidden"></div>
+            </section>
+
+            <section class="card">
+              <h2>Replaceable stdio MCP server</h2>
+              <p class="card-desc">
+                External agents talk to the exact same pure-Rust engine through <code>cadl-mcp</code> over newline-delimited JSON-RPC 2.0 (12 tools, pinned binaries, explicit intent gate).
+              </p>
+              <div class="code-box">
+                <code id="mcp-cmd-text">cadl-mcp --workspace-root C:\CADLearnSessions</code>
+                <button id="btn-copy-mcp" class="btn-xs" type="button">Copy</button>
+              </div>
+              <p class="card-desc muted">
+                Omit <code>--accore</code> for read-only inspection, planning, and teaching tools. Supply both <code>--accore</code> and <code>--worker-dll</code> to opt into isolated disposable-copy execution.
+              </p>
+            </section>
+
+            <section class="card">
+              <h2>Execution safety invariants</h2>
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Boundary</th>
+                    <th>Behavior</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Live vs headless</td>
+                    <td>Separate assemblies (<code>Cadl.Autocad.Live</code> vs <code>Cadl.Autocad.Core</code>); never opens live working drawings in <code>accoreconsole.exe</code></td>
+                  </tr>
+                  <tr>
+                    <td>Atomic receipts</td>
+                    <td>Disposable working copies follow <code>job.ready.json</code> → <code>job.claimed.json</code> → <code>receipt.done.json</code> / <code>receipt.failed.json</code></td>
+                  </tr>
+                  <tr>
+                    <td>CLR pinning</td>
+                    <td>Resolves host <code>acdbmgd.runtimeconfig.json</code> / <code>.runtimeconfig.json</code> and refuses mixing <code>net8.0</code> and <code>net10.0</code> assemblies</td>
+                  </tr>
+                </tbody>
+              </table>
+            </section>
+          </div>
         </div>
       </section>
 
       <div id="splitter-right" class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize right inspector" tabindex="0"></div>
 
-      <!-- Right Pane: 2D Geometry SVG, Raw Log Provenance, Live Document Preview -->
-      <aside class="pane pane-right" aria-label="Geometry and provenance inspector">
+      <!-- Right Inspector Pane: 2D Geometry, Analysis (Feature Graph + Defects), Raw Log, Preview -->
+      <aside id="pane-right" class="pane pane-right" aria-label="Geometry and analysis inspector">
         <div class="tabs" role="tablist">
           <button class="tab active" data-tab="svg" role="tab" aria-selected="true" type="button">2D geometry</button>
+          <button class="tab" data-tab="analysis" role="tab" aria-selected="false" type="button">Analysis</button>
           <button class="tab" data-tab="log" role="tab" aria-selected="false" type="button">Raw log</button>
           <button class="tab" data-tab="preview" role="tab" aria-selected="false" type="button">Preview</button>
         </div>
 
         <div id="tab-svg" class="tab-panel active">
           <div class="subbar">
-            <span id="svg-info" class="mono-meta">No DXF attached</span>
+            <span id="svg-info" class="mono-meta">No DXF loaded</span>
             <div class="zoom-controls">
-              <button id="btn-zoom-out" class="btn-xs" type="button" aria-label="Zoom out">−</button>
-              <button id="btn-zoom-fit" class="btn-xs" type="button" title="Fit entire drawing">Fit All</button>
-              <button id="btn-zoom-sel" class="btn-xs" type="button" title="Fit selected entity">Fit Sel</button>
-              <button id="btn-zoom-in" class="btn-xs" type="button" aria-label="Zoom in">+</button>
+              <button id="btn-zoom-out" class="btn-xs" type="button" aria-label="Zoom out">
+                <svg class="icon-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3.5 8h9" /></svg>
+              </button>
+              <button id="btn-zoom-fit" class="btn-xs" type="button" title="Fit entire drawing">Fit all</button>
+              <button id="btn-zoom-sel" class="btn-xs" type="button" title="Fit selected entity">Fit sel</button>
+              <button id="btn-zoom-in" class="btn-xs" type="button" aria-label="Zoom in">
+                <svg class="icon-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9" /></svg>
+              </button>
               <button id="btn-compare-dxf" class="btn-xs" type="button" title="Compare before/after DXF checkpoints">Compare</button>
             </div>
           </div>
           <div id="compare-panel" class="compare-panel hidden"></div>
           <div id="svg-stage" class="svg-stage">
-            <div class="muted center-msg">Attach an ASCII .DXF file to preview verified geometry</div>
+            <div class="muted center-msg">Load a DXF drawing, paired session, or live trace to inspect geometry</div>
           </div>
-          <div id="svg-hover" class="hover-bar">Select a step or click a DXF entity to inspect evidence</div>
+          <div id="svg-hover" class="hover-bar">Select a step, relation, defect, or entity to inspect handles</div>
+        </div>
+
+        <div id="tab-analysis" class="tab-panel">
+          <div class="subbar">
+            <div class="segmented">
+              <button id="btn-ana-relations" class="btn-xs active" type="button">Relations</button>
+              <button id="btn-ana-defects" class="btn-xs" type="button">Defects</button>
+            </div>
+            <span id="analysis-meta" class="mono-meta">No scene loaded</span>
+          </div>
+          <div id="analysis-body" class="analysis-body">
+            <div class="muted center-msg">Load a DXF drawing to inspect feature-graph relations and defects</div>
+          </div>
         </div>
 
         <div id="tab-log" class="tab-panel">
@@ -194,7 +598,7 @@
             <span id="log-match-info" class="mono-meta"></span>
           </div>
           <div id="raw-log-viewer" class="raw-log-viewer">
-            <div class="muted center-msg">No command log loaded</div>
+            <div class="muted center-msg">Open a command log in Log lesson mode to inspect raw lines</div>
           </div>
         </div>
 
@@ -212,11 +616,11 @@
       </aside>
     </main>
 
-    <!-- Slim interactive reconstruction timeline (hidden until a session loads) -->
-    <div id="timeline-bar" class="timeline-bar hidden" role="region" aria-label="Reconstruction playback timeline">
+    <!-- Bottom timeline scrubber: shared cleanly between Log lesson and Live trace -->
+    <div id="timeline-bar" class="timeline-bar hidden" role="region" aria-label="Playback timeline">
       <div class="timeline-controls">
         <button id="btn-tl-prev" class="btn-xs" type="button" title="Previous step">Prev</button>
-        <button id="btn-tl-play" class="btn-xs" type="button" title="Play / pause">Play</button>
+        <button id="btn-tl-play" class="btn-xs" type="button" title="Play or pause">Play</button>
         <button id="btn-tl-next" class="btn-xs" type="button" title="Next step">Next</button>
         <select id="sel-tl-speed" class="btn-xs" aria-label="Playback speed">
           <option value="0.5">0.5×</option>
@@ -224,8 +628,8 @@
           <option value="2">2×</option>
         </select>
       </div>
-      <input id="tl-scrubber" class="tl-scrubber" type="range" min="0" max="0" value="0" aria-label="Reconstruction step scrubber" />
-      <label class="tl-toggle">
+      <input id="tl-scrubber" class="tl-scrubber" type="range" min="0" max="0" value="0" aria-label="Timeline scrubber" />
+      <label id="tl-toggle-wrap" class="tl-toggle">
         <input id="chk-tl-filtered" type="checkbox" />
         <span>All steps</span>
       </label>

@@ -18,10 +18,10 @@ Adapted from *Evidence-Gated Development* (Standard profile). Every gate uses on
 
 - [x] `cadl-analysis` exports versioned `GeometrySceneDto` (`1.1.0`, backward-compatible with `1.0.0`) with polyline vertices/bulges, hatch loops/`source_handles`/pattern metadata, and `dimension_type`.
 - [x] `civkit-drawing` handles AutoCAD 2018+ `MTEXT` trailing `101 Embedded Object` blocks cleanly.
-- [x] `cadl-reconstruct` (`1.1.0`) splits extractors by command category (`draw`, `modify`, `setup`, `annotate`), adds typed `TEXT`/`MTEXT` and `INSERT`, matches associative `HATCH` via `source_handles`, and matches `DIMENSION` by extension points before rounded text.
+- [x] `cadl-reconstruct` (`1.2.0`) splits extractors by command category (`draw`, `modify`, `setup`, `annotate`), adds typed `TEXT`/`MTEXT` and `INSERT`, matches associative `HATCH` via `source_handles`, and matches `DIMENSION` by extension points before rounded text.
 - [x] All 5 real AutoCAD 2027 paired sessions (`s01–s05`) pass expected assertions, mutation checks, and byte-identical determinism.
-- [x] `cadl-docgen` (`1.1.0`) shares section/lifecycle helpers, renders real SVG polyline/bulge/hatch contours, and embeds validated PNG/JPEG step screenshots offline in HTML.
-- [x] `apps/desktop` preserves all instructor edits across filter toggles, supports `.lesson.json` save/open, dirty-state close/switch guards, search across steps/raw log, editable section titles, keyboard shortcuts, resizable splitters, local prefs, screenshot attachments, strict `sandbox=""` preview, and scoped print CSS.
-- [x] Live `/computer-use` visual verification and `/unslop` Light Drafting-Paper pass completed on `cadl-desktop.exe`.
+- [x] `cadl-docgen` (`1.2.0`) shares section/lifecycle helpers, renders real SVG polyline/bulge/hatch contours, embeds validated PNG/JPEG step screenshots offline in HTML, omits bogus `lines 0–0` on synthetic plans, and matches Markdown v1.1 plan fields in HTML.
+- [x] `apps/desktop` preserves all instructor edits across filter toggles, supports `.lesson.json` save/open, dirty-state close/switch guards (`core:window:allow-destroy`), search across steps/raw log, editable section titles, keyboard shortcuts, resizable splitters, local prefs, screenshot attachments, strict `sandbox=""` preview, and scoped print CSS.
+- [x] Full 5-mode workbench UI (`Plan and teach`, `Log lesson`, `Knowledge base`, `Live trace`, `Host bridge` + `Analysis` Relations/Defects tab) verified via live `/computer-use` screenshots (`s01` & `f3`) and `/unslop` Light Drafting-Paper pass.
 - [x] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (core + desktop), and GitHub Actions `CI` + `CodeQL` pass green.
 - [x] `git ls-files` contains zero `internal/` files, zero `AI_HANDOVER*` files, and zero secrets.

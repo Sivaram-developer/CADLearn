@@ -1,6 +1,6 @@
-//! CADLearn Phase 2 Desktop Application (Tauri 2) library entry point.
+//! CADLearn Desktop Workbench (Tauri 2) library entry point.
 //!
-//! Exposes typed in-process commands backed by `crates/cadl-*` and native OS file dialogs.
+//! Exposes typed in-process commands backed by `crates/cadl-*` and native OS file/folder dialogs.
 //! File writes always go through native OS save dialogs so the frontend cannot supply arbitrary
 //! filesystem write paths.
 
@@ -9,16 +9,22 @@ pub mod session;
 use std::fs;
 use std::path::PathBuf;
 
-use cadl_analysis::SceneDiffDto;
+use cadl_analysis::{GeometrySceneDto, SceneDiffDto};
+use cadl_bridge::RuntimeQualificationDto;
 use cadl_docgen::{LessonDto, LessonTemplateDto, StepAttachmentDto};
+use cadl_knowledge::KnowledgeBaseDto;
+use cadl_planner::ConstructionPlanSetDto;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::session::{
-    DesktopPrefs, DesktopSessionPayload, LoadSessionRequest, RenderExportsRequest, RenderedExports,
-    diff_dxf_pair, encode_image_attachment, load_prefs_file, locate_sample_s01, open_lesson_json,
-    open_template_json, save_prefs_file, validate_export_extension,
+    DesktopPlanPayload, DesktopPrefs, DesktopSessionPayload, DesktopTracePayload,
+    LoadSessionRequest, PlanSessionRequest, RenderExportsRequest, RenderedExports,
+    apply_kb_feedback_files, build_kb_dir, build_lesson_from_plan, build_plan_session,
+    diff_dxf_pair, encode_image_attachment, load_kb_file, load_prefs_file, load_trace_session,
+    locate_sample_f3, locate_sample_s01, open_lesson_json, open_template_json,
+    qualify_bridge_runtime, save_prefs_file, serialize_kb_canonical, validate_export_extension,
 };
 
 /// Supported export formats for the native Save dialog.
@@ -60,6 +66,104 @@ fn load_sample_session_cmd() -> Result<DesktopSessionPayload, String> {
         include_commands: Vec::new(),
         allow_win1252: false,
     })
+}
+
+#[tauri::command]
+fn load_plan_session_cmd(request: PlanSessionRequest) -> Result<DesktopPlanPayload, String> {
+    build_plan_session(&request)
+}
+
+#[tauri::command]
+fn load_sample_plan_cmd(sample: String) -> Result<DesktopPlanPayload, String> {
+    let dxf = match sample.as_str() {
+        "f3" => locate_sample_f3()?,
+        _ => locate_sample_s01()?.1,
+    };
+    build_plan_session(&PlanSessionRequest {
+        dxf_path: dxf.to_string_lossy().into_owned(),
+        kb_path: None,
+        selected_plan_id: None,
+        title: None,
+    })
+}
+
+#[tauri::command]
+fn select_plan_lesson_cmd(
+    plan_set: ConstructionPlanSetDto,
+    scene: GeometrySceneDto,
+    plan_id: String,
+    title: Option<String>,
+) -> LessonDto {
+    build_lesson_from_plan(&plan_set, &scene, Some(&plan_id), title)
+}
+
+#[tauri::command]
+fn load_kb_cmd(path: String) -> Result<KnowledgeBaseDto, String> {
+    load_kb_file(&PathBuf::from(path))
+}
+
+#[tauri::command]
+fn build_kb_cmd(
+    exercises_dir: String,
+    feedback_path: Option<String>,
+) -> Result<KnowledgeBaseDto, String> {
+    let fb = feedback_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    build_kb_dir(&PathBuf::from(exercises_dir), fb.as_deref())
+}
+
+#[tauri::command]
+fn apply_kb_feedback_cmd(kb_path: String, ledger_path: String) -> Result<KnowledgeBaseDto, String> {
+    apply_kb_feedback_files(&PathBuf::from(kb_path), &PathBuf::from(ledger_path))
+}
+
+#[tauri::command]
+async fn save_kb_dialog_cmd(
+    app: tauri::AppHandle,
+    kb: KnowledgeBaseDto,
+    suggested_name: String,
+) -> Result<Option<String>, String> {
+    let json = serialize_kb_canonical(&kb)?;
+    let default_name = if suggested_name.to_ascii_lowercase().ends_with(".json") {
+        suggested_name
+    } else {
+        format!("{suggested_name}.kb.json")
+    };
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Save Knowledge Base JSON")
+        .set_file_name(&default_name)
+        .add_filter("Knowledge Base JSON", &["json"])
+        .blocking_save_file();
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    let mut path = fp
+        .into_path()
+        .map_err(|e| format!("target path is not a local filesystem path: {e}"))?;
+    if path.extension().is_none() {
+        path.set_extension("json");
+    }
+    validate_export_extension(&path, "json")?;
+    fs::write(&path, json).map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+fn load_trace_cmd(trace_path: String, at_seq: Option<u64>) -> Result<DesktopTracePayload, String> {
+    load_trace_session(&PathBuf::from(trace_path), at_seq)
+}
+
+#[tauri::command]
+fn qualify_bridge_cmd(
+    accore_path: String,
+    dll_path: String,
+) -> Result<RuntimeQualificationDto, String> {
+    qualify_bridge_runtime(&PathBuf::from(accore_path), &PathBuf::from(dll_path))
 }
 
 #[tauri::command]
@@ -169,6 +273,20 @@ async fn confirm_discard_cmd(app: tauri::AppHandle, message: String) -> bool {
 }
 
 #[tauri::command]
+async fn pick_folder_cmd(app: tauri::AppHandle, title: String) -> Result<Option<String>, String> {
+    let picked = app.dialog().file().set_title(&title).blocking_pick_folder();
+    match picked {
+        Some(fp) => {
+            let path = fp
+                .into_path()
+                .map_err(|e| format!("selected folder is not a local path: {e}"))?;
+            Ok(Some(path.to_string_lossy().into_owned()))
+        }
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
 async fn pick_file_cmd(app: tauri::AppHandle, kind: String) -> Result<Option<String>, String> {
     let (title, filter_name, exts): (&str, &str, &[&str]) = match kind.as_str() {
         "dxf" => ("Select AutoCAD ASCII DXF Drawing", "DXF Drawing", &["dxf"]),
@@ -178,6 +296,15 @@ async fn pick_file_cmd(app: tauri::AppHandle, kind: String) -> Result<Option<Str
             "Template JSON",
             &["json"],
         ),
+        "kb_json" => ("Select Knowledge Base JSON", "Knowledge Base", &["json"]),
+        "feedback_json" => ("Select Feedback Ledger JSON", "Feedback Ledger", &["json"]),
+        "trace_jsonl" => (
+            "Select Live Trace (events.jsonl)",
+            "Trace JSONL",
+            &["jsonl"],
+        ),
+        "exe" => ("Select accoreconsole.exe", "Executable", &["exe"]),
+        "dll" => ("Select Cadl.Autocad.Core.dll", ".NET Assembly", &["dll"]),
         _ => (
             "Select AutoCAD Command Log",
             "AutoCAD Command Log",
@@ -251,7 +378,7 @@ async fn export_with_dialog_cmd(
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
-/// Launches the CADLearn Tauri 2 desktop application.
+/// Launches the CADLearn Tauri 2 desktop workbench.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let result = tauri::Builder::default()
@@ -259,6 +386,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_session_cmd,
             load_sample_session_cmd,
+            load_plan_session_cmd,
+            load_sample_plan_cmd,
+            select_plan_lesson_cmd,
+            load_kb_cmd,
+            build_kb_cmd,
+            apply_kb_feedback_cmd,
+            save_kb_dialog_cmd,
+            load_trace_cmd,
+            qualify_bridge_cmd,
             render_exports_cmd,
             open_lesson_json_cmd,
             open_template_json_cmd,
@@ -268,6 +404,7 @@ pub fn run() {
             load_prefs_cmd,
             save_prefs_cmd,
             confirm_discard_cmd,
+            pick_folder_cmd,
             pick_file_cmd,
             export_with_dialog_cmd
         ])

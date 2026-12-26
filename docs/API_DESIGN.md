@@ -23,7 +23,7 @@ Every layer boundary exposes versioned, self-describing JSON DTOs decoupled from
 | Plan | `cadl-planner` | `cadl.planner.result` | `1.0.0` | Slice D Implemented |
 | L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.2.0` | Implemented (match confidence, candidates, `EXTEND`, undo mismatch guard, synthetic plan provenance, backward-compat `1.0.0`/`1.1.0`) |
 | L5 | `cadl-explainer` | `cadl.explainer.step` | `1.0.0` | Implemented (offline-default trait + anti-fabrication verifier; no default HTTP deps) |
-| L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.2.0` | Implemented (per-version verification, match statuses, plan provenance, optional explanation overlay, MD/HTML/SVG) |
+| L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.2.0` | Implemented (per-version verification, match statuses, synthetic-plan provenance & v1.1 HTML/MD parity without bogus `lines 0–0`, optional explanation overlay, SVG) |
 | L6 (Template) | `cadl-docgen` | `cadl.docgen.template` | `1.0.0` | Implemented (reusable boilerplate & annotation snippets without session provenance) |
 | MCP | `cadl-mcp` | `tools/list` + `tools/call` (12 tools, JSON-RPC 2.0 stdio) | `1.0.0` | Slice E Implemented (replaceable transport, zero core logic) |
 | Phase 3 (Coach) | `cadl-cli` | `cadl.coach.{plan,event,feedback}` | `1.0.0` | Implemented (pure-Rust replay engine + stdio NDJSON IPC + thin AutoCAD `.NET` plugin) |

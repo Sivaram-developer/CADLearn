@@ -1,7 +1,8 @@
 //! Pure, headless desktop session service calling the `crates/cadl-*` engine directly in-process.
 //!
-//! Kept independent of the Tauri window runtime so all session loading, non-destructive command
-//! filtering, and Markdown/HTML/SVG export logic can be verified by standard `cargo test`.
+//! Kept independent of the Tauri window runtime so all session loading, DXF feature/defect
+//! analysis, synthetic planning, knowledge compilation, live trace replay, bridge qualification,
+//! and Markdown/HTML/SVG export logic can be verified by standard `cargo test`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -10,16 +11,27 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cadl_analysis::{
-    CivKitDxfAnalyzer, DxfAnalyzer, GeometrySceneDto, SceneDiffDto, diff_dxf_scenes,
+    CivKitDxfAnalyzer, DefectDetector, DrawingDefectsDto, DxfAnalyzer, FeatureGraphDto,
+    FeatureGraphExtractor, GeometrySceneDto, SceneDiffDto, diff_dxf_scenes,
 };
+use cadl_bridge::{AccoreSupervisor, LiveSessionReader, RuntimeQualificationDto};
 use cadl_docgen::{
     HtmlOptions, LESSON_SCHEMA_ID, LessonBuildOptions, LessonDto, LessonTemplateDto,
     MarkdownOptions, StepAttachmentDto, SvgOptions, TEMPLATE_SCHEMA_ID, build_lesson,
     is_safe_image_data_url, render_html, render_markdown, render_scene_svg,
 };
 use cadl_ingest::{IngestOptions, ingest_dxf_file, ingest_log_file};
+use cadl_knowledge::{
+    KnowledgeBaseDto, apply_feedback_to_kb, canonical_json_pretty, compile_knowledge_base,
+    load_exercises_from_dir, read_feedback_ledger, read_knowledge_base,
+};
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingested_log};
+use cadl_planner::{ConstructionPlanSetDto, PlanOptions, plan_construction};
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
+use cadl_trace::{
+    EntityDeltaDto, TraceEventEnvelopeDto, TraceEventPayloadDto, TraceSessionManifestDto,
+    TraceTimeline, read_trace_jsonl,
+};
 use serde::{Deserialize, Serialize};
 
 /// Request payload to ingest, parse, correlate, and build an editable desktop lesson.
@@ -43,6 +55,22 @@ pub struct LoadSessionRequest {
     pub allow_win1252: bool,
 }
 
+/// Request payload to analyze a DXF drawing and synthesize verified construction plans.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanSessionRequest {
+    /// Path to an ASCII `.DXF` drawing.
+    pub dxf_path: String,
+    /// Optional path to a compiled `cadl.knowledge.kb` JSON file.
+    #[serde(default)]
+    pub kb_path: Option<String>,
+    /// Optional candidate plan ID to project into the active teaching lesson.
+    #[serde(default)]
+    pub selected_plan_id: Option<String>,
+    /// Optional custom lesson title override.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -60,19 +88,25 @@ pub struct RawLineView {
     pub raw_text: String,
 }
 
-/// Complete desktop session payload returned to the UI.
+/// Complete desktop session payload returned to the UI for Log Lesson mode.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesktopSessionPayload {
     /// Resolved path of the loaded `.LOG` file.
     pub log_path: String,
     /// Resolved path of the optional paired `.DXF` file.
     pub dxf_path: Option<String>,
-    /// Editable Lesson IR (`cadl.docgen.lesson` `1.0.0`).
+    /// Editable Lesson IR (`cadl.docgen.lesson` `1.2.0`).
     pub lesson: LessonDto,
-    /// Optional verified DXF geometry scene (`cadl.analysis.geometry_scene` `1.0.0`).
+    /// Optional verified DXF geometry scene (`cadl.analysis.geometry_scene` `1.1.0`).
     pub scene: Option<GeometrySceneDto>,
     /// Optional standalone 2D SVG rendering of `scene`.
     pub scene_svg: Option<String>,
+    /// Optional deterministic feature graph derived from `scene`.
+    #[serde(default)]
+    pub feature_graph: Option<FeatureGraphDto>,
+    /// Optional deterministic drawing defects report derived from `scene`.
+    #[serde(default)]
+    pub defects: Option<DrawingDefectsDto>,
     /// Maps `step_id` -> correlated DXF entity handles for interactive SVG highlighting.
     pub step_handles: BTreeMap<String, Vec<String>>,
     /// Maps `step_id` -> preserved ambiguous candidate handles (never forced as matches).
@@ -86,6 +120,77 @@ pub struct DesktopSessionPayload {
     pub default_filtered_commands: Vec<String>,
 }
 
+/// Complete desktop payload for Plan & Teach mode (`cadl-planner` + `cadl-analysis` + `cadl-docgen`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopPlanPayload {
+    /// Source ASCII `.DXF` path.
+    pub dxf_path: String,
+    /// Optional `cadl.knowledge.kb` path applied during planning.
+    pub kb_path: Option<String>,
+    /// Parsed target geometry scene (`cadl.analysis.geometry_scene` `1.1.0`).
+    pub scene: GeometrySceneDto,
+    /// Standalone 2D SVG rendering of `scene`.
+    pub scene_svg: Option<String>,
+    /// Deterministic feature graph derived from `scene`.
+    pub feature_graph: FeatureGraphDto,
+    /// Deterministic drawing defects detected on `scene`.
+    pub defects: DrawingDefectsDto,
+    /// Ranked candidate plans and replay validation results.
+    pub plan_set: ConstructionPlanSetDto,
+    /// Currently projected Lesson IR built from the active candidate plan.
+    pub lesson: LessonDto,
+    /// Number of exercises compiled into the supplied knowledge base (`0` when none supplied).
+    pub kb_exercise_count: usize,
+    /// Number of motifs inside the supplied knowledge base (`0` when none supplied).
+    pub kb_motif_count: usize,
+}
+
+/// Compact row summarizing one append-only `events.jsonl` live trace record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraceEventRowView {
+    /// Contiguous 0-based event sequence number.
+    pub seq: u64,
+    /// Optional enclosing command correlation ID.
+    pub command_id: Option<u64>,
+    /// Active command nesting depth.
+    pub nest_depth: u32,
+    /// Short payload event kind label.
+    pub kind: String,
+    /// Concise deterministic summary of the event.
+    pub summary: String,
+    /// Optional entity handle affected by this event.
+    pub handle: Option<String>,
+}
+
+/// Complete desktop payload for Live Trace mode (`cadl-trace` + `cadl-bridge`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopTracePayload {
+    /// Source `events.jsonl` path.
+    pub trace_path: String,
+    /// Sibling `session.manifest.json` metadata when present and readable.
+    pub manifest: Option<TraceSessionManifestDto>,
+    /// Highest `seq` present in the full trace file.
+    pub max_seq: Option<u64>,
+    /// Active replay cutoff `seq` (or `None` when replayed to end).
+    pub at_seq: Option<u64>,
+    /// Total event records in the full trace file.
+    pub total_events: usize,
+    /// Replayed timeline state (full or truncated at `at_seq`).
+    pub timeline: TraceTimeline,
+    /// Projected backend-agnostic `GeometrySceneDto` (`1.1.0`) at current replay position.
+    pub scene: GeometrySceneDto,
+    /// Standalone 2D SVG rendering of `scene`.
+    pub scene_svg: Option<String>,
+    /// Deterministic feature graph over the replayed drawing state.
+    pub feature_graph: FeatureGraphDto,
+    /// Deterministic defect report over the replayed drawing state.
+    pub defects: DrawingDefectsDto,
+    /// Event rows for inspecting the live recording stream.
+    pub events: Vec<TraceEventRowView>,
+    /// Optional manifest verification notes (e.g. paired DXF digest mismatch warnings).
+    pub manifest_notes: Vec<String>,
+}
+
 /// Request payload for rendering instructor-edited lessons to Markdown and standalone HTML.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RenderExportsRequest {
@@ -93,7 +198,7 @@ pub struct RenderExportsRequest {
     pub lesson: LessonDto,
     /// Optional [`GeometrySceneDto`] to embed as 2D SVG in standalone HTML.
     pub scene: Option<GeometrySceneDto>,
-    /// Show `[Observed]` / `[Geometry]` / `[Inferred]` / `[Unknown]` badges.
+    /// Show epistemic badges in rendered outputs.
     #[serde(default = "default_true")]
     pub show_epistemic_badges: bool,
     /// Include the appendix of undone, cancelled, or filtered commands.
@@ -168,6 +273,14 @@ pub fn load_session(req: &LoadSessionRequest) -> Result<DesktopSessionPayload, S
         (None, None)
     };
 
+    let (feature_graph, defects) = match scene.as_ref() {
+        Some(sc) => (
+            Some(FeatureGraphExtractor::default().extract(sc)),
+            Some(DefectDetector::default().detect(sc)),
+        ),
+        None => (None, None),
+    };
+
     let process = reconstruct_process(
         transcript.as_dto(),
         scene.as_ref(),
@@ -229,12 +342,281 @@ pub fn load_session(req: &LoadSessionRequest) -> Result<DesktopSessionPayload, S
         lesson,
         scene,
         scene_svg,
+        feature_graph,
+        defects,
         step_handles,
         candidate_handles,
         raw_lines,
         observed_commands: cmd_set.into_iter().collect(),
         default_filtered_commands,
     })
+}
+
+/// Builds a [`LessonDto`] directly from a [`ConstructionPlanSetDto`] for the chosen candidate plan.
+#[must_use]
+pub fn build_lesson_from_plan(
+    plan_set: &ConstructionPlanSetDto,
+    scene: &GeometrySceneDto,
+    plan_id: Option<&str>,
+    title: Option<String>,
+) -> LessonDto {
+    let process = plan_set.to_reconstructed_process(plan_id);
+    let default_title = scene
+        .source
+        .as_ref()
+        .map(|s| format!("Synthetic construction guide: {}", s.file_name));
+    build_lesson(
+        &process,
+        &LessonBuildOptions {
+            title: title.or(default_title),
+            subtitle: Some(
+                "Deterministic reverse-construction guide grounded in geometry and knowledge base (not claimed historical)."
+                    .to_owned(),
+            ),
+        },
+    )
+}
+
+/// Analyzes an ASCII `.DXF` file, synthesizes ranked plans against an optional KB, and projects a lesson.
+pub fn build_plan_session(req: &PlanSessionRequest) -> Result<DesktopPlanPayload, String> {
+    let dxf_path = PathBuf::from(&req.dxf_path);
+    let ingested_dxf =
+        ingest_dxf_file(&dxf_path, &IngestOptions::default()).map_err(|e| e.to_string())?;
+    let scene = CivKitDxfAnalyzer::default()
+        .analyze(&ingested_dxf)
+        .map_err(|e| e.to_string())?;
+    let feature_graph = FeatureGraphExtractor::default().extract(&scene);
+    let defects = DefectDetector::default().detect(&scene);
+
+    let (kb, kb_resolved) = match req
+        .kb_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(p) => (
+            read_knowledge_base(Path::new(p)).map_err(|e| e.to_string())?,
+            Some(p.to_owned()),
+        ),
+        None => (KnowledgeBaseDto::empty(), None),
+    };
+
+    let plan_set = plan_construction(&scene, &kb, &PlanOptions::default());
+    let lesson = build_lesson_from_plan(
+        &plan_set,
+        &scene,
+        req.selected_plan_id.as_deref(),
+        req.title.clone(),
+    );
+    let scene_svg = render_scene_svg(&scene, &SvgOptions::default());
+
+    Ok(DesktopPlanPayload {
+        dxf_path: req.dxf_path.clone(),
+        kb_path: kb_resolved,
+        scene,
+        scene_svg,
+        feature_graph,
+        defects,
+        plan_set,
+        lesson,
+        kb_exercise_count: kb.source_exercise_ids.len(),
+        kb_motif_count: kb.motifs.len(),
+    })
+}
+
+/// Loads a compiled `cadl.knowledge.kb` JSON file.
+pub fn load_kb_file(path: &Path) -> Result<KnowledgeBaseDto, String> {
+    read_knowledge_base(path).map_err(|e| e.to_string())
+}
+
+/// Compiles a deterministic [`KnowledgeBaseDto`] from a staged exercises directory.
+pub fn build_kb_dir(
+    exercises_dir: &Path,
+    feedback_path: Option<&Path>,
+) -> Result<KnowledgeBaseDto, String> {
+    let exercises = load_exercises_from_dir(exercises_dir).map_err(|e| e.to_string())?;
+    let feedback = match feedback_path {
+        Some(p) => Some(read_feedback_ledger(p).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    compile_knowledge_base(&exercises, feedback.as_ref()).map_err(|e| e.to_string())
+}
+
+/// Applies a validated feedback ledger JSON onto an existing KB JSON file.
+pub fn apply_kb_feedback_files(
+    kb_path: &Path,
+    ledger_path: &Path,
+) -> Result<KnowledgeBaseDto, String> {
+    let mut kb = read_knowledge_base(kb_path).map_err(|e| e.to_string())?;
+    let ledger = read_feedback_ledger(ledger_path).map_err(|e| e.to_string())?;
+    apply_feedback_to_kb(&mut kb, &ledger).map_err(|e| e.to_string())?;
+    Ok(kb)
+}
+
+/// Serializes a [`KnowledgeBaseDto`] into canonical LF-terminated JSON.
+pub fn serialize_kb_canonical(kb: &KnowledgeBaseDto) -> Result<String, String> {
+    canonical_json_pretty(kb).map_err(|e| e.to_string())
+}
+
+/// Loads and replays an append-only `events.jsonl` live observation trace (read-only).
+pub fn load_trace_session(
+    trace_path: &Path,
+    at_seq: Option<u64>,
+) -> Result<DesktopTracePayload, String> {
+    let events = read_trace_jsonl(trace_path).map_err(|e| e.to_string())?;
+    let mut manifest = None;
+    let mut manifest_notes = Vec::new();
+    if let Some(parent) = trace_path.parent()
+        && let Ok(loaded) = LiveSessionReader.load_session(parent)
+    {
+        manifest = Some(loaded.manifest.clone());
+        if let Ok(full_tl) = loaded.replay_timeline() {
+            manifest_notes.extend(full_tl.warnings);
+        }
+    }
+
+    let max_seq = events.last().map(|ev| ev.seq);
+    let timeline = match at_seq {
+        Some(seq) => TraceTimeline::replay_until_seq(&events, seq),
+        None => TraceTimeline::replay(&events),
+    }
+    .map_err(|e| e.to_string())?;
+    if manifest.is_none() {
+        manifest = timeline.manifest.clone();
+    }
+
+    let scene = timeline.to_geometry_scene();
+    let scene_svg = render_scene_svg(&scene, &SvgOptions::default());
+    let feature_graph = FeatureGraphExtractor::default().extract(&scene);
+    let defects = DefectDetector::default().detect(&scene);
+    let event_rows = events.iter().map(summarize_trace_event).collect();
+
+    Ok(DesktopTracePayload {
+        trace_path: trace_path.to_string_lossy().into_owned(),
+        manifest,
+        max_seq,
+        at_seq,
+        total_events: events.len(),
+        timeline,
+        scene,
+        scene_svg,
+        feature_graph,
+        defects,
+        events: event_rows,
+        manifest_notes,
+    })
+}
+
+fn summarize_trace_event(ev: &TraceEventEnvelopeDto) -> TraceEventRowView {
+    let (kind, summary, handle) = match &ev.payload {
+        TraceEventPayloadDto::SessionStart { manifest, .. } => (
+            "session_start".to_owned(),
+            format!(
+                "Session started ({}, {})",
+                manifest.autocad_release,
+                format!("{:?}", manifest.host_clr).to_ascii_lowercase()
+            ),
+            None,
+        ),
+        TraceEventPayloadDto::StageMarker { label } => {
+            ("stage_marker".to_owned(), format!("Stage: {label}"), None)
+        }
+        TraceEventPayloadDto::RecordingStateChanged { status } => (
+            "recording_state".to_owned(),
+            format!("Status -> {status:?}").to_ascii_lowercase(),
+            None,
+        ),
+        TraceEventPayloadDto::CommandLifecycle {
+            phase,
+            global_name,
+            status_note,
+            ..
+        } => {
+            let note = status_note
+                .as_deref()
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default();
+            (
+                "command".to_owned(),
+                format!("{phase:?} {global_name}{note}"),
+                None,
+            )
+        }
+        TraceEventPayloadDto::PromptInteraction { prompt, .. } => {
+            ("prompt".to_owned(), prompt.trim().to_owned(), None)
+        }
+        TraceEventPayloadDto::EntityDelta { delta } => match delta {
+            EntityDeltaDto::Appended { handle, after } => (
+                "delta_add".to_owned(),
+                format!("Appended {} on layer {}", after.entity_type, after.layer),
+                Some(handle.clone()),
+            ),
+            EntityDeltaDto::Modified { handle, after, .. } => (
+                "delta_mod".to_owned(),
+                format!("Modified {} on layer {}", after.entity_type, after.layer),
+                Some(handle.clone()),
+            ),
+            EntityDeltaDto::Erased { handle, before } => (
+                "delta_del".to_owned(),
+                format!("Erased {} on layer {}", before.entity_type, before.layer),
+                Some(handle.clone()),
+            ),
+            EntityDeltaDto::UnErased { handle, after } => (
+                "delta_undo".to_owned(),
+                format!("Restored {} on layer {}", after.entity_type, after.layer),
+                Some(handle.clone()),
+            ),
+        },
+        TraceEventPayloadDto::SysVarDelta { name, .. } => {
+            ("sysvar".to_owned(), format!("Changed {name}"), None)
+        }
+        TraceEventPayloadDto::UcsChanged { after, .. } => (
+            "ucs".to_owned(),
+            format!(
+                "UCS origin ({:.2}, {:.2}, {:.2})",
+                after.origin[0], after.origin[1], after.origin[2]
+            ),
+            None,
+        ),
+        TraceEventPayloadDto::SceneKeyframe {
+            command_count,
+            entity_count,
+            state_sha256,
+            ..
+        } => {
+            let short: String = state_sha256.chars().take(12).collect();
+            (
+                "keyframe".to_owned(),
+                format!("Keyframe cmd={command_count}, entities={entity_count}, sha={short}"),
+                None,
+            )
+        }
+        TraceEventPayloadDto::SessionEnd {
+            final_command_count,
+            status,
+        } => (
+            "session_end".to_owned(),
+            format!("Ended ({status:?}, {final_command_count} commands)"),
+            None,
+        ),
+    };
+
+    TraceEventRowView {
+        seq: ev.seq,
+        command_id: ev.command_id,
+        nest_depth: ev.nest_depth,
+        kind,
+        summary,
+        handle,
+    }
+}
+
+/// Runs read-only CLR and SHA-256 host qualification without launching AutoCAD.
+pub fn qualify_bridge_runtime(
+    accore_path: &Path,
+    dll_path: &Path,
+) -> Result<RuntimeQualificationDto, String> {
+    AccoreSupervisor::qualify_runtime(accore_path, dll_path).map_err(|e| e.to_string())
 }
 
 /// Renders Markdown and standalone HTML from an instructor-edited [`LessonDto`].
@@ -273,6 +655,21 @@ pub fn locate_sample_s01() -> Result<(PathBuf, PathBuf), String> {
     Err("Sample AutoCAD 2027 fixture (s01_autocad2027_2d_plate) was not found. Use Open .LOG to select a local session.".to_owned())
 }
 
+/// Locates the bundled `f3_units_mismatch.dxf` fixture for quick defect-detector inspection.
+pub fn locate_sample_f3() -> Result<PathBuf, String> {
+    let candidates = [
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/dxf/f3_units_mismatch.dxf"),
+        PathBuf::from("tests/fixtures/dxf/f3_units_mismatch.dxf"),
+    ];
+    for path in candidates {
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    Err("Sample fixture f3_units_mismatch.dxf was not found.".to_owned())
+}
+
 /// Validates that an export path uses a supported teaching-document extension.
 pub fn validate_export_extension(path: &Path, expected_ext: &str) -> Result<(), String> {
     let ext = path
@@ -306,6 +703,15 @@ pub struct DesktopPrefs {
     /// Most recently saved/opened `.lesson.json` file path.
     #[serde(default)]
     pub last_lesson_path: Option<String>,
+    /// Most recently opened `kb.json` path.
+    #[serde(default)]
+    pub last_kb_path: Option<String>,
+    /// Most recently opened live trace `events.jsonl` path.
+    #[serde(default)]
+    pub last_trace_path: Option<String>,
+    /// Active workbench mode (`"plan"`, `"log"`, `"kb"`, `"trace"`, `"bridge"`).
+    #[serde(default = "default_mode")]
+    pub active_mode: String,
     /// Left sidebar width in pixels (clamped `220..=420`).
     #[serde(default = "default_left_w")]
     pub pane_left_w: u32,
@@ -329,12 +735,16 @@ pub struct DesktopPrefs {
     pub pane_right_collapsed: bool,
 }
 
+fn default_mode() -> String {
+    "plan".to_owned()
+}
+
 fn default_left_w() -> u32 {
-    272
+    256
 }
 
 fn default_right_w() -> u32 {
-    440
+    448
 }
 
 impl Default for DesktopPrefs {
@@ -343,6 +753,9 @@ impl Default for DesktopPrefs {
             last_log_path: None,
             last_dxf_path: None,
             last_lesson_path: None,
+            last_kb_path: None,
+            last_trace_path: None,
+            active_mode: default_mode(),
             pane_left_w: default_left_w(),
             pane_right_w: default_right_w(),
             use_default_filter: true,
@@ -574,6 +987,8 @@ mod tests {
 
         assert!(payload.lesson.autocad_verified);
         assert!(payload.scene.is_some());
+        assert!(payload.feature_graph.is_some());
+        assert!(payload.defects.is_some());
         let svg = payload.scene_svg.as_deref().expect("svg generated");
         assert!(svg.contains("<svg "));
         assert!(!payload.step_handles.is_empty());
@@ -606,6 +1021,102 @@ mod tests {
         );
         assert!(exports.html.contains("<!DOCTYPE html>"));
         assert!(exports.html.contains("<svg "));
+    }
+
+    #[test]
+    fn builds_plan_session_and_detects_f3_defects() {
+        let (_, s01_dxf) = locate_sample_s01().expect("locate s01 fixture");
+        let plan_payload = build_plan_session(&PlanSessionRequest {
+            dxf_path: s01_dxf.to_string_lossy().into_owned(),
+            kb_path: None,
+            selected_plan_id: None,
+            title: None,
+        })
+        .expect("plan s01 dxf");
+        assert!(!plan_payload.plan_set.plans.is_empty());
+        assert!(!plan_payload.feature_graph.relations.is_empty());
+        assert!(!plan_payload.plan_set.plans[0].is_historical);
+        let exports = render_exports(&RenderExportsRequest {
+            lesson: plan_payload.lesson,
+            scene: Some(plan_payload.scene),
+            show_epistemic_badges: true,
+            include_non_active_appendix: true,
+            embed_svg: true,
+        });
+        assert!(!exports.markdown.contains("log lines 0–0"));
+        assert!(exports.markdown.contains("Synthetic plan"));
+        assert!(exports.html.contains("Why this step:"));
+
+        let f3 = locate_sample_f3().expect("locate f3");
+        let f3_plan = build_plan_session(&PlanSessionRequest {
+            dxf_path: f3.to_string_lossy().into_owned(),
+            kb_path: None,
+            selected_plan_id: None,
+            title: None,
+        })
+        .expect("plan f3");
+        assert!(
+            f3_plan
+                .defects
+                .defect_counts
+                .contains_key("DIMENSION_OVERRIDE_MISMATCH")
+        );
+    }
+
+    #[test]
+    fn trace_replay_kb_compile_and_bridge_qualify_work_offline() {
+        let tmp = std::env::temp_dir().join(format!("cadl_desktop_eng_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let ex_dir = tmp.join("exercises").join("t1_01_demo");
+        fs::create_dir_all(&ex_dir).expect("create ex dir");
+
+        let ev0 = serde_json::json!({
+            "schema": "cadl.trace.event",
+            "schema_version": "1.0.0",
+            "session_id": "desk_trace_01",
+            "seq": 0,
+            "command_id": 1,
+            "nest_depth": 1,
+            "payload": { "event_kind": "command_lifecycle", "phase": "will_start", "global_name": "LINE" }
+        });
+        let ev1 = serde_json::json!({
+            "schema": "cadl.trace.event",
+            "schema_version": "1.0.0",
+            "session_id": "desk_trace_01",
+            "seq": 1,
+            "command_id": 1,
+            "nest_depth": 0,
+            "payload": { "event_kind": "command_lifecycle", "phase": "ended", "global_name": "LINE" }
+        });
+        let trace_path = ex_dir.join("events.jsonl");
+        fs::write(
+            &trace_path,
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&ev0).expect("ser 0"),
+                serde_json::to_string(&ev1).expect("ser 1")
+            ),
+        )
+        .expect("write trace");
+
+        let traced = load_trace_session(&trace_path, None).expect("replay trace");
+        assert_eq!(traced.total_events, 2);
+        assert_eq!(traced.timeline.completed_command_count, 1);
+        assert_eq!(traced.events.len(), 2);
+
+        let kb = build_kb_dir(&tmp.join("exercises"), None).expect("build kb");
+        assert_eq!(kb.source_exercise_ids, vec!["t1_01_demo".to_owned()]);
+        let canon = serialize_kb_canonical(&kb).expect("canonical kb json");
+        assert!(canon.contains("cadl.knowledge.kb"));
+
+        let qual = qualify_bridge_runtime(
+            Path::new("C:\\missing\\accoreconsole.exe"),
+            Path::new("C:\\missing\\Cadl.Autocad.Core.dll"),
+        )
+        .expect("qualify returns report even when absent");
+        assert!(!qual.qualified);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -659,7 +1170,6 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).expect("create temp dir");
 
-        // Fake PNG signature fails validation; real PNG header passes.
         let bad_png = tmp.join("bad.png");
         fs::write(&bad_png, b"not a png").expect("write bad png");
         assert!(encode_image_attachment(&bad_png, None).is_err());
@@ -671,15 +1181,14 @@ mod tests {
         assert!(att.data_url.starts_with("data:image/png;base64,"));
         assert_eq!(att.caption.as_deref(), Some("Viewport"));
 
-        // SVG extension is rejected.
         let bad_svg = tmp.join("evil.svg");
         fs::write(&bad_svg, b"<svg/>").expect("write svg");
         assert!(encode_image_attachment(&bad_svg, None).is_err());
 
-        // Prefs round-trip clamps widths cleanly.
         let prefs_path = tmp.join("prefs.json");
         let prefs = DesktopPrefs {
             last_log_path: Some("C:\\demo.log".to_owned()),
+            active_mode: "plan".to_owned(),
             pane_left_w: 999,
             pane_right_w: 50,
             ..DesktopPrefs::default()
@@ -687,10 +1196,10 @@ mod tests {
         save_prefs_file(&prefs_path, &prefs).expect("save prefs");
         let loaded = load_prefs_file(&prefs_path);
         assert_eq!(loaded.last_log_path.as_deref(), Some("C:\\demo.log"));
+        assert_eq!(loaded.active_mode, "plan");
         assert_eq!(loaded.pane_left_w, 420);
         assert_eq!(loaded.pane_right_w, 300);
 
-        // open_lesson_json rejects wrong schema & unsafe attachment URLs.
         let wrong_json = tmp.join("wrong.json");
         fs::write(&wrong_json, r#"{"schema":"other"}"#).expect("write wrong json");
         assert!(open_lesson_json(&wrong_json).is_err());

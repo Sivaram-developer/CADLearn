@@ -71,5 +71,5 @@ flowchart LR
 
 ## 3. Phase 2 & Phase 3 Integration Surfaces
 
-- **Phase 2 (`apps/desktop/`):** Tauri 2 Rust backend imports `crates/cadl-*` directly in-process and exposes typed Tauri commands + native OS file dialogs to a zero-build vanilla HTML/CSS/ES-module editor/preview UI.
+- **Phase 2 (`apps/desktop/`):** Tauri 2 Rust backend imports `cadl-analysis`, `cadl-planner`, `cadl-knowledge`, `cadl-trace`, `cadl-bridge`, `cadl-reconstruct`, and `cadl-docgen` in-process and exposes typed commands + native OS dialogs to a zero-build 5-mode workbench UI (`Plan and teach`, `Log lesson`, `Knowledge base`, `Live trace`, `Host bridge`) with per-mode isolated inspector state.
 - **Phase 3 (`integrations/autocad/`):** Multi-target AutoCAD .NET (C#) integration targeting the verified host CLR for both `acad.exe` and `accoreconsole.exe`: `net10.0-windows` for AutoCAD `2026.1.2+` and `2027` (`R26.0`, `AutoCAD.NET 26.0.x`), and `net8.0-windows` for AutoCAD `2025` (`R25.0`) through `2026.1.1`. AutoCAD `2024` (`R24.3`, `.NET Framework 4.8`) remains independently supported via `.LOG` + ASCII `.DXF` ingestion. Includes `Cadl.Autocad.Core` (headless execution), `Cadl.Autocad.Live` (live reactor observation), and the thin read-only Guided Coach `PaletteSet` (`CADLearn.AutoCad.csproj`). All verification rules and coaching logic live in Rust.

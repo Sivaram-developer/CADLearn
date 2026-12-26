@@ -10,7 +10,7 @@ CADLearn follows a multi-phase roadmap governed by *Evidence-Gated Development* 
 | **M1 — Engine Core (.LOG + Contracts + CLI)** | Phase 1A | `cadl-analysis` contract, `cadl-reconstruct` typed 2D steps + UNDO/cancel + stages, `cadl-docgen` Lesson IR + deterministic Markdown, `cadl-cli` | Verified (`3d91d82`) |
 | **M2 — Real AutoCAD Calibration & CivKit Plug-in** | Phase 1B | All 5 real AutoCAD 2027 (`R26.0`) `.LOG` + `.DXF` benchmarks (`s01–s05`) captured, scrubbed & verified; CivKit `MTEXT` fix; `GeometrySceneDto` `1.1.0`, `ReconstructedProcessDto` `1.2.0`; CI privacy & boundary gates | Verified |
 | **M3 — AI Strategy Gate** | End of Phase 1 | Evidence-based choice between (a) packed local AI, (b) external agent/MCP integration, or (c) pure deterministic mode | Decided: Deterministic engine + replaceable stdio MCP server (`cadl-mcp`); `cadl-explainer` remains offline-default |
-| **M4 — Desktop Application** | Phase 2 | Separate Tauri 2 workspace (`apps/desktop/`) stabilized for real-world use & live `/unslop` Light Drafting-Paper UI verified | Verified |
+| **M4 — Desktop Workbench** | Phase 2 | Separate Tauri 2 workspace (`apps/desktop/`) covering all 5 engine modes (`Plan and teach`, `Log lesson`, `Knowledge base`, `Live trace`, `Host bridge`) + Light Drafting-Paper `/unslop` UI verified live | Verified |
 | **M5 — AutoCAD Learning Engine (Slices A–E)** | `autocad_mcp_learning_engine` | `cadl-analysis` feature graph & defect detector (A), `cadl-trace` + `cadl-bridge` + `Cadl.Autocad.{Core,Live}` qualified on AutoCAD 2027 (B), `cadl-knowledge` (C), `cadl-planner` (D), `cadl-mcp` (E) | Merged to `main` (AutoCAD 2027 qualified; 30-exercise human recording campaign open) |
 | **M6 — AutoCAD Guided Coach Plugin** | Phase 3 | Thin AutoCAD .NET (`net10.0-windows` for `2026.1.2+`/`2027`; `net8.0-windows` for `2025`–`2026.1.1`, C#) `PaletteSet` (`integrations/autocad/`) talking to local Rust engine (`cadl coach-stdio`) for live step-by-step read-only coaching | Implemented (Rust replay engine + stdio IPC + thin C# plugin; in-host `NETLOAD` checklist pending AutoCAD host) |
 
@@ -38,11 +38,11 @@ CADLearn follows a multi-phase roadmap governed by *Evidence-Gated Development* 
 
 ---
 
-## Phase 2 — Desktop Application (`apps/desktop/`)
+## Phase 2 — Desktop Workbench (`apps/desktop/`)
 
 - Separate Tauri 2 workspace (`apps/desktop/src-tauri/`) calling `crates/` directly in-process + zero-build vanilla HTML/CSS/ES-module frontend (`apps/desktop/ui/`, zero Node.js dependency).
-- Session drag-and-drop import & native OS file pickers (`.LOG`, optional `.DXF`, plus bundled AutoCAD 2027 `s01` sample loader).
-- Non-destructive command filter panel, raw-log provenance inspector with 1-based line highlighting, interactive Lesson Editor, 2D SVG preview with correlated handle highlighting, and Markdown / standalone HTML / Lesson IR JSON / Print-to-PDF export.
+- Five modes matching the merged engine: **Plan and teach** (default DXF planning, `s01` / `f3` samples, scored plan comparison, subtitle/note edits), **Log lesson** (`.log` + `.dxf` / `.lesson.json`, command filters, templates, screenshots, raw-log line highlighting, timeline), **Knowledge base** (open/build/fold/save canonical `kb.json`), **Live trace** (`events.jsonl` replay scrubber + SHA-256 keyframe checks), and **Host bridge** (read-only CLR check + `cadl-mcp` info).
+- Shared right inspector with per-mode isolation (**2D geometry**, **Analysis** [Relations + Defects], **Raw log**, **Preview**), synthetic-plan MD/HTML parity (no bogus `lines 0–0`), and Markdown / standalone HTML / Lesson IR JSON / Print-to-PDF export.
 
 ---
 

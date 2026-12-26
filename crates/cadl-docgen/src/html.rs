@@ -87,6 +87,11 @@ pub fn render_html(
             log.byte_len,
             escape_xml(&short_hash)
         );
+    } else if lesson.source_dxf.is_some() {
+        let _ = writeln!(
+            out,
+            "      <tr><th>Input Mode</th><td>Synthesized from DXF/scene + Knowledge Base (no command log)</td></tr>"
+        );
     } else {
         let _ = writeln!(
             out,
@@ -113,33 +118,40 @@ pub fn render_html(
         out,
         "      <tr><th>Geometry Correlation</th><td>{corr_label}</td></tr>"
     );
-    let tested_label = if lesson.verification.tested_versions.is_empty() {
-        if lesson.autocad_verified {
-            "Calibrated (legacy flag; exact version list absent)".to_owned()
+    if lesson.source_log.is_none() && lesson.source_dxf.is_some() {
+        let _ = writeln!(
+            out,
+            "      <tr><th>Verification</th><td>Synthetic plan (2D replay equivalence; not claimed historical)</td></tr>"
+        );
+    } else {
+        let tested_label = if lesson.verification.tested_versions.is_empty() {
+            if lesson.autocad_verified {
+                "Calibrated (legacy flag; exact version list absent)".to_owned()
+            } else {
+                "None yet (rules not calibrated on real captures)".to_owned()
+            }
         } else {
-            "None yet (rules not calibrated on real captures)".to_owned()
-        }
-    } else {
-        lesson.verification.tested_versions.join(", ")
-    };
-    let untested_label = if lesson.verification.untested_target_versions.is_empty() {
-        "None specified".to_owned()
-    } else {
-        format!(
-            "{} (pending real captures)",
-            lesson.verification.untested_target_versions.join(", ")
-        )
-    };
-    let _ = writeln!(
-        out,
-        "      <tr><th>Tested Versions</th><td>{}</td></tr>",
-        escape_xml(&tested_label)
-    );
-    let _ = writeln!(
-        out,
-        "      <tr><th>Untested Target Range</th><td>{}</td></tr>",
-        escape_xml(&untested_label)
-    );
+            lesson.verification.tested_versions.join(", ")
+        };
+        let untested_label = if lesson.verification.untested_target_versions.is_empty() {
+            "None specified".to_owned()
+        } else {
+            format!(
+                "{} (pending real captures)",
+                lesson.verification.untested_target_versions.join(", ")
+            )
+        };
+        let _ = writeln!(
+            out,
+            "      <tr><th>Tested Versions</th><td>{}</td></tr>",
+            escape_xml(&tested_label)
+        );
+        let _ = writeln!(
+            out,
+            "      <tr><th>Untested Target Range</th><td>{}</td></tr>",
+            escape_xml(&untested_label)
+        );
+    }
     let _ = writeln!(out, "    </tbody></table>");
     let _ = writeln!(out, "  </section>");
 
@@ -193,6 +205,20 @@ pub fn render_html(
             step_counter += 1;
             write_step_html(&mut out, step_counter, step, options);
         }
+        let _ = writeln!(out, "  </section>");
+    }
+
+    if !lesson.ambiguity_notes.is_empty() {
+        let _ = writeln!(out, "  <section class=\"card gaps\">");
+        let _ = writeln!(
+            out,
+            "    <h2>Ambiguities &amp; Alternative Interpretations</h2>"
+        );
+        let _ = writeln!(out, "    <ul>");
+        for note in &lesson.ambiguity_notes {
+            let _ = writeln!(out, "      <li>{}</li>", escape_xml(note));
+        }
+        let _ = writeln!(out, "    </ul>");
         let _ = writeln!(out, "  </section>");
     }
 
@@ -295,12 +321,19 @@ fn write_step_html(
         escape_xml(&step.command),
         escape_xml(&step.auto_summary)
     );
+    let source_ref = if step.line_start > 0 {
+        format!(
+            "{} · lines {}–{}",
+            escape_xml(&step.step_id),
+            step.line_start,
+            step.line_end
+        )
+    } else {
+        format!("{} · synthetic", escape_xml(&step.step_id))
+    };
     let _ = writeln!(
         out,
-        "        <div class=\"step-meta\">{badge}{match_badge} <span class=\"source-ref\">{} · lines {}–{}</span></div>",
-        escape_xml(&step.step_id),
-        step.line_start,
-        step.line_end
+        "        <div class=\"step-meta\">{badge}{match_badge} <span class=\"source-ref\">{source_ref}</span></div>"
     );
     let _ = writeln!(out, "      </div>");
     if let Some(exp) = &step.match_explanation {
@@ -325,9 +358,12 @@ fn write_step_html(
     if !step.parameters.is_empty() {
         let _ = writeln!(out, "      <dl class=\"params\">");
         for param in &step.parameters {
-            let line_ref = param.line_number.map_or_else(String::new, |n| {
-                format!(" <span class=\"meta\">(line {n})</span>")
-            });
+            let line_ref = param
+                .line_number
+                .filter(|&n| n > 0)
+                .map_or_else(String::new, |n| {
+                    format!(" <span class=\"meta\">(line {n})</span>")
+                });
             let _ = writeln!(
                 out,
                 "        <dt>{}</dt><dd><code>{}</code>{line_ref}</dd>",
@@ -349,6 +385,48 @@ fn write_step_html(
                 epistemic_badge_html(EpistemicTag::EstablishedGeometry),
                 escape_xml(g)
             );
+        }
+        let _ = writeln!(out, "        </ul>");
+        let _ = writeln!(out, "      </div>");
+    }
+
+    if let Some(why) = &step.rationale {
+        let _ = writeln!(
+            out,
+            "      <p class=\"match-rationale\"><strong>Why this step:</strong> {}</p>",
+            escape_xml(why)
+        );
+    }
+    if step.motif_id.is_some() || !step.pattern_provenance.is_empty() {
+        let mut refs = Vec::new();
+        if let Some(mid) = &step.motif_id {
+            refs.push(format!("motif <code>{}</code>", escape_xml(mid)));
+        }
+        if let Some(vid) = &step.variant_id {
+            refs.push(format!("variant <code>{}</code>", escape_xml(vid)));
+        }
+        for p in &step.pattern_provenance {
+            refs.push(format!("<code>{}</code>", escape_xml(p)));
+        }
+        let _ = writeln!(
+            out,
+            "      <p class=\"match-rationale\"><strong>Pattern provenance:</strong> {}</p>",
+            refs.join(", ")
+        );
+    }
+    if !step.alternative_workflows.is_empty() {
+        let _ = writeln!(
+            out,
+            "      <p class=\"match-rationale\"><strong>Alternatives:</strong> {}</p>",
+            escape_xml(&step.alternative_workflows.join(" | "))
+        );
+    }
+    if !step.pitfall_warnings.is_empty() {
+        let _ = writeln!(out, "      <div class=\"geom-refs\">");
+        let _ = writeln!(out, "        <strong>Watch out:</strong>");
+        let _ = writeln!(out, "        <ul>");
+        for w in &step.pitfall_warnings {
+            let _ = writeln!(out, "          <li>{}</li>", escape_xml(w));
         }
         let _ = writeln!(out, "        </ul>");
         let _ = writeln!(out, "      </div>");

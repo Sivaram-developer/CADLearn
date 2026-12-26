@@ -19,7 +19,7 @@ description: >-
 
 ## 2. Scrubbing, Replay Parity & Fixture Registration
 1. Verify zero personal paths or proprietary blocks exist in `session.log`, `drawing.dxf`, and `events.jsonl`.
-2. Run deterministic timeline verification (available once `cadl-trace` / Slice B ships):
+2. Run deterministic timeline verification:
    ```powershell
    cargo run -p cadl-cli -- trace-replay --trace <dir>/events.jsonl --out <dir>/replayed_scene.json
    ```
@@ -27,7 +27,7 @@ description: >-
 3. Compute SHA-256 digests for `events.jsonl`, `session.log`, and `drawing.dxf`, author `expected_motifs.json` with explicit epistemic tags, and register the entry in `manifest.json`.
 
 ## 3. Rebuilding & Verifying `cadl.knowledge.kb`
-1. Compile the Knowledge Base from all registered exercise traces plus the replayable human feedback ledger (`cadl.knowledge.feedback`, available once `cadl-knowledge` / Slice C ships):
+1. Compile the Knowledge Base from all registered exercise traces plus the replayable human feedback ledger (`cadl.knowledge.feedback`):
    ```powershell
    cargo run -p cadl-cli -- kb-build --exercises tests/fixtures/exercises --feedback knowledge/feedback_ledger.json --out knowledge/cadl_kb.json
    ```

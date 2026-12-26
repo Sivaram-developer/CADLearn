@@ -21,10 +21,14 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 cadl-analysis = { path = "../../../crates/cadl-analysis" }
+cadl-bridge = { path = "../../../crates/cadl-bridge" }
 cadl-docgen = { path = "../../../crates/cadl-docgen" }
 cadl-ingest = { path = "../../../crates/cadl-ingest" }
+cadl-knowledge = { path = "../../../crates/cadl-knowledge" }
 cadl-log-parser = { path = "../../../crates/cadl-log-parser" }
+cadl-planner = { path = "../../../crates/cadl-planner" }
 cadl-reconstruct = { path = "../../../crates/cadl-reconstruct" }
+cadl-trace = { path = "../../../crates/cadl-trace" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tauri = { version = "2", features = [] }
