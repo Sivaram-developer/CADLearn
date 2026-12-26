@@ -101,3 +101,21 @@ All four interactive manual checklist steps passed in real AutoCAD `2027` (`acad
 
 ## 5. Slice Authorization
 With both **headless AutoCAD `2027` (`accoreconsole.exe`)** and **interactive live AutoCAD `2027` (`acad.exe`)** qualified independently on `net10.0-windows` (and AutoCAD `2025` `.NET 8` kept explicitly `UNVERIFIED`), **Slice C (`crates/cadl-knowledge`) is authorized to proceed.**
+
+---
+
+## 6. Project Validation Ledger & Slice C Smoke Evidence
+
+### Real `live_qual_02` Knowledge Base Smoke Test (Slice C)
+- Executed twice via `cadl kb-build --exercises <staged live_qual_02>` (`source_exercise_ids: ["live_qual_02"]`, `trace_sha256: "222b81cf742d5f14fb92ee14bedf8af14a51c445d44ce52db3ac757691252f9b"`, `drawing_sha256: "6386235a35140f34179ff26d6efde3f20685a8f7b7e4d32d8f6f46d79e28d9e2"`).
+- Both runs exited `0`, emitting **byte-identical** LF-terminated JSON (`cadl.knowledge.kb` `1.0.0`, SHA-256 **`6B7430D6CD618C5D281D2DA570754AC147D02555E29E69A0F4ABDE50D0EADC0`**), `variant_id: "v_line_38a9c1e7"`, `length_ratio: 0.264999`, `validity.status: "geometrically_valid"`.
+
+### Outstanding Validation Ledger (NOT Closed)
+
+| Item | Status | Notes |
+| --- | --- | --- |
+| AutoCAD `2027` `accoreconsole.exe` headless suite (`640d8e1`) | **PASS (at `640d8e1`)** | Re-run required on rebuilt `Cadl.Autocad.Core.dll` (`100a0c6edbe3...`) |
+| Rebuilt `Cadl.Autocad.Core.dll` full headless job suite (`q_extract_v4`..`q_timeout`) | **OPEN** | Only `bridge-qualify` (`net10.0` true / `net8.0` false) was re-run after `da470c6` |
+| Binary `.DWG` fixture qualification (extract + convert + round-trip) | **OPEN** | Scrubbed public `.dwg` fixture not yet committed under `tests/fixtures/` |
+| AutoCAD `2025` (`.NET 8` / `net8.0-windows`) in-host qualification | **OPEN (UNVERIFIED)** | Host absent on this workstation; build-only pass |
+| ~30-exercise Tier 1–6 human recording campaign | **OPEN** | Schema, DAG extractor, motif miner, pitfalls, and feedback ledger ready (`cadl-knowledge`) |

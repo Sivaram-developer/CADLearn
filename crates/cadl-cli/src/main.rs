@@ -16,6 +16,10 @@ use cadl_docgen::{LessonBuildOptions, MarkdownOptions, build_lesson, render_mark
 use cadl_ingest::{
     IngestOptions, SessionRequest, ingest_dxf_file, ingest_log_file, ingest_session_with_assets,
 };
+use cadl_knowledge::{
+    apply_feedback_to_kb, canonical_json_pretty, compile_knowledge_base, load_exercises_from_dir,
+    read_feedback_ledger, read_knowledge_base,
+};
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingested_log};
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
 use cadl_trace::{TraceTimeline, read_trace_jsonl};
@@ -32,6 +36,8 @@ USAGE:
   cadl analyze (--dxf <path> | --scene <scene.json>) [--feature-graph] [--defects] [--all] [--out <json>]
   cadl trace-replay --trace <events.jsonl> [--at-seq <N>] [--out <json>]
   cadl bridge-qualify --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> [--out <json>]
+  cadl kb-build --exercises <dir> [--feedback <feedback.json>] [--out <kb.json>]
+  cadl feedback --kb <kb.json> --ledger <feedback.json> [--out <kb.json>]
   cadl reconstruct --log <path> [--dxf <path> | --scene <scene.json>] [--allow-win1252] [--no-filter] [--out <json>]
   cadl export-md --log <path> [--dxf <path> | --scene <scene.json>] [--title <title>] [--allow-win1252] [--no-filter] [--out <lesson.md>] [--lesson-json <lesson.json>]
   cadl --help | --version
@@ -68,6 +74,8 @@ fn run(args: &[String]) -> Result<(), String> {
         "analyze" => cmd_analyze(&args[1..]),
         "trace-replay" => cmd_trace_replay(&args[1..]),
         "bridge-qualify" => cmd_bridge_qualify(&args[1..]),
+        "kb-build" => cmd_kb_build(&args[1..]),
+        "feedback" => cmd_feedback(&args[1..]),
         "reconstruct" => cmd_reconstruct(&args[1..]),
         "export-md" => cmd_export_md(&args[1..]),
         other => Err(format!(
@@ -84,6 +92,10 @@ struct ParsedArgs {
     trace: Option<PathBuf>,
     accore: Option<PathBuf>,
     dll: Option<PathBuf>,
+    exercises: Option<PathBuf>,
+    feedback: Option<PathBuf>,
+    kb: Option<PathBuf>,
+    ledger: Option<PathBuf>,
     at_seq: Option<u64>,
     out: Option<PathBuf>,
     lesson_json: Option<PathBuf>,
@@ -117,6 +129,18 @@ fn parse_flags(args: &[String]) -> Result<ParsedArgs, String> {
             }
             "--dll" => {
                 parsed.dll = Some(PathBuf::from(next_value(args, &mut i, "--dll")?));
+            }
+            "--exercises" => {
+                parsed.exercises = Some(PathBuf::from(next_value(args, &mut i, "--exercises")?));
+            }
+            "--feedback" => {
+                parsed.feedback = Some(PathBuf::from(next_value(args, &mut i, "--feedback")?));
+            }
+            "--kb" => {
+                parsed.kb = Some(PathBuf::from(next_value(args, &mut i, "--kb")?));
+            }
+            "--ledger" => {
+                parsed.ledger = Some(PathBuf::from(next_value(args, &mut i, "--ledger")?));
             }
             "--at-seq" => {
                 let raw = next_value(args, &mut i, "--at-seq")?;
@@ -300,6 +324,37 @@ fn cmd_bridge_qualify(args: &[String]) -> Result<(), String> {
     let json = serde_json::to_string_pretty(&qual)
         .map_err(|err| format!("qualification serialization failed: {err}"))?;
     write_output(opts.out.as_ref(), &format!("{json}\n"))
+}
+
+fn cmd_kb_build(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let ex_dir = opts
+        .exercises
+        .ok_or_else(|| "`cadl kb-build` requires --exercises <dir>".to_owned())?;
+    let exercises = load_exercises_from_dir(&ex_dir).map_err(|err| err.to_string())?;
+    let feedback = match opts.feedback.as_deref() {
+        Some(path) => Some(read_feedback_ledger(path).map_err(|err| err.to_string())?),
+        None => None,
+    };
+    let kb =
+        compile_knowledge_base(&exercises, feedback.as_ref()).map_err(|err| err.to_string())?;
+    let json = canonical_json_pretty(&kb).map_err(|err| err.to_string())?;
+    write_output(opts.out.as_ref(), &json)
+}
+
+fn cmd_feedback(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let kb_path = opts
+        .kb
+        .ok_or_else(|| "`cadl feedback` requires --kb <kb.json>".to_owned())?;
+    let ledger_path = opts
+        .ledger
+        .ok_or_else(|| "`cadl feedback` requires --ledger <feedback.json>".to_owned())?;
+    let mut kb = read_knowledge_base(&kb_path).map_err(|err| err.to_string())?;
+    let ledger = read_feedback_ledger(&ledger_path).map_err(|err| err.to_string())?;
+    apply_feedback_to_kb(&mut kb, &ledger).map_err(|err| err.to_string())?;
+    let json = canonical_json_pretty(&kb).map_err(|err| err.to_string())?;
+    write_output(opts.out.as_ref(), &json)
 }
 
 fn cmd_reconstruct(args: &[String]) -> Result<(), String> {

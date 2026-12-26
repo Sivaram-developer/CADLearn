@@ -246,3 +246,113 @@ fn cli_trace_replay_and_bridge_qualify_work_offline() {
 
     let _ = fs::remove_dir_all(&out_dir);
 }
+
+#[test]
+fn cli_kb_build_and_feedback_produce_byte_identical_kb() {
+    let out_dir = env::temp_dir().join(format!("cadl_cli_c_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_dir);
+    let ex_dir = out_dir.join("exercises").join("t1_01_demo");
+    fs::create_dir_all(&ex_dir).expect("create ex dir");
+
+    let trace = serde_json::json!({
+        "schema": "cadl.trace.event",
+        "schema_version": "1.0.0",
+        "session_id": "cli_kb_01",
+        "seq": 0,
+        "command_id": 1,
+        "nest_depth": 1,
+        "payload": {
+            "event_kind": "command_lifecycle",
+            "phase": "will_start",
+            "global_name": "LINE"
+        }
+    });
+    let trace_end = serde_json::json!({
+        "schema": "cadl.trace.event",
+        "schema_version": "1.0.0",
+        "session_id": "cli_kb_01",
+        "seq": 1,
+        "command_id": 1,
+        "nest_depth": 0,
+        "payload": {
+            "event_kind": "command_lifecycle",
+            "phase": "ended",
+            "global_name": "LINE"
+        }
+    });
+    fs::write(
+        ex_dir.join("events.jsonl"),
+        format!(
+            "{}\n{}\n",
+            serde_json::to_string(&trace).expect("ser 0"),
+            serde_json::to_string(&trace_end).expect("ser 1"),
+        ),
+    )
+    .expect("write events.jsonl");
+
+    let kb1_path = out_dir.join("kb1.json");
+    let kb2_path = out_dir.join("kb2.json");
+    let ex_root = out_dir.join("exercises");
+    for target in [&kb1_path, &kb2_path] {
+        let out = Command::new(cadl_bin())
+            .args(["kb-build", "--exercises"])
+            .arg(&ex_root)
+            .args(["--out"])
+            .arg(target)
+            .output()
+            .expect("run cadl kb-build");
+        assert!(
+            out.status.success(),
+            "kb-build failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let kb1 = fs::read_to_string(&kb1_path).expect("read kb1");
+    let kb2 = fs::read_to_string(&kb2_path).expect("read kb2");
+    assert_eq!(kb1, kb2);
+
+    let ledger_path = out_dir.join("feedback.json");
+    let ledger = serde_json::json!({
+        "schema": "cadl.knowledge.feedback",
+        "schema_version": "1.0.0",
+        "entries": [{
+            "feedback_id": "fb-cli-1",
+            "author_role": "instructor",
+            "approval_status": "approved",
+            "rationale": "Set micro-gap threshold",
+            "action": {
+                "action": "adjust_defect_threshold",
+                "defect_code": "OPEN_CONTOUR_MICRO_GAP",
+                "value": 0.1
+            }
+        }]
+    });
+    fs::write(
+        &ledger_path,
+        serde_json::to_string_pretty(&ledger).expect("ser ledger"),
+    )
+    .expect("write ledger");
+
+    let fb_out = Command::new(cadl_bin())
+        .args(["feedback", "--kb"])
+        .arg(&kb1_path)
+        .args(["--ledger"])
+        .arg(&ledger_path)
+        .output()
+        .expect("run cadl feedback");
+    assert!(
+        fb_out.status.success(),
+        "feedback failed: {}",
+        String::from_utf8_lossy(&fb_out.stderr)
+    );
+    let updated: serde_json::Value =
+        serde_json::from_slice(&fb_out.stdout).expect("parse updated kb");
+    assert_eq!(updated["schema"], "cadl.knowledge.kb");
+    assert_eq!(updated["defect_thresholds"]["OPEN_CONTOUR_MICRO_GAP"], 0.1);
+    assert_eq!(
+        updated["applied_feedback_ids"],
+        serde_json::json!(["fb-cli-1"])
+    );
+
+    let _ = fs::remove_dir_all(&out_dir);
+}

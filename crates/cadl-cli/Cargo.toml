@@ -19,6 +19,7 @@ cadl-analysis.workspace = true
 cadl-bridge.workspace = true
 cadl-docgen.workspace = true
 cadl-ingest.workspace = true
+cadl-knowledge.workspace = true
 cadl-log-parser.workspace = true
 cadl-reconstruct.workspace = true
 cadl-trace.workspace = true
