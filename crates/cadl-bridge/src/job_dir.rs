@@ -7,10 +7,15 @@
 //! - `receipt.tmp.json` -> `receipt.done.json` or `receipt.failed.json`
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::{BridgeError, HeadlessJobDto, JobReceiptDto, ReceiptStatus};
+
+const MAX_PROTOCOL_JSON_BYTES: u64 = 16 * 1024 * 1024;
+const LOCK_RETRY_BUDGET: Duration = Duration::from_millis(500);
 
 const JOB_TMP: &str = "job.tmp.json";
 const JOB_READY: &str = "job.ready.json";
@@ -86,34 +91,42 @@ impl JobDirectory {
         working_copy_file: &str,
     ) -> Result<String, BridgeError> {
         crate::protocol::validate_safe_segment(working_copy_file, "working_copy_file")?;
-        if !source.is_file() {
+        let canonical_source = fs::canonicalize(source).map_err(|err| BridgeError::Io {
+            path: source.display().to_string(),
+            message: err.to_string(),
+        })?;
+        if !canonical_source.is_file() {
             return Err(BridgeError::Io {
                 path: source.display().to_string(),
                 message: "source drawing does not exist or is not a file".to_owned(),
             });
         }
         assert_not_locked_by_autocad(source)?;
+        if canonical_source != source {
+            assert_not_locked_by_autocad(&canonical_source)?;
+        }
 
-        let dest = self.root.join(working_copy_file);
-        if dest == source {
+        let canonical_root = fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        let dest = canonical_root.join(working_copy_file);
+        if dest == canonical_source {
             return Err(BridgeError::InvalidField {
                 detail: "working copy path must differ from original source drawing".to_owned(),
             });
         }
 
-        let bytes = fs::read(source).map_err(|err| BridgeError::Io {
-            path: source.display().to_string(),
-            message: err.to_string(),
-        })?;
-        let src_sha = cadl_ingest::sha256_hex(&bytes);
-        write_synced_bytes(&dest, &bytes)?;
+        let (_, src_sha) =
+            cadl_ingest::copy_and_sha256(&canonical_source, &dest).map_err(|err| {
+                BridgeError::Io {
+                    path: dest.display().to_string(),
+                    message: err.to_string(),
+                }
+            })?;
 
-        // Re-hash written copy to confirm exact bit preservation.
-        let copy_bytes = fs::read(&dest).map_err(|err| BridgeError::Io {
+        // Re-hash written copy in streaming mode to confirm exact bit preservation.
+        let copy_sha = cadl_ingest::sha256_file(&dest).map_err(|err| BridgeError::Io {
             path: dest.display().to_string(),
             message: err.to_string(),
         })?;
-        let copy_sha = cadl_ingest::sha256_hex(&copy_bytes);
         if copy_sha != src_sha {
             return Err(BridgeError::HashMismatch {
                 label: working_copy_file.to_owned(),
@@ -251,10 +264,18 @@ impl JobDirectory {
         }
         let done_path = self.root.join(RECEIPT_DONE);
         let failed_path = self.root.join(RECEIPT_FAILED);
-        let receipt_path = if done_path.exists() {
-            done_path
-        } else if failed_path.exists() {
-            failed_path
+        let done_exists = done_path.exists();
+        let failed_exists = failed_path.exists();
+        if done_exists && failed_exists {
+            return Err(BridgeError::InvalidTransition {
+                detail: "both receipt.done.json and receipt.failed.json exist in job directory"
+                    .to_owned(),
+            });
+        }
+        let (receipt_path, expected_status) = if done_exists {
+            (done_path, ReceiptStatus::Done)
+        } else if failed_exists {
+            (failed_path, ReceiptStatus::Failed)
         } else {
             return Err(BridgeError::MissingReceipt {
                 job_dir: self.root.display().to_string(),
@@ -263,6 +284,14 @@ impl JobDirectory {
 
         let receipt: JobReceiptDto = read_json(&receipt_path)?;
         receipt.validate()?;
+        if receipt.status != expected_status {
+            return Err(BridgeError::InvalidTransition {
+                detail: format!(
+                    "receipt status {:?} mismatches filename status {:?}",
+                    receipt.status, expected_status
+                ),
+            });
+        }
 
         if receipt.job_id != expected.job_id {
             return Err(BridgeError::InvalidField {
@@ -309,11 +338,11 @@ impl JobDirectory {
                         detail: "done receipt missing output_sha256".to_owned(),
                     })?;
             let out_path = self.root.join(out_name);
-            let out_bytes = fs::read(&out_path).map_err(|err| BridgeError::Io {
-                path: out_path.display().to_string(),
-                message: err.to_string(),
-            })?;
-            let actual_out_sha = cadl_ingest::sha256_hex(&out_bytes);
+            let actual_out_sha =
+                cadl_ingest::sha256_file(&out_path).map_err(|err| BridgeError::Io {
+                    path: out_path.display().to_string(),
+                    message: err.to_string(),
+                })?;
             if actual_out_sha != expected_out_sha {
                 return Err(BridgeError::HashMismatch {
                     label: out_name.to_owned(),
@@ -327,15 +356,35 @@ impl JobDirectory {
 
     fn acquire_transition_lock(&self) -> Result<TransitionGuard, BridgeError> {
         let lock_path = self.root.join(TRANSITION_LOCK);
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-            .map_err(|err| BridgeError::TransitionContended {
-                path: lock_path.display().to_string(),
-                message: err.to_string(),
-            })?;
-        Ok(TransitionGuard { lock_path })
+        let deadline = Instant::now() + LOCK_RETRY_BUDGET;
+        let mut backoff = Duration::from_millis(5);
+        loop {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(_) => return Ok(TransitionGuard { lock_path }),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(BridgeError::TransitionContended {
+                            path: lock_path.display().to_string(),
+                            message: err.to_string(),
+                        });
+                    }
+                    let sleep_for = backoff.min(deadline.saturating_duration_since(now));
+                    thread::sleep(sleep_for);
+                    backoff = (backoff * 2).min(Duration::from_millis(50));
+                }
+                Err(err) => {
+                    return Err(BridgeError::TransitionContended {
+                        path: lock_path.display().to_string(),
+                        message: err.to_string(),
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -375,10 +424,13 @@ pub fn write_synced_bytes(path: &Path, bytes: &[u8]) -> Result<(), BridgeError> 
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, BridgeError> {
-    let text = fs::read_to_string(path).map_err(|err| BridgeError::Io {
-        path: path.display().to_string(),
-        message: err.to_string(),
-    })?;
+    let text =
+        cadl_ingest::read_to_string_limited(path, MAX_PROTOCOL_JSON_BYTES).map_err(|err| {
+            BridgeError::Io {
+                path: path.display().to_string(),
+                message: err.to_string(),
+            }
+        })?;
     serde_json::from_str(&text).map_err(|err| BridgeError::InvalidJson {
         path: path.display().to_string(),
         message: err.to_string(),

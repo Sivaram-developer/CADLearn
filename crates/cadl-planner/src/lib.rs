@@ -23,7 +23,7 @@ pub use diff::validate_plan_against_scene;
 pub use dto::{
     CandidatePlanDto, ConstructionPlanSetDto, PLANNER_RESULT_SCHEMA_ID,
     PLANNER_RESULT_SCHEMA_VERSION, PlanScoreDto, PlanStrategySource, PlanValidationReportDto,
-    PlannedOpDto, PlannedOpParams,
+    PlannedOpDto, PlannedOpParams, default_guide_title_and_subtitle,
 };
 pub use planner::{PlanOptions, plan_construction};
 pub use sim2d::{SimEntity, simulate_plan};

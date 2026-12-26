@@ -334,3 +334,178 @@ fn resolves_real_autocad_acdbmgd_runtimeconfig_fallback() {
     assert_eq!(qual.host_clr, HostClrTarget::Net10Windows);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn rejects_control_chars_in_bootstrap_script_and_ntfs_unsafe_segments() {
+    for bad in [
+        "",
+        "   ",
+        "C:\\dir\\bad\0.dll",
+        "C:\\dir\\bad\n.dll",
+        "C:\\dir\\bad\r.dll",
+        "C:\\dir\\bad\t.dll",
+    ] {
+        assert_eq!(
+            cadl_bridge::try_generate_bootstrap_script(bad)
+                .expect_err("control/empty dll path rejected")
+                .code(),
+            "BRIDGE_INVALID_FIELD"
+        );
+        assert!(std::panic::catch_unwind(|| cadl_bridge::generate_bootstrap_script(bad)).is_err());
+    }
+
+    for bad_seg in [
+        "trailing.",
+        "trailing ",
+        "bad<name",
+        "bad>name",
+        "bad\"name",
+        "bad|name",
+        "bad?name",
+        "bad*name",
+        "bad:name",
+        "CON",
+        "prn.txt",
+        "aux.dwg",
+        "NUL",
+        "com1.json",
+        "LPT9.dxf",
+    ] {
+        assert_eq!(
+            cadl_bridge::validate_safe_segment(bad_seg, "field")
+                .expect_err("unsafe segment rejected")
+                .code(),
+            "BRIDGE_INVALID_FIELD",
+            "expected '{bad_seg}' to be rejected"
+        );
+    }
+    assert!(cadl_bridge::validate_safe_segment("console.json", "field").is_ok());
+    assert!(cadl_bridge::validate_safe_segment("com10.json", "field").is_ok());
+}
+
+#[test]
+fn rejects_dual_receipts_mismatched_status_and_bad_receipt_schema_version() {
+    let root = temp_dir("receipt_guards");
+    let job_dir = JobDirectory::create_fresh(&root, "rg_01").expect("fresh job dir");
+    let job = HeadlessJobDto {
+        schema: cadl_bridge::BRIDGE_JOB_SCHEMA_ID.to_owned(),
+        schema_version: cadl_bridge::BRIDGE_JOB_SCHEMA_VERSION.to_owned(),
+        job_id: "rg_01".to_owned(),
+        operation: HeadlessOperation::ExtractScene,
+        expected_host_clr: HostClrTarget::Net10Windows,
+        worker_dll_path: "C:\\cad\\Cadl.Autocad.Core.dll".to_owned(),
+        worker_dll_sha256: "b".repeat(64),
+        working_copy_file: "working_copy.dwg".to_owned(),
+        input_drawing_sha256: "c".repeat(64),
+        output_file_name: "out.json".to_owned(),
+        timeout_secs: 10,
+        steps: Vec::new(),
+    };
+    job_dir.stage_job(&job).expect("stage");
+    let _ = job_dir.claim_job().expect("claim");
+
+    let base_receipt = JobReceiptDto {
+        schema: BRIDGE_RECEIPT_SCHEMA_ID.to_owned(),
+        schema_version: BRIDGE_RECEIPT_SCHEMA_VERSION.to_owned(),
+        job_id: "rg_01".to_owned(),
+        status: ReceiptStatus::Done,
+        host_clr: HostClrTarget::Net10Windows,
+        autocad_version: "AutoCAD 2027".to_owned(),
+        worker_dll_sha256: "b".repeat(64),
+        input_drawing_sha256: "c".repeat(64),
+        dbmod: 0,
+        output_file_name: Some("out.json".to_owned()),
+        output_sha256: Some(sha256_hex(b"{}")),
+        step_deltas_file: None,
+        diagnostics: Vec::new(),
+        error: None,
+    };
+
+    // Bad receipt schema_version must fail validate().
+    let mut bad_ver = base_receipt.clone();
+    bad_ver.schema_version = "2.0.0".to_owned();
+    assert_eq!(
+        bad_ver.validate().expect_err("bad version rejected").code(),
+        "BRIDGE_INVALID_FIELD"
+    );
+
+    // Mismatched status (Failed inside receipt.done.json) must be rejected.
+    let mut wrong_status = base_receipt.clone();
+    wrong_status.status = ReceiptStatus::Failed;
+    fs::write(
+        job_dir.path().join("receipt.done.json"),
+        serde_json::to_vec_pretty(&wrong_status).expect("ser"),
+    )
+    .expect("write done with failed status");
+    assert_eq!(
+        job_dir
+            .verify_receipt(&job)
+            .expect_err("mismatched status rejected")
+            .code(),
+        "BRIDGE_INVALID_TRANSITION"
+    );
+
+    // Dual receipts (both done and failed) must be rejected.
+    fs::write(
+        job_dir.path().join("receipt.done.json"),
+        serde_json::to_vec_pretty(&base_receipt).expect("ser"),
+    )
+    .expect("write done");
+    let mut failed_receipt = base_receipt;
+    failed_receipt.status = ReceiptStatus::Failed;
+    fs::write(
+        job_dir.path().join("receipt.failed.json"),
+        serde_json::to_vec_pretty(&failed_receipt).expect("ser"),
+    )
+    .expect("write failed");
+    assert_eq!(
+        job_dir
+            .verify_receipt(&job)
+            .expect_err("dual receipts rejected")
+            .code(),
+        "BRIDGE_INVALID_TRANSITION"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn refuses_symlink_whose_target_has_autocad_dwl_lock() {
+    let root = temp_dir("symlink_lock");
+    let real_dir = root.join("real");
+    let link_dir = root.join("links");
+    fs::create_dir_all(&real_dir).expect("real dir");
+    fs::create_dir_all(&link_dir).expect("link dir");
+
+    let target_dwg = real_dir.join("locked.dwg");
+    fs::write(&target_dwg, b"DWG").expect("write target");
+    fs::write(real_dir.join("locked.dwl"), b"lock").expect("write dwl");
+    let link_dwg = link_dir.join("alias.dwg");
+
+    #[cfg(windows)]
+    let link_res = std::os::windows::fs::symlink_file(&target_dwg, &link_dwg);
+    #[cfg(unix)]
+    let link_res = std::os::unix::fs::symlink(&target_dwg, &link_dwg);
+
+    match link_res {
+        Ok(()) => {
+            let job_dir = JobDirectory::create_fresh(&root.join("jobs"), "sym_01").expect("dir");
+            assert_eq!(
+                job_dir
+                    .copy_disposable_input(&link_dwg, "working_copy.dwg")
+                    .expect_err("symlink to locked drawing refused")
+                    .code(),
+                "BRIDGE_DRAWING_LOCKED"
+            );
+        }
+        Err(err)
+            if err.kind() == std::io::ErrorKind::PermissionDenied
+                || err.raw_os_error() == Some(1314) =>
+        {
+            // Windows without Developer Mode / elevated symlink privilege.
+        }
+        Err(err) => panic!("unexpected symlink error: {err}"),
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

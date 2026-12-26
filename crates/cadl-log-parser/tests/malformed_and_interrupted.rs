@@ -63,3 +63,47 @@ fn autocad_log_parser_adapter_matches_direct_entry_point() {
     let via_fn = cadl_log_parser::parse_ingested_log(&ingested, &default_opts()).into_dto();
     assert_eq!(via_trait, via_fn);
 }
+
+#[test]
+fn free_text_prompts_preserve_literal_cancel_error_and_prompt_like_responses() {
+    let raw = "\
+Command: TEXT\r\n\
+Specify start point of text: 0,0\r\n\
+Specify height <2.5>: 5\r\n\
+Specify rotation angle of text <0>: 0\r\n\
+Enter text:\r\n\
+Cancel\r\n\
+Enter text:\r\n\
+Error: Do not drill\r\n\
+Enter text:\r\n\
+Enter room: Kitchen\r\n\
+Enter text:\r\n\
+\r\n\
+Command: TEXT\r\n\
+Enter text:\r\n\
+*Cancel*\r\n\
+Command: TEXT\r\n\
+Enter text:\r\n\
+<Esc>\r\n";
+
+    let dto = parse_command_log(raw, &default_opts()).into_dto();
+    assert_eq!(dto.command_blocks.len(), 3);
+
+    let first = &dto.command_blocks[0];
+    assert_eq!(first.outcome, CommandOutcome::CompletedOrEnded);
+    let free_texts: Vec<&str> = first
+        .inputs
+        .iter()
+        .filter_map(|e| match &e.input {
+            cadl_log_parser::ParsedInput::FreeText { raw } => Some(raw.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        free_texts,
+        vec!["Cancel", "Error: Do not drill", "Enter room: Kitchen"]
+    );
+
+    assert_eq!(dto.command_blocks[1].outcome, CommandOutcome::Cancelled);
+    assert_eq!(dto.command_blocks[2].outcome, CommandOutcome::Cancelled);
+}

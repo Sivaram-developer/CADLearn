@@ -470,6 +470,10 @@ fn fillet_closed_rect_vertices(verts: &[VertexBulgeDto], r: f64) -> Option<Vec<V
         }
         let u_in = [v_in[0] / len_in, v_in[1] / len_in];
         let u_out = [v_out[0] / len_out, v_out[1] / len_out];
+        let dot = u_in[0] * u_out[0] + u_in[1] * u_out[1];
+        if dot.abs() > 1e-3 {
+            return None;
+        }
         let cross = u_in[0] * u_out[1] - u_in[1] * u_out[0];
         // Quarter-circle bulge = tan(90° / 4) = sqrt(2) - 1, signed by turn direction.
         let bulge = if cross >= 0.0 {
@@ -657,6 +661,39 @@ fn translate_entity(e: &SimEntity, op_index: usize, dx: f64, dy: f64) -> SimEnti
             start: shift(*start),
             end: shift(*end),
         },
+        SimEntity::Arc {
+            layer,
+            center,
+            radius,
+            start_deg,
+            end_deg,
+            ..
+        } => SimEntity::Arc {
+            op_index,
+            layer: layer.clone(),
+            center: shift(*center),
+            radius: *radius,
+            start_deg: *start_deg,
+            end_deg: *end_deg,
+        },
+        SimEntity::Polyline {
+            layer,
+            vertices,
+            closed,
+            ..
+        } => SimEntity::Polyline {
+            op_index,
+            layer: layer.clone(),
+            vertices: vertices
+                .iter()
+                .map(|v| VertexBulgeDto {
+                    x: v.x + dx,
+                    y: v.y + dy,
+                    bulge: v.bulge,
+                })
+                .collect(),
+            closed: *closed,
+        },
         SimEntity::Insert {
             layer,
             block_name,
@@ -668,7 +705,41 @@ fn translate_entity(e: &SimEntity, op_index: usize, dx: f64, dy: f64) -> SimEnti
             block_name: block_name.clone(),
             position: shift(*position),
         },
-        other => other.clone(),
+        SimEntity::Hatch {
+            layer,
+            pattern_name,
+            anchor,
+            ..
+        } => SimEntity::Hatch {
+            op_index,
+            layer: layer.clone(),
+            pattern_name: pattern_name.clone(),
+            anchor: shift(*anchor),
+        },
+        SimEntity::Dimension {
+            layer,
+            first_point,
+            second_point,
+            measurement,
+            ..
+        } => SimEntity::Dimension {
+            op_index,
+            layer: layer.clone(),
+            first_point: first_point.map(shift),
+            second_point: second_point.map(shift),
+            measurement: *measurement,
+        },
+        SimEntity::Text {
+            layer,
+            position,
+            value,
+            ..
+        } => SimEntity::Text {
+            op_index,
+            layer: layer.clone(),
+            position: shift(*position),
+            value: value.clone(),
+        },
     }
 }
 

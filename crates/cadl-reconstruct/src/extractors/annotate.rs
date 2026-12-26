@@ -99,7 +99,9 @@ pub(super) fn extract_dimension(
             ParsedInput::OptionKeyword { matched_option, .. } => {
                 options.push(matched_option.clone());
             }
-            ParsedInput::FreeText { raw } if prompt.contains("dimension text") => {
+            ParsedInput::FreeText { raw } | ParsedInput::Number { raw, .. }
+                if prompt.contains("dimension text") =>
+            {
                 let t = raw.trim();
                 if !t.is_empty() {
                     text_override = Some(t.to_owned());
@@ -164,7 +166,9 @@ pub(super) fn extract_text(
             ParsedInput::Coordinate { .. } if insertion_point.is_none() => {
                 insertion_point = coord_param(entry, epistemic);
             }
-            ParsedInput::FreeText { raw } if prompt.contains("enter text") => {
+            ParsedInput::FreeText { raw } | ParsedInput::Number { raw, .. }
+                if prompt.contains("enter text") =>
+            {
                 let t = raw.trim();
                 if !t.is_empty() {
                     text_parts.push(t.to_owned());

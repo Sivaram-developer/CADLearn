@@ -223,24 +223,8 @@ pub struct HatchPathDto {
     pub source_handles: Vec<String>,
 }
 
-/// One 2D polyline vertex with optional arc bulge (`tan(sweep / 4)`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct VertexBulgeDto {
-    /// X coordinate.
-    pub x: f64,
-    /// Y coordinate.
-    pub y: f64,
-    /// Bulge of the segment starting at this vertex (`0.0` for straight segments).
-    pub bulge: f64,
-}
-
-impl VertexBulgeDto {
-    /// Returns `true` when coordinates and bulge are finite.
-    #[must_use]
-    pub fn is_finite(self) -> bool {
-        self.x.is_finite() && self.y.is_finite() && self.bulge.is_finite()
-    }
-}
+/// Backward-compatible alias for [`PolylineVertexDto`] (`x`, `y`, `bulge`).
+pub type VertexBulgeDto = PolylineVertexDto;
 
 /// One edge inside a non-polyline `HATCH` boundary loop (`EntityGeometryDetailDto::HatchLoops`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -287,11 +271,12 @@ impl HatchEdgeDto {
             } => {
                 if !center.is_finite()
                     || !radius.is_finite()
+                    || *radius < 0.0
                     || !start_deg.is_finite()
                     || !end_deg.is_finite()
                 {
                     return Err(AnalysisError::NonFiniteGeometry {
-                        detail: "non-finite HATCH arc edge".to_owned(),
+                        detail: "invalid HATCH arc edge (non-finite or negative radius)".to_owned(),
                     });
                 }
             }

@@ -36,7 +36,10 @@ pub use dto::{
 };
 pub use encoding::{DetectedEncoding, LineEndingStyle};
 pub use error::IngestError;
-pub use sha256::sha256_hex;
+pub use sha256::{
+    Sha256, copy_and_sha256, is_valid_sha256, read_bytes_limited, read_to_string_limited,
+    sha256_file, sha256_hex, write_atomic,
+};
 
 /// Default maximum `.LOG` input size: 64 MiB.
 pub const DEFAULT_MAX_LOG_BYTES: u64 = 64 * 1024 * 1024;
@@ -382,8 +385,9 @@ pub fn ingest_log_file(
 ) -> Result<IngestedLog, IngestError> {
     let path = path.as_ref();
     let label = path.to_string_lossy().into_owned();
-    let bytes = read_validated_file(path, FileKind::CommandLog, options.max_log_bytes)?;
-    ingest_log_bytes(&label, bytes, options)
+    let (bytes, file_name, extension) =
+        read_validated_file(path, FileKind::CommandLog, options.max_log_bytes)?;
+    ingest_log_bytes_validated(&label, file_name, extension, bytes, options)
 }
 
 /// Ingests command-log bytes associated with `source_label`, preserving raw bytes verbatim.
@@ -398,6 +402,16 @@ pub fn ingest_log_bytes(
 ) -> Result<IngestedLog, IngestError> {
     let (file_name, extension) = split_name_ext(source_label);
     check_extension(source_label, extension.as_deref(), FileKind::CommandLog)?;
+    ingest_log_bytes_validated(source_label, file_name, extension, raw_bytes, options)
+}
+
+fn ingest_log_bytes_validated(
+    source_label: &str,
+    file_name: String,
+    extension: Option<String>,
+    raw_bytes: Vec<u8>,
+    options: &IngestOptions,
+) -> Result<IngestedLog, IngestError> {
     let byte_len = raw_bytes.len() as u64;
     if byte_len > options.max_log_bytes {
         return Err(IngestError::FileTooLarge {
@@ -487,8 +501,9 @@ pub fn ingest_dxf_file(
 ) -> Result<IngestedDxf, IngestError> {
     let path = path.as_ref();
     let label = path.to_string_lossy().into_owned();
-    let bytes = read_validated_file(path, FileKind::DxfDrawing, options.max_dxf_bytes)?;
-    ingest_dxf_bytes(&label, bytes, options)
+    let (bytes, file_name, extension) =
+        read_validated_file(path, FileKind::DxfDrawing, options.max_dxf_bytes)?;
+    ingest_dxf_bytes_validated(&label, file_name, extension, bytes, options)
 }
 
 /// Ingests ASCII DXF bytes associated with `source_label`, preserving raw bytes verbatim.
@@ -503,6 +518,16 @@ pub fn ingest_dxf_bytes(
 ) -> Result<IngestedDxf, IngestError> {
     let (file_name, extension) = split_name_ext(source_label);
     check_extension(source_label, extension.as_deref(), FileKind::DxfDrawing)?;
+    ingest_dxf_bytes_validated(source_label, file_name, extension, raw_bytes, options)
+}
+
+fn ingest_dxf_bytes_validated(
+    source_label: &str,
+    file_name: String,
+    extension: Option<String>,
+    raw_bytes: Vec<u8>,
+    options: &IngestOptions,
+) -> Result<IngestedDxf, IngestError> {
     let byte_len = raw_bytes.len() as u64;
     if byte_len > options.max_dxf_bytes {
         return Err(IngestError::FileTooLarge {
@@ -690,9 +715,7 @@ fn ingest_asset_file(
     allow_empty: bool,
 ) -> Result<AssetReference, IngestError> {
     let label = path.to_string_lossy().into_owned();
-    let raw_bytes = read_validated_file(path, kind, max_bytes)?;
-    let (file_name, extension) = split_name_ext(&label);
-    check_extension(&label, extension.as_deref(), kind)?;
+    let (raw_bytes, file_name, extension) = read_validated_file(path, kind, max_bytes)?;
     if raw_bytes.is_empty() && !allow_empty {
         return Err(IngestError::EmptyFile { path: label, kind });
     }
@@ -718,9 +741,9 @@ fn read_validated_file(
     path: &Path,
     expected_kind: FileKind,
     max_bytes: u64,
-) -> Result<Vec<u8>, IngestError> {
+) -> Result<(Vec<u8>, String, Option<String>), IngestError> {
     let label = path.to_string_lossy().into_owned();
-    let (_, ext) = split_name_ext(&label);
+    let (file_name, ext) = split_name_ext(&label);
     check_extension(&label, ext.as_deref(), expected_kind)?;
     let path_meta = fs::metadata(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
@@ -770,7 +793,7 @@ fn read_validated_file(
             limit: max_bytes,
         });
     }
-    Ok(buf)
+    Ok((buf, file_name, ext))
 }
 
 fn split_name_ext(label: &str) -> (String, Option<String>) {

@@ -914,6 +914,14 @@ impl KnowledgeBaseDto {
                 });
             }
             require_non_empty(&rule.motif_id, "motif_grammar.motif_id")?;
+            if !self.motifs.contains_key(&rule.motif_id) {
+                return Err(KnowledgeError::InvalidField {
+                    detail: format!(
+                        "motif_grammar rule '{k}' references missing motif_id '{}'",
+                        rule.motif_id
+                    ),
+                });
+            }
         }
         for (k, v) in &self.defect_thresholds {
             if !v.is_finite() || *v < 0.0 {
@@ -1155,7 +1163,7 @@ fn require_non_empty(value: &str, field: &str) -> Result<(), KnowledgeError> {
 }
 
 fn require_sha256(value: &str, field: &str) -> Result<(), KnowledgeError> {
-    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !cadl_ingest::is_valid_sha256(value) {
         return Err(KnowledgeError::InvalidField {
             detail: format!("invalid SHA-256 digest in {field}: '{value}'"),
         });

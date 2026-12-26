@@ -1,12 +1,15 @@
 # CADLearn AutoCAD Guided Coach Plugin (Phase 3 / M5)
 
+> **Project Layout Note:** `CADLearn.AutoCad.csproj` targets **`net10.0-windows` only** (AutoCAD `2026.1.2+` / `2027`) and sits standalone alongside `Cadl.Autocad.sln` (`Cadl.Autocad.Core` + `Cadl.Autocad.Live`, which multi-target **`net8.0-windows` & `net10.0-windows`** for AutoCAD `2025`–`2027`).
+
 Thin, **read-only** Autodesk AutoCAD .NET (`net10.0-windows`, C#) `PaletteSet` plugin that hooks live AutoCAD events and forwards them to the local pure-Rust engine (`cadl coach-stdio`) over stdio NDJSON IPC.
 
 > **Read-Only Safety Guarantee:** `AutoCadEventBridge` never starts write transactions or modifies drawing entities. All command verification, alias normalization, and coaching state live inside `crates/cadl-cli/src/coach.rs`.
 
 ## Files
 
-- `CADLearn.AutoCad.csproj` — targets `net10.0-windows`; enables `AUTOCAD_SDK` automatically when `-p:AutoCadDir=<path>` points at an AutoCAD 2024–2027 folder containing `acmgd.dll`, `acdbmgd.dll`, and `accoremgd.dll`.
+- `CADLearn.AutoCad.csproj` — standalone `net10.0-windows` project (AutoCAD `2026.1.2+`/`2027`); enables `AUTOCAD_SDK` automatically when `-p:AutoCadDir=<path>` points at an installation containing `acmgd.dll`, `acdbmgd.dll`, and `accoremgd.dll`.
+- `Cadl.Autocad.sln` — solution containing `Cadl.Autocad.Core` and `Cadl.Autocad.Live`, multi-targeting `net8.0-windows` (AutoCAD `2025`–`2026.1.1`) and `net10.0-windows` (AutoCAD `2026.1.2+`/`2027`).
 - `CoachProtocol.cs` — `cadl.coach.{plan,event,feedback}` (`1.0.0`) DTOs (compiles without AutoCAD DLLs).
 - `CoachEngineClient.cs` — stdio NDJSON client launching `cadl coach-stdio --plan <plan.json>`.
 - `AutoCadEventBridge.cs` — hooks `CommandWillStart`, `CommandEnded`, `CommandCancelled`, `ObjectAppended`, and `ObjectModified`.

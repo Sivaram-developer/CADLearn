@@ -1,7 +1,7 @@
 //! Versioned DTO contracts for `cadl-planner` (`cadl.planner.result` `1.0.0`) and projection
 //! into `cadl-reconstruct` `1.1.0` (`ReconstructedProcessDto`).
 
-use cadl_analysis::{DrawingDefectsDto, Point2Dto, SourceDxfDto, VertexBulgeDto};
+use cadl_analysis::{DrawingDefectsDto, GeometrySceneDto, Point2Dto, SourceDxfDto, VertexBulgeDto};
 use cadl_knowledge::{GeometricValidityStatus, ProvenanceRefDto, TargetFeatureSignatureDto};
 use cadl_log_parser::CoordinateInput;
 use cadl_reconstruct::{
@@ -10,6 +10,27 @@ use cadl_reconstruct::{
     ReconstructedStepDto, StageKind, StepLifecycle, TeachingStageDto, TypedOperation,
 };
 use serde::{Deserialize, Serialize};
+
+/// Builds the default guide title and subtitle shared by CLI, MCP, and Desktop.
+#[must_use]
+pub fn default_guide_title_and_subtitle(
+    scene: &GeometrySceneDto,
+    title_override: Option<String>,
+) -> (String, String) {
+    let title = title_override
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "Synthetic construction guide: {}",
+                scene
+                    .source
+                    .as_ref()
+                    .map_or("drawing.dxf", |d| d.file_name.as_str())
+            )
+        });
+    let subtitle = "Deterministic reverse-construction guide grounded in geometry and knowledge base (not claimed historical).".to_owned();
+    (title, subtitle)
+}
 
 /// Stable schema identifier for serialized reverse-construction plan sets.
 pub const PLANNER_RESULT_SCHEMA_ID: &str = "cadl.planner.result";

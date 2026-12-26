@@ -103,7 +103,7 @@ impl TraceSessionManifestDto {
                 detail: "session_id must not be empty".to_owned(),
             });
         }
-        if !is_valid_sha256(&self.drawing_sha256) {
+        if !cadl_ingest::is_valid_sha256(&self.drawing_sha256) {
             return Err(crate::TraceError::InvalidField {
                 detail: format!("invalid drawing_sha256 '{}'", self.drawing_sha256),
             });
@@ -113,7 +113,7 @@ impl TraceSessionManifestDto {
             ("paired_dxf_sha256", self.paired_dxf_sha256.as_deref()),
         ] {
             if let Some(hex) = digest
-                && !is_valid_sha256(hex)
+                && !cadl_ingest::is_valid_sha256(hex)
             {
                 return Err(crate::TraceError::InvalidField {
                     detail: format!("invalid {label} '{hex}'"),
@@ -650,7 +650,7 @@ impl TraceEventEnvelopeDto {
                         ),
                     });
                 }
-                if !is_valid_sha256(state_sha256) {
+                if !cadl_ingest::is_valid_sha256(state_sha256) {
                     return Err(crate::TraceError::InvalidField {
                         detail: format!("invalid keyframe state_sha256 '{state_sha256}'"),
                     });
@@ -677,8 +677,4 @@ impl TraceEventEnvelopeDto {
         }
         Ok(())
     }
-}
-
-fn is_valid_sha256(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }

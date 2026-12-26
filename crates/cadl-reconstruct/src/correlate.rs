@@ -6,7 +6,10 @@
 //! step is marked [`StepMatchStatus::Ambiguous`], candidates are preserved for inspection, and an
 //! `AMBIGUOUS_GEOMETRY_MATCH` gap is emitted.
 
-use cadl_analysis::{BBox2Dto, EntitySummaryDto, GeometrySceneDto, Point2Dto};
+use cadl_analysis::{
+    BBox2Dto, EntityGeometryDetailDto, EntitySummaryDto, GeometrySceneDto, Point2Dto,
+    circumcircle_stable,
+};
 use cadl_log_parser::CoordinateInput;
 
 use crate::dto::{
@@ -75,6 +78,14 @@ pub(crate) fn correlate_with_scene(
             }
             TypedOperation::Line { points, closed } if points.len() >= 2 => {
                 let mut resolved = resolve_point_chain(points);
+                if resolved.len() < 2 {
+                    step.match_status = StepMatchStatus::Unverified;
+                    step.match_explanation = Some(
+                        "LINE points could not be resolved to absolute coordinates (relative/polar input without an anchor)."
+                            .to_owned(),
+                    );
+                    continue;
+                }
                 if *closed && resolved.len() >= 3 {
                     resolved.push(resolved[0]);
                 }
@@ -159,20 +170,26 @@ pub(crate) fn correlate_with_scene(
             } if points.len() >= 2 => {
                 let resolved = resolve_point_chain(points);
                 let is_closed = *closed;
-                if !resolved.is_empty() {
-                    let hits = find_pline_candidates(
-                        &scene.entities,
-                        &matched_entities,
-                        &resolved,
-                        is_closed,
-                        *arc_mode_used,
+                if resolved.len() < 2 {
+                    step.match_status = StepMatchStatus::Unverified;
+                    step.match_explanation = Some(
+                        "PLINE points could not be resolved to absolute coordinates (relative/polar input without an anchor)."
+                            .to_owned(),
                     );
-                    if let Some(entity) =
-                        apply_unique_match(step, hits, &mut matched_entities, gaps, "PLINE", true)
-                        && is_closed
-                    {
-                        closed_boundaries.push((entity.handle.clone(), entity.area));
-                    }
+                    continue;
+                }
+                let hits = find_pline_candidates(
+                    &scene.entities,
+                    &matched_entities,
+                    &resolved,
+                    is_closed,
+                    *arc_mode_used,
+                );
+                if let Some(entity) =
+                    apply_unique_match(step, hits, &mut matched_entities, gaps, "PLINE", true)
+                    && is_closed
+                {
+                    closed_boundaries.push((entity.handle.clone(), entity.area));
                 }
             }
             TypedOperation::Rectang {
@@ -201,13 +218,19 @@ pub(crate) fn correlate_with_scene(
                     ) {
                         closed_boundaries.push((entity.handle.clone(), entity.area));
                     }
+                } else {
+                    step.match_status = StepMatchStatus::Unverified;
+                    step.match_explanation = Some(
+                        "RECTANG corners could not be resolved to absolute coordinates (relative/polar input without an anchor)."
+                            .to_owned(),
+                    );
                 }
             }
             TypedOperation::Arc { points, .. } if points.len() == 3 => {
                 let resolved = resolve_point_chain(points);
                 if resolved.len() == 3
                     && let Some((center, radius)) =
-                        circumcircle(resolved[0], resolved[1], resolved[2])
+                        circumcircle_stable(resolved[0], resolved[1], resolved[2])
                 {
                     let hits = find_arc_candidates(
                         &scene.entities,
@@ -215,10 +238,17 @@ pub(crate) fn correlate_with_scene(
                         center,
                         radius,
                         resolved[0],
+                        resolved[1],
                         resolved[2],
                     );
                     let _ =
                         apply_unique_match(step, hits, &mut matched_entities, gaps, "ARC", true);
+                } else {
+                    step.match_status = StepMatchStatus::Unverified;
+                    step.match_explanation = Some(
+                        "ARC points could not be resolved to a unique non-collinear circle (relative/polar without anchor or collinear points)."
+                            .to_owned(),
+                    );
                 }
             }
             TypedOperation::Hatch {
@@ -347,6 +377,12 @@ pub(crate) fn correlate_with_scene(
                         gaps,
                         "INSERT",
                         false,
+                    );
+                } else {
+                    step.match_status = StepMatchStatus::Unverified;
+                    step.match_explanation = Some(
+                        "INSERT insertion point could not be resolved to absolute Cartesian coordinates."
+                            .to_owned(),
                     );
                 }
             }
@@ -557,21 +593,6 @@ fn bbox_encloses(outer: BBox2Dto, inner: BBox2Dto) -> bool {
         && outer.max_y >= inner.max_y - DERIVED_TOLERANCE
 }
 
-fn circumcircle(p1: Point2Dto, p2: Point2Dto, p3: Point2Dto) -> Option<(Point2Dto, f64)> {
-    let d = 2.0 * (p1.x * (p2.y - p3.y) + p2.x * (p3.y - p1.y) + p3.x * (p1.y - p2.y));
-    if d.abs() <= 1e-12 {
-        return None;
-    }
-    let p1_sq = p1.x * p1.x + p1.y * p1.y;
-    let p2_sq = p2.x * p2.x + p2.y * p2.y;
-    let p3_sq = p3.x * p3.x + p3.y * p3.y;
-    let cx = (p1_sq * (p2.y - p3.y) + p2_sq * (p3.y - p1.y) + p3_sq * (p1.y - p2.y)) / d;
-    let cy = (p1_sq * (p3.x - p2.x) + p2_sq * (p1.x - p3.x) + p3_sq * (p2.x - p1.x)) / d;
-    let center = Point2Dto { x: cx, y: cy };
-    let radius = segment_len(center, p1);
-    (center.is_finite() && radius.is_finite()).then_some((center, radius))
-}
-
 // shortcut: linear scan is O(steps * entities); index by entity_type or spatial grid when correlating >10k-entity DXFs.
 fn find_circle_candidates<'a>(
     entities: &'a [EntitySummaryDto],
@@ -715,12 +736,40 @@ fn find_pline_candidates<'a>(
         .collect()
 }
 
+fn angle_in_arc_ccw_sweep(
+    entity: &EntitySummaryDto,
+    center: Point2Dto,
+    radius: f64,
+    p_mid: Point2Dto,
+) -> bool {
+    let (start_rad, end_rad) = match &entity.detail {
+        Some(EntityGeometryDetailDto::ArcAngles {
+            start_deg, end_deg, ..
+        }) => (start_deg.to_radians(), end_deg.to_radians()),
+        _ => {
+            let (Some(s), Some(t)) = (entity.start, entity.end) else {
+                return false;
+            };
+            (
+                (s.y - center.y).atan2(s.x - center.x),
+                (t.y - center.y).atan2(t.x - center.x),
+            )
+        }
+    };
+    let sweep = (end_rad - start_rad).rem_euclid(std::f64::consts::TAU);
+    let mid_rad = (p_mid.y - center.y).atan2(p_mid.x - center.x);
+    let rel = (mid_rad - start_rad).rem_euclid(std::f64::consts::TAU);
+    let ang_tol = (DERIVED_TOLERANCE / radius.max(DERIVED_TOLERANCE)).max(1e-6);
+    rel <= sweep + ang_tol || rel >= std::f64::consts::TAU - ang_tol
+}
+
 fn find_arc_candidates<'a>(
     entities: &'a [EntitySummaryDto],
     matched: &[bool],
     center: Point2Dto,
     radius: f64,
     p_start: Point2Dto,
+    p_mid: Point2Dto,
     p_end: Point2Dto,
 ) -> Vec<CandidateHit<'a>> {
     entities
@@ -736,8 +785,9 @@ fn find_arc_candidates<'a>(
                         (points_close_derived(s, p_start) && points_close_derived(t, p_end))
                             || (points_close_derived(s, p_end) && points_close_derived(t, p_start))
                     }
-                    _ => true,
+                    _ => false,
                 }
+                && angle_in_arc_ccw_sweep(e, center, radius, p_mid)
         })
         .map(|(idx, entity)| CandidateHit {
             idx,
@@ -745,7 +795,7 @@ fn find_arc_candidates<'a>(
             legacy_epistemic: EpistemicTag::EstablishedGeometry,
             confidence: MatchConfidence::High,
             reason: format!(
-                "Matched DXF ARC center ({:.4}, {:.4}), radius {:.4}, and endpoints",
+                "Matched DXF ARC center ({:.4}, {:.4}), radius {:.4}, endpoints, and sweep direction",
                 center.x, center.y, radius
             ),
             criteria: vec![
@@ -753,6 +803,7 @@ fn find_arc_candidates<'a>(
                 "center<=1e-4".to_owned(),
                 "radius<=1e-4".to_owned(),
                 "endpoints<=1e-4".to_owned(),
+                "mid_angle_in_sweep".to_owned(),
             ],
         })
         .collect()

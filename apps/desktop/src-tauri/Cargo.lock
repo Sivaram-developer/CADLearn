@@ -231,7 +231,6 @@ dependencies = [
  "cadl-log-parser",
  "cadl-reconstruct",
  "serde",
- "serde_json",
 ]
 
 [[package]]

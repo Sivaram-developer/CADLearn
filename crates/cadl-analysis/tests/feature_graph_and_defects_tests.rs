@@ -6,9 +6,11 @@
 use std::f64::consts::PI;
 
 use cadl_analysis::{
-    CivKitDxfAnalyzer, DEFECTS_SCHEMA_ID, DefectDetector, DefectSeverity, DxfAnalyzer,
+    BBox2Dto, CivKitDxfAnalyzer, DEFECTS_SCHEMA_ID, DefectDetector, DefectSeverity, DxfAnalyzer,
     EntityGeometryDetailDto, EntitySummaryDto, FEATURE_GRAPH_SCHEMA_ID, FeatureGraphExtractor,
-    GeometrySceneDto, Point2Dto, ValueOrigin, VertexBulgeDto,
+    GeometrySceneDto, HatchBoundaryDto, HatchBoundaryEdgeDto, HatchEdgeDto, HatchLoopDto,
+    HatchLoopKindDto, HatchPathDto, Point2Dto, Point3Dto, PolylineVertexDto, ValueOrigin,
+    VertexBulgeDto, circumcircle_stable, compute_drawing_diag, diff_dxf_scenes,
 };
 use cadl_ingest::{IngestOptions, ingest_dxf_bytes};
 
@@ -641,4 +643,340 @@ fn geometry_scene_validation_rejects_non_finite_detail_fields() {
     });
     scene.entities.push(arc);
     assert!(scene.validate().is_err());
+}
+
+#[test]
+fn feature_graph_caps_200_plus_circles_and_emits_diagnostics() {
+    let mut scene = GeometrySceneDto::empty("synthetic", None);
+    for i in 0..205 {
+        scene.entities.push(circle_ent(
+            &format!("C{i}"),
+            "0",
+            (i as f64 * 10.0, 0.0),
+            2.0,
+        ));
+    }
+    let graph = FeatureGraphExtractor::default().extract(&scene);
+    assert!(
+        graph
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "POLAR_PATTERN_CAP_EXCEEDED")
+    );
+    assert!(
+        graph
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "LINEAR_ARRAY_CAP_EXCEEDED")
+    );
+    assert!(
+        graph
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "SYMMETRY_ENTITY_CAP_EXCEEDED")
+    );
+    assert_close(
+        graph.drawing_diag,
+        compute_drawing_diag(&scene),
+        1e-9,
+        "shared diag helper",
+    );
+
+    // At exactly 200 circles, bilateral symmetry still runs with capped circle pairs.
+    scene.entities.truncate(200);
+    let graph_200 = FeatureGraphExtractor::default().extract(&scene);
+    assert!(
+        graph_200
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "POLAR_PATTERN_CAP_EXCEEDED")
+    );
+    assert!(
+        graph_200
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "LINEAR_ARRAY_CAP_EXCEEDED")
+    );
+}
+
+#[test]
+fn circumcircle_stable_is_accurate_at_utm_coordinates() {
+    let ox = 500_000.0;
+    let oy = 4_500_000.0;
+    let r = 10.0;
+    let (center, radius) = circumcircle_stable(
+        Point2Dto { x: ox + r, y: oy },
+        Point2Dto { x: ox, y: oy + r },
+        Point2Dto { x: ox - r, y: oy },
+    )
+    .expect("non-collinear UTM triple yields circumcircle");
+    assert_close(center.x, ox, 1e-9, "UTM center x");
+    assert_close(center.y, oy, 1e-9, "UTM center y");
+    assert_close(radius, r, 1e-9, "UTM radius");
+
+    // Collinear UTM triple returns None.
+    assert!(
+        circumcircle_stable(
+            Point2Dto { x: ox, y: oy },
+            Point2Dto { x: ox + 5.0, y: oy },
+            Point2Dto {
+                x: ox + 10.0,
+                y: oy
+            },
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn negative_hatch_arc_radius_rejected_in_validation_and_filtered_in_civkit_detail() {
+    let mut scene = GeometrySceneDto::empty("synthetic", None);
+    let mut hatch = blank_entity("HATCH", "0", "H1");
+    hatch.detail = Some(EntityGeometryDetailDto::HatchLoops {
+        pattern_name: "ANSI31".to_owned(),
+        solid: false,
+        associative: Some(false),
+        pattern_scale: Some(1.0),
+        pattern_angle_deg: Some(0.0),
+        loops: vec![HatchLoopDto {
+            flags: 1,
+            kind: HatchLoopKindDto::Edges {
+                edges: vec![HatchEdgeDto::Arc {
+                    center: Point2Dto { x: 0.0, y: 0.0 },
+                    radius: -5.0,
+                    start_deg: 0.0,
+                    end_deg: 180.0,
+                    counter_clockwise: true,
+                }],
+            },
+            source_handles: None,
+        }],
+    });
+    scene.entities.push(hatch);
+    assert!(scene.validate().is_err());
+
+    let dxf = "\
+0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nHATCH\n5\nH1\n8\n0\n10\n0\n20\n0\n30\n0\n2\nANSI31\n70\n0\n71\n0\n91\n1\n\
+92\n1\n93\n1\n72\n2\n10\n0\n20\n0\n40\n-5.0\n50\n0\n51\n180\n73\n1\n97\n0\n\
+75\n0\n76\n1\n52\n0\n41\n1\n0\nENDSEC\n0\nEOF\n";
+    let analyzed = analyze_dxf("neg_hatch_arc.dxf", dxf.as_bytes());
+    let ent = analyzed
+        .entities
+        .iter()
+        .find(|e| e.entity_type == "HATCH")
+        .expect("HATCH parsed");
+    assert!(ent.hatch_paths.is_none());
+    match ent.detail.as_ref().expect("hatch detail present") {
+        EntityGeometryDetailDto::HatchLoops { loops, .. } => {
+            assert!(matches!(
+                &loops[0].kind,
+                HatchLoopKindDto::NotSupported { edge_kind } if edge_kind == "non_finite_edge"
+            ));
+        }
+        other => panic!("expected HatchLoops detail, got {other:?}"),
+    }
+}
+
+#[test]
+fn diff_dxf_scenes_reports_added_removed_modified_and_duplicate_handles() {
+    let mut before = GeometrySceneDto::empty("synthetic", None);
+    let mut after = GeometrySceneDto::empty("synthetic", None);
+
+    // Unchanged entity.
+    let same = line_ent("U1", "0", (0.0, 0.0), (10.0, 0.0));
+    before.entities.push(same.clone());
+    after.entities.push(same);
+
+    // Removed and added entities.
+    before
+        .entities
+        .push(line_ent("RM1", "0", (0.0, 5.0), (10.0, 5.0)));
+    after
+        .entities
+        .push(line_ent("AD1", "0", (0.0, 8.0), (10.0, 8.0)));
+
+    // Modified 1: polyline bulge flip in vertices + detail.
+    let mut poly_b = blank_entity("LWPOLYLINE", "0", "PL1");
+    poly_b.vertices = Some(vec![
+        PolylineVertexDto {
+            x: 0.0,
+            y: 0.0,
+            bulge: 1.0,
+        },
+        PolylineVertexDto {
+            x: 10.0,
+            y: 0.0,
+            bulge: 0.0,
+        },
+    ]);
+    poly_b.detail = Some(EntityGeometryDetailDto::Polyline {
+        vertices: vec![
+            VertexBulgeDto {
+                x: 0.0,
+                y: 0.0,
+                bulge: 1.0,
+            },
+            VertexBulgeDto {
+                x: 10.0,
+                y: 0.0,
+                bulge: 0.0,
+            },
+        ],
+        closed: false,
+        elevation: 0.0,
+        source: "lwpolyline".to_owned(),
+    });
+    let mut poly_a = poly_b.clone();
+    if let Some(vs) = &mut poly_a.vertices {
+        vs[0].bulge = -1.0;
+    }
+    if let Some(EntityGeometryDetailDto::Polyline { vertices, .. }) = &mut poly_a.detail {
+        vertices[0].bulge = -1.0;
+    }
+    before.entities.push(poly_b);
+    after.entities.push(poly_a);
+
+    // Modified 2: hatch pattern, scale, solid, and boundary path change.
+    let mut hatch_b = blank_entity("HATCH", "0", "HT1");
+    hatch_b.hatch_pattern = Some("ANSI31".to_owned());
+    hatch_b.hatch_scale = Some(1.0);
+    hatch_b.hatch_solid = Some(false);
+    hatch_b.hatch_paths = Some(vec![HatchPathDto {
+        boundary: HatchBoundaryDto::Edges {
+            edges: vec![HatchBoundaryEdgeDto::Line {
+                start: Point2Dto { x: 0.0, y: 0.0 },
+                end: Point2Dto { x: 10.0, y: 0.0 },
+            }],
+        },
+        source_handles: vec!["A1".to_owned()],
+    }]);
+    let mut hatch_a = hatch_b.clone();
+    hatch_a.hatch_pattern = Some("SOLID".to_owned());
+    hatch_a.hatch_scale = Some(2.0);
+    hatch_a.hatch_solid = Some(true);
+    hatch_a.hatch_paths = Some(vec![HatchPathDto {
+        boundary: HatchBoundaryDto::Edges {
+            edges: vec![HatchBoundaryEdgeDto::Line {
+                start: Point2Dto { x: 0.0, y: 0.0 },
+                end: Point2Dto { x: 20.0, y: 0.0 },
+            }],
+        },
+        source_handles: vec!["A1".to_owned()],
+    }]);
+    before.entities.push(hatch_b);
+    after.entities.push(hatch_a);
+
+    // Modified 3: style overrides + bbox_2d + extrusion change.
+    let mut styled_b = line_ent("ST1", "0", (0.0, 0.0), (5.0, 0.0));
+    styled_b.color_aci = Some(1);
+    styled_b.linetype = Some("CONTINUOUS".to_owned());
+    styled_b.lineweight = Some(25);
+    styled_b.bbox_2d = Some(BBox2Dto {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 5.0,
+        max_y: 0.0,
+    });
+    let mut styled_a = styled_b.clone();
+    styled_a.color_aci = Some(3);
+    styled_a.linetype = Some("DASHED".to_owned());
+    styled_a.lineweight = Some(50);
+    styled_a.bbox_2d = Some(BBox2Dto {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 6.0,
+        max_y: 0.0,
+    });
+    styled_a.extrusion = Some(Point3Dto {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+    });
+    before.entities.push(styled_b);
+    after.entities.push(styled_a);
+
+    // Modified 4: insert rotation & scale change in detail.
+    let mut ins_b = blank_entity("INSERT", "0", "IN1");
+    ins_b.block_name = Some("BOLT".to_owned());
+    ins_b.detail = Some(EntityGeometryDetailDto::InsertParams {
+        scale: Point3Dto {
+            x: 1.0,
+            y: 1.0,
+            z: 1.0,
+        },
+        rotation_deg: 0.0,
+        columns: 1,
+        rows: 1,
+        column_spacing: 0.0,
+        row_spacing: 0.0,
+    });
+    let mut ins_a = ins_b.clone();
+    ins_a.detail = Some(EntityGeometryDetailDto::InsertParams {
+        scale: Point3Dto {
+            x: 2.0,
+            y: 2.0,
+            z: 1.0,
+        },
+        rotation_deg: 45.0,
+        columns: 1,
+        rows: 1,
+        column_spacing: 0.0,
+        row_spacing: 0.0,
+    });
+    before.entities.push(ins_b);
+    after.entities.push(ins_a);
+
+    // Duplicate handle in `before` is preserved with explicit warning instead of overwritten.
+    before
+        .entities
+        .push(circle_ent("DUP", "0", (1.0, 1.0), 2.0));
+    before
+        .entities
+        .push(circle_ent("DUP", "0", (5.0, 5.0), 3.0));
+    after.entities.push(circle_ent("DUP", "0", (1.0, 1.0), 2.0));
+
+    let diff = diff_dxf_scenes(&before, &after);
+    assert_eq!(diff.unchanged_count, 2); // U1 and first DUP occurrence
+    assert_eq!(diff.added.len(), 1);
+    assert_eq!(diff.added[0].handle, "AD1");
+    assert_eq!(diff.removed.len(), 2); // RM1 and second DUP occurrence
+    assert!(diff.removed.iter().any(|e| e.handle == "RM1"));
+    assert!(diff.removed.iter().any(|e| e.handle == "DUP"));
+    assert_eq!(diff.warnings.len(), 1);
+    assert!(diff.warnings[0].contains("DUP"));
+
+    let by_handle = |h: &str| {
+        diff.modified
+            .iter()
+            .find(|e| e.handle == h)
+            .unwrap_or_else(|| panic!("expected modified handle {h}: {:?}", diff.modified))
+    };
+    let pl_fields = &by_handle("PL1").changed_fields;
+    assert!(pl_fields.iter().any(|f| f == "vertices"));
+    assert!(pl_fields.iter().any(|f| f == "detail"));
+
+    let ht_fields = &by_handle("HT1").changed_fields;
+    for expected in ["hatch_pattern", "hatch_scale", "hatch_solid", "hatch_paths"] {
+        assert!(ht_fields.iter().any(|f| f == expected));
+    }
+
+    let st_fields = &by_handle("ST1").changed_fields;
+    for expected in [
+        "bbox_2d",
+        "color_aci",
+        "linetype",
+        "lineweight",
+        "extrusion",
+    ] {
+        assert!(st_fields.iter().any(|f| f == expected));
+    }
+
+    assert!(
+        by_handle("IN1")
+            .changed_fields
+            .iter()
+            .any(|f| f == "detail")
+    );
 }

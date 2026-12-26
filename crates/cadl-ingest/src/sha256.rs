@@ -123,54 +123,224 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     state[7] = state[7].wrapping_add(h);
 }
 
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::Path;
+
+/// Incremental FIPS 180-4 SHA-256 hasher for streaming file provenance without buffering whole files.
+#[derive(Debug, Clone)]
+pub struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha256 {
+    /// Creates a new SHA-256 hasher initialized to the FIPS 180-4 IV.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            state: [
+                0x6a09_e667,
+                0xbb67_ae85,
+                0x3c6e_f372,
+                0xa54f_f53a,
+                0x510e_527f,
+                0x9b05_688c,
+                0x1f83_d9ab,
+                0x5be0_cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    /// Feeds bytes into the running digest.
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                compress(&mut self.state, &self.buf);
+                self.buf_len = 0;
+            }
+        }
+        let (chunks, rem) = data.as_chunks::<64>();
+        for block in chunks {
+            compress(&mut self.state, block);
+        }
+        if !rem.is_empty() {
+            self.buf[..rem.len()].copy_from_slice(rem);
+            self.buf_len = rem.len();
+        }
+    }
+
+    /// Finalizes the digest and returns the 64-character lowercase hex string.
+    #[must_use]
+    pub fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        let mut tail = [0u8; 128];
+        tail[..self.buf_len].copy_from_slice(&self.buf[..self.buf_len]);
+        tail[self.buf_len] = 0x80;
+
+        let final_len = if self.buf_len < 56 { 64 } else { 128 };
+        let len_bytes = bit_len.to_be_bytes();
+        tail[final_len - 8..final_len].copy_from_slice(&len_bytes);
+
+        let mut first_block = [0u8; 64];
+        first_block.copy_from_slice(&tail[..64]);
+        compress(&mut self.state, &first_block);
+        if final_len == 128 {
+            let mut second_block = [0u8; 64];
+            second_block.copy_from_slice(&tail[64..128]);
+            compress(&mut self.state, &second_block);
+        }
+
+        let mut hex = String::with_capacity(64);
+        for word in self.state {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{word:08x}");
+        }
+        hex
+    }
+}
+
 /// Computes the lowercase hex-encoded SHA-256 digest of `data`.
 #[must_use]
 pub fn sha256_hex(data: &[u8]) -> String {
-    let mut state: [u32; 8] = [
-        0x6a09_e667,
-        0xbb67_ae85,
-        0x3c6e_f372,
-        0xa54f_f53a,
-        0x510e_527f,
-        0x9b05_688c,
-        0x1f83_d9ab,
-        0x5be0_cd19,
-    ];
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize_hex()
+}
 
-    let (chunks, rem) = data.as_chunks::<64>();
-    for block in chunks {
-        compress(&mut state, block);
+/// Returns `true` iff `s` is a valid 64-character **lowercase** hexadecimal SHA-256 digest.
+#[must_use]
+pub fn is_valid_sha256(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Computes the lowercase SHA-256 digest of a file using streaming 64 KiB reads.
+pub fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut chunk = [0u8; 65_536];
+    loop {
+        let n = file.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&chunk[..n]);
     }
+    Ok(hasher.finalize_hex())
+}
 
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut tail = [0u8; 128];
-    tail[..rem.len()].copy_from_slice(rem);
-    tail[rem.len()] = 0x80;
-
-    let final_len = if rem.len() < 56 { 64 } else { 128 };
-    let len_bytes = bit_len.to_be_bytes();
-    tail[final_len - 8..final_len].copy_from_slice(&len_bytes);
-
-    let mut first_block = [0u8; 64];
-    first_block.copy_from_slice(&tail[..64]);
-    compress(&mut state, &first_block);
-    if final_len == 128 {
-        let mut second_block = [0u8; 64];
-        second_block.copy_from_slice(&tail[64..128]);
-        compress(&mut state, &second_block);
+/// Copies `src` to `dst` in streaming chunks, syncing `dst` and returning `(bytes, sha256_hex)`.
+pub fn copy_and_sha256(src: &Path, dst: &Path) -> io::Result<(u64, String)> {
+    let mut reader = File::open(src)?;
+    let mut writer = File::create(dst)?;
+    let mut hasher = Sha256::new();
+    let mut chunk = [0u8; 65_536];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&chunk[..n])?;
+        hasher.update(&chunk[..n]);
+        total += n as u64;
     }
+    writer.sync_all()?;
+    Ok((total, hasher.finalize_hex()))
+}
 
-    let mut hex = String::with_capacity(64);
-    for word in state {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{word:08x}");
+/// Reads a regular file into bytes, refusing files larger than `max_bytes`.
+pub fn read_bytes_limited(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("path '{}' is not a regular file", path.display()),
+        ));
     }
-    hex
+    if meta.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "file '{}' ({} bytes) exceeds limit ({max_bytes} bytes)",
+                path.display(),
+                meta.len()
+            ),
+        ));
+    }
+    let file = File::open(path)?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "file '{}' exceeds limit ({max_bytes} bytes)",
+                path.display()
+            ),
+        ));
+    }
+    Ok(buf)
+}
+
+/// Reads a regular UTF-8 text file, refusing files larger than `max_bytes`.
+pub fn read_to_string_limited(path: &Path, max_bytes: u64) -> io::Result<String> {
+    let bytes = read_bytes_limited(path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file '{}' is not valid UTF-8: {e}", path.display()),
+        )
+    })
+}
+
+/// Writes `bytes` atomically via a same-directory temp file, `sync_all()`, and rename.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("output");
+    let tmp = parent.join(format!(".{name}.{}.cadl-tmp", std::process::id()));
+    let write_res = (|| -> io::Result<()> {
+        let mut file = File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_res
 }
 
 #[cfg(test)]
 mod tests {
-    use super::sha256_hex;
+    use super::{is_valid_sha256, sha256_hex};
 
     #[test]
     fn matches_nist_fips_180_4_vectors() {
@@ -192,5 +362,8 @@ mod tests {
             sha256_hex(&fifty_six),
             "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"
         );
+        assert!(is_valid_sha256(&sha256_hex(b"abc")));
+        assert!(!is_valid_sha256(&sha256_hex(b"abc").to_ascii_uppercase()));
+        assert!(!is_valid_sha256("abc"));
     }
 }

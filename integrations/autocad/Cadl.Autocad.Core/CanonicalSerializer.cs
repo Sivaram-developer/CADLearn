@@ -16,7 +16,9 @@ public static class CanonicalSerializer
         string handle = entity.Handle.ToString().ToUpperInvariant();
         string layer = entity.Layer ?? "0";
         short? colorAci = entity.Color.IsByLayer ? null : entity.Color.ColorIndex;
-        uint? trueColor = entity.Color.IsByLayer ? null : (uint?)entity.Color.ColorValue.ToArgb();
+        uint? trueColor = entity.Color.IsByLayer
+            ? null
+            : (uint)(entity.Color.ColorValue.ToArgb() & 0x00FFFFFF);
         string? linetype = string.Equals(entity.Linetype, "ByLayer", StringComparison.OrdinalIgnoreCase)
             ? null
             : entity.Linetype;

@@ -7,6 +7,7 @@
 use std::fmt::Write as _;
 
 use cadl_analysis::GeometrySceneDto;
+use cadl_explainer::ExplanationStatus;
 use cadl_reconstruct::{EpistemicTag, GeometryCorrelationStatus, StepLifecycle, StepMatchStatus};
 
 use crate::dto::{LessonDto, LessonStepDto};
@@ -433,12 +434,20 @@ fn write_step_html(
     }
 
     if let Some(exp) = &step.explanation {
+        let body = match exp.status {
+            ExplanationStatus::BlockedByVerifier => {
+                "<em>Explanation suppressed (blocked by verifier).</em>".to_owned()
+            }
+            ExplanationStatus::Rejected => {
+                "<em>Explanation suppressed (rejected by instructor).</em>".to_owned()
+            }
+            _ => escape_xml(&exp.prose),
+        };
         let _ = writeln!(
             out,
-            "      <div class=\"ai-explanation\"><strong>Explanation ({}, {}):</strong> {}</div>",
+            "      <div class=\"ai-explanation\"><strong>Explanation ({}, {}):</strong> {body}</div>",
             escape_xml(&exp.provider_label),
             escape_xml(&format!("{:?}", exp.status)),
-            escape_xml(&exp.prose)
         );
     }
     if let Some(note) = &step.instructor_note

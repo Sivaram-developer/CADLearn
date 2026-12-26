@@ -3,6 +3,8 @@
 //! Compares pure-Rust [`SimEntity`] output against the target [`GeometrySceneDto`] within
 //! scale-relative tolerances to prove whether a candidate plan reproduces target geometry.
 
+use std::collections::BTreeMap;
+
 use cadl_analysis::{
     EntityGeometryDetailDto, EntitySummaryDto, GeometrySceneDto, Point2Dto, VertexBulgeDto,
 };
@@ -21,13 +23,26 @@ pub fn validate_plan_against_scene(
 ) -> PlanValidationReportDto {
     let mut target_matched = vec![false; scene.entities.len()];
     let mut sim_matched = vec![false; simulated.len()];
+    let mut sim_buckets: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
+    for (si, sim) in simulated.iter().enumerate() {
+        sim_buckets
+            .entry((sim_bucket_type(sim), sim.layer()))
+            .or_default()
+            .push(si);
+    }
 
     for (ti, target) in scene.entities.iter().enumerate() {
-        for (si, sim) in simulated.iter().enumerate() {
+        let Some(indices) = sim_buckets.get(&(
+            target_bucket_type(&target.entity_type),
+            target.layer.as_str(),
+        )) else {
+            continue;
+        };
+        for &si in indices {
             if sim_matched[si] {
                 continue;
             }
-            if entities_match(target, sim, tolerance) {
+            if entities_match(target, &simulated[si], tolerance) {
                 target_matched[ti] = true;
                 sim_matched[si] = true;
                 break;
@@ -121,7 +136,7 @@ fn entities_match(target: &EntitySummaryDto, sim: &SimEntity, tol: f64) -> bool 
                     end_deg: te,
                     ..
                 }) => angle_close(*ts, *start_deg, 0.25) && angle_close(*te, *end_deg, 0.25),
-                _ => true,
+                _ => false,
             }
         }
         SimEntity::Polyline {
@@ -168,9 +183,9 @@ fn entities_match(target: &EntitySummaryDto, sim: &SimEntity, tol: f64) -> bool 
                 Some(EntityGeometryDetailDto::HatchLoops {
                     pattern_name: tp, ..
                 }) => pattern_name.as_deref() == Some(tp.as_str()),
-                _ => true,
+                _ => false,
             };
-            let anch_ok = target.bbox_2d.is_none_or(|b| {
+            let anch_ok = target.bbox_2d.is_some_and(|b| {
                 let cx = (b.min_x + b.max_x) * 0.5;
                 let cy = (b.min_y + b.max_y) * 0.5;
                 pt_close(Point2Dto { x: cx, y: cy }, *anchor, tol.max(1e-3))
@@ -197,11 +212,12 @@ fn entities_match(target: &EntitySummaryDto, sim: &SimEntity, tol: f64) -> bool 
                     let sp_ok = second_point.is_some_and(|b| pt_close(*ts, b, tol));
                     let m_ok = match (tm, measurement) {
                         (Some(a), Some(b)) => (a - b).abs() <= tol,
-                        _ => true,
+                        (None, None) => true,
+                        _ => false,
                     };
                     fp_ok && sp_ok && m_ok
                 }
-                _ => true,
+                _ => false,
             }
         }
         SimEntity::Text {
@@ -217,14 +233,39 @@ fn entities_match(target: &EntitySummaryDto, sim: &SimEntity, tol: f64) -> bool 
     }
 }
 
+fn target_bucket_type(entity_type: &str) -> &str {
+    match entity_type {
+        "LWPOLYLINE" | "POLYLINE" => "LWPOLYLINE",
+        "TEXT" | "MTEXT" => "TEXT",
+        other => other,
+    }
+}
+
+fn sim_bucket_type(sim: &SimEntity) -> &'static str {
+    match sim {
+        SimEntity::Line { .. } => "LINE",
+        SimEntity::Circle { .. } => "CIRCLE",
+        SimEntity::Arc { .. } => "ARC",
+        SimEntity::Polyline { .. } => "LWPOLYLINE",
+        SimEntity::Insert { .. } => "INSERT",
+        SimEntity::Hatch { .. } => "HATCH",
+        SimEntity::Dimension { .. } => "DIMENSION",
+        SimEntity::Text { .. } => "TEXT",
+    }
+}
+
 fn open_polylines_match(a: &[VertexBulgeDto], b: &[VertexBulgeDto], tol: f64) -> bool {
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
     let fwd = a.iter().zip(b.iter()).all(|(u, v)| {
         pt_close(
             Point2Dto { x: u.x, y: u.y },
             Point2Dto { x: v.x, y: v.y },
             tol,
-        ) && (u.bulge - v.bulge).abs() <= 1e-3
-    });
+        )
+    }) && (0..n.saturating_sub(1)).all(|i| (a[i].bulge - b[i].bulge).abs() <= 1e-3);
     if fwd {
         return true;
     }
@@ -234,7 +275,7 @@ fn open_polylines_match(a: &[VertexBulgeDto], b: &[VertexBulgeDto], tol: f64) ->
             Point2Dto { x: v.x, y: v.y },
             tol,
         )
-    })
+    }) && (0..n.saturating_sub(1)).all(|i| (a[i].bulge + b[n - 2 - i].bulge).abs() <= 1e-3)
 }
 
 fn closed_polylines_match(a: &[VertexBulgeDto], b: &[VertexBulgeDto], tol: f64) -> bool {

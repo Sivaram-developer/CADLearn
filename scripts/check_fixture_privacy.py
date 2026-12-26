@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CI privacy and manifest-integrity gate for committed CADLearn session fixtures.
 
-Checks tests/fixtures/sessions/ for:
+Checks tests/fixtures/sessions/ (and tests/fixtures/exercises/ when present) for:
 - Non-neutral user profile paths (Windows C:\\Users\\..., macOS /Users/..., Linux /home/...)
 - Non-neutral DXF $LASTSAVEDBY header values
 - Email addresses
@@ -18,7 +18,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SESSIONS_DIR = ROOT / "tests" / "fixtures" / "sessions"
+EXERCISES_DIR = ROOT / "tests" / "fixtures" / "exercises"
 MANIFEST_PATH = SESSIONS_DIR / "manifest.json"
+TEXT_SUFFIXES = {".log", ".dxf", ".json", ".jsonl", ".md", ".txt"}
 
 ALLOWED_USERS = {"cadlearnfixture", "example", "placeholder", "user", "redacted", "unknown"}
 WIN_PATH_RE = re.compile(r"(?i)[A-Za-z]:\\Users\\([^\\\/\"'\r\n]+)")
@@ -86,12 +88,19 @@ def main() -> int:
         print(f"error: missing {SESSIONS_DIR}", file=sys.stderr)
         return 1
 
-    for path in sorted(SESSIONS_DIR.rglob("*")):
-        if not path.is_file():
+    if not SESSIONS_DIR.is_dir():
+        print(f"error: missing {SESSIONS_DIR}", file=sys.stderr)
+        return 1
+
+    for scan_dir in (SESSIONS_DIR, EXERCISES_DIR):
+        if not scan_dir.is_dir():
             continue
-        suffix = path.suffix.lower()
-        if suffix in {".log", ".dxf", ".json", ".md", ".txt"}:
-            errors.extend(scan_text_file(path, is_dxf=(suffix == ".dxf")))
+        for path in sorted(scan_dir.rglob("*")):
+            if not path.is_file():
+                continue
+            suffix = path.suffix.lower()
+            if suffix in TEXT_SUFFIXES:
+                errors.extend(scan_text_file(path, is_dxf=(suffix == ".dxf")))
 
     errors.extend(check_manifest())
 

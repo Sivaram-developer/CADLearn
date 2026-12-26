@@ -8,8 +8,11 @@ use std::path::Path;
 
 use cadl_analysis::{CivKitDxfAnalyzer, DefectDetector, DxfAnalyzer};
 use cadl_ingest::{IngestOptions, ingest_dxf_file};
-use cadl_trace::{read_manifest, read_trace_jsonl};
+use cadl_trace::{parse_trace_jsonl, read_manifest};
 use serde::Deserialize;
+
+const MAX_TRACE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_META_BYTES: u64 = 4 * 1024 * 1024;
 
 use crate::dag::{AnalyzedExercise, RecordedExerciseInput, extract_normalized_dag};
 use crate::motif_miner::mine_motifs_and_grammar;
@@ -61,10 +64,12 @@ pub fn load_exercises_from_dir(
         let meta: Option<ExerciseMetaFile> = {
             let meta_path = dir.join("exercise.json");
             if meta_path.is_file() {
-                let raw = fs::read_to_string(&meta_path).map_err(|err| KnowledgeError::Io {
-                    path: meta_path.display().to_string(),
-                    message: err.to_string(),
-                })?;
+                let raw = cadl_ingest::read_to_string_limited(&meta_path, MAX_META_BYTES).map_err(
+                    |err| KnowledgeError::Io {
+                        path: meta_path.display().to_string(),
+                        message: err.to_string(),
+                    },
+                )?;
                 Some(
                     serde_json::from_str(&raw).map_err(|err| KnowledgeError::InvalidJson {
                         message: err.to_string(),
@@ -76,14 +81,22 @@ pub fn load_exercises_from_dir(
         };
 
         let trace_path = dir.join("events.jsonl");
-        let trace_bytes = fs::read(&trace_path).map_err(|err| KnowledgeError::Io {
-            path: trace_path.display().to_string(),
-            message: err.to_string(),
-        })?;
+        let trace_bytes =
+            cadl_ingest::read_bytes_limited(&trace_path, MAX_TRACE_BYTES).map_err(|err| {
+                KnowledgeError::Io {
+                    path: trace_path.display().to_string(),
+                    message: err.to_string(),
+                }
+            })?;
         let trace_sha256 = cadl_ingest::sha256_hex(&trace_bytes);
-        let events = read_trace_jsonl(&trace_path).map_err(|err| KnowledgeError::Trace {
-            message: err.to_string(),
+        let trace_text = std::str::from_utf8(&trace_bytes).map_err(|err| KnowledgeError::Io {
+            path: trace_path.display().to_string(),
+            message: format!("trace is not valid UTF-8: {err}"),
         })?;
+        let events =
+            parse_trace_jsonl(trace_text, None, 0).map_err(|err| KnowledgeError::Trace {
+                message: err.to_string(),
+            })?;
 
         let manifest_path = dir.join("session.manifest.json");
         let manifest_drawing_sha = if manifest_path.is_file() {

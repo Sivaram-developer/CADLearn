@@ -6,7 +6,7 @@
 //!
 //! Licensed under the Apache License, Version 2.0.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
 use serde::{Deserialize, Serialize};
@@ -137,7 +137,7 @@ impl DefectDetector {
     /// Scans `scene` deterministically for geometric, annotation, unit, and layer defects.
     #[must_use]
     pub fn detect(&self, scene: &GeometrySceneDto) -> DrawingDefectsDto {
-        let diag = compute_diag(&scene.entities);
+        let diag = crate::compute_drawing_diag(scene);
         let zero_tol = (self.options.dup_rel_tol * diag).max(self.options.zero_abs_floor);
         let micro_gap_max = self
             .options
@@ -204,38 +204,8 @@ fn handles_for(entities: &[EntitySummaryDto], indices: &[usize]) -> Vec<String> 
         .collect()
 }
 
-fn compute_diag(entities: &[EntitySummaryDto]) -> f64 {
-    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
-    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-    let mut add = |p: Point2Dto| {
-        if p.is_finite() {
-            min_x = min_x.min(p.x);
-            min_y = min_y.min(p.y);
-            max_x = max_x.max(p.x);
-            max_y = max_y.max(p.y);
-        }
-    };
-    for e in entities {
-        if let Some(bb) = e.bbox_2d {
-            add(Point2Dto {
-                x: bb.min_x,
-                y: bb.min_y,
-            });
-            add(Point2Dto {
-                x: bb.max_x,
-                y: bb.max_y,
-            });
-        } else {
-            for p in [e.center, e.start, e.end].into_iter().flatten() {
-                add(p);
-            }
-        }
-    }
-    if min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite() {
-        (max_x - min_x).hypot(max_y - min_y)
-    } else {
-        0.0
-    }
+fn bucket_coord(val: f64, cell: f64) -> i64 {
+    (val / cell).round() as i64
 }
 
 fn check_units(scene: &GeometrySceneDto, out: &mut Vec<DrawingDefectDto>) {
@@ -344,12 +314,64 @@ fn check_zero_length(
 }
 
 fn check_duplicates(entities: &[EntitySummaryDto], tol: f64, out: &mut Vec<DrawingDefectDto>) {
-    for i in 0..entities.len() {
+    let cell = (tol * 2.0).max(1e-9);
+    // Bucket by (entity_type, layer, qx, qy) using midpoint (LINE) or center (CIRCLE/ARC).
+    let mut buckets: BTreeMap<(&str, &str, i64, i64), Vec<usize>> = BTreeMap::new();
+    let mut keys: Vec<Option<(&str, &str, i64, i64)>> = Vec::with_capacity(entities.len());
+
+    for (idx, e) in entities.iter().enumerate() {
+        let anchor = match e.entity_type.as_str() {
+            "LINE" => match (e.start, e.end) {
+                (Some(s), Some(t)) => Some(Point2Dto {
+                    x: 0.5 * (s.x + t.x),
+                    y: 0.5 * (s.y + t.y),
+                }),
+                _ => None,
+            },
+            "CIRCLE" | "ARC" => e.center,
+            _ => None,
+        };
+        if let Some(pt) = anchor.filter(|p| p.is_finite()) {
+            let key = (
+                e.entity_type.as_str(),
+                e.layer.as_str(),
+                bucket_coord(pt.x, cell),
+                bucket_coord(pt.y, cell),
+            );
+            buckets.entry(key).or_default().push(idx);
+            keys.push(Some(key));
+        } else {
+            keys.push(None);
+        }
+    }
+
+    for (i, key_opt) in keys.iter().enumerate() {
+        let Some((etype, layer, qx, qy)) = *key_opt else {
+            continue;
+        };
         let a = &entities[i];
-        for (j, b) in entities.iter().enumerate().skip(i + 1) {
-            if a.entity_type != b.entity_type || a.layer != b.layer {
+        let mut candidates = Vec::new();
+        for dx in -1..=1 {
+            let Some(nx) = qx.checked_add(dx) else {
                 continue;
+            };
+            for dy in -1..=1 {
+                let Some(ny) = qy.checked_add(dy) else {
+                    continue;
+                };
+                if let Some(list) = buckets.get(&(etype, layer, nx, ny)) {
+                    for &j in list {
+                        if j > i {
+                            candidates.push(j);
+                        }
+                    }
+                }
             }
+        }
+        candidates.sort_unstable();
+
+        for j in candidates {
+            let b = &entities[j];
             let (is_dup, loc) = match a.entity_type.as_str() {
                 "LINE" => match (a.start, a.end, b.start, b.end) {
                     (Some(sa), Some(ea), Some(sb), Some(eb)) => {
@@ -494,6 +516,32 @@ fn check_non_tangent_kinks(
     max_deg: f64,
     out: &mut Vec<DrawingDefectDto>,
 ) {
+    type LineBucketEntry = (usize, Point2Dto, (f64, f64));
+    let cell = (tol * 2.0).max(1e-9);
+    // Bucket LINE endpoints spatially so kink checks scale linearly with entity count.
+    let mut line_buckets: BTreeMap<(i64, i64), Vec<LineBucketEntry>> = BTreeMap::new();
+    for (li, line) in entities.iter().enumerate() {
+        if line.entity_type != "LINE" {
+            continue;
+        }
+        let (Some(ls), Some(le)) = (line.start, line.end) else {
+            continue;
+        };
+        let len = dist(ls, le);
+        if len <= tol {
+            continue;
+        }
+        let ldir = ((le.x - ls.x) / len, (le.y - ls.y) / len);
+        for ep in [ls, le] {
+            if ep.is_finite() {
+                line_buckets
+                    .entry((bucket_coord(ep.x, cell), bucket_coord(ep.y, cell)))
+                    .or_default()
+                    .push((li, ep, ldir));
+            }
+        }
+    }
+
     for (ai, arc) in entities.iter().enumerate() {
         if arc.entity_type != "ARC" {
             continue;
@@ -506,46 +554,61 @@ fn check_non_tangent_kinks(
         if radius <= tol {
             continue;
         }
-        for (li, line) in entities.iter().enumerate() {
-            if line.entity_type != "LINE" {
+        for join in [a_start, a_end] {
+            if !join.is_finite() {
                 continue;
             }
-            let (Some(ls), Some(le)) = (line.start, line.end) else {
-                continue;
-            };
-            let len = dist(ls, le);
-            if len <= tol {
+            let rvec = (join.x - center.x, join.y - center.y);
+            let rlen = rvec.0.hypot(rvec.1);
+            if rlen <= tol {
                 continue;
             }
-            let ldir = ((le.x - ls.x) / len, (le.y - ls.y) / len);
-            for join in [a_start, a_end] {
-                if dist(ls, join) <= tol || dist(le, join) <= tol {
-                    let rvec = (join.x - center.x, join.y - center.y);
-                    let rlen = rvec.0.hypot(rvec.1);
-                    if rlen <= tol {
+            let radial = (rvec.0 / rlen, rvec.1 / rlen);
+            let qx = bucket_coord(join.x, cell);
+            let qy = bucket_coord(join.y, cell);
+            let mut hits: Vec<(usize, (f64, f64))> = Vec::new();
+            for dx in -1..=1 {
+                let Some(nx) = qx.checked_add(dx) else {
+                    continue;
+                };
+                for dy in -1..=1 {
+                    let Some(ny) = qy.checked_add(dy) else {
                         continue;
+                    };
+                    if let Some(list) = line_buckets.get(&(nx, ny)) {
+                        for &(li, ep, ldir) in list {
+                            if dist(ep, join) <= tol {
+                                hits.push((li, ldir));
+                            }
+                        }
                     }
-                    let radial = (rvec.0 / rlen, rvec.1 / rlen);
-                    let dot_abs = (ldir.0 * radial.0 + ldir.1 * radial.1)
-                        .abs()
-                        .clamp(0.0, 1.0);
-                    // Tangency error = |90 deg - angle(line, radial)| = asin(|line . radial|).
-                    let err_deg = dot_abs.asin().to_degrees();
-                    if err_deg > min_deg && err_deg <= max_deg {
-                        out.push(DrawingDefectDto {
-                            code: "NON_TANGENT_FILLET_KINK".to_owned(),
-                            severity: DefectSeverity::Warning,
-                            epistemic: "inferred".to_owned(),
-                            entity_indices: vec![ai, li],
-                            entity_handles: handles_for(entities, &[ai, li]),
-                            location: Some(join),
-                            measured_value: Some(err_deg),
-                            expected_value: Some(0.0),
-                            message: format!(
-                                "ARC #{ai} and LINE #{li} meet with tangency error {err_deg:.3} deg (expected tangent join)."
-                            ),
-                        });
-                    }
+                }
+            }
+            hits.sort_by_key(|(li, _)| *li);
+            let mut seen_line = BTreeSet::new();
+            for (li, ldir) in hits {
+                if !seen_line.insert(li) {
+                    continue;
+                }
+                let dot_abs = (ldir.0 * radial.0 + ldir.1 * radial.1)
+                    .abs()
+                    .clamp(0.0, 1.0);
+                // Tangency error = |90 deg - angle(line, radial)| = asin(|line . radial|).
+                let err_deg = dot_abs.asin().to_degrees();
+                if err_deg > min_deg && err_deg <= max_deg {
+                    out.push(DrawingDefectDto {
+                        code: "NON_TANGENT_FILLET_KINK".to_owned(),
+                        severity: DefectSeverity::Warning,
+                        epistemic: "inferred".to_owned(),
+                        entity_indices: vec![ai, li],
+                        entity_handles: handles_for(entities, &[ai, li]),
+                        location: Some(join),
+                        measured_value: Some(err_deg),
+                        expected_value: Some(0.0),
+                        message: format!(
+                            "ARC #{ai} and LINE #{li} meet with tangency error {err_deg:.3} deg (expected tangent join)."
+                        ),
+                    });
                 }
             }
         }

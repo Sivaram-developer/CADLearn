@@ -24,8 +24,8 @@ pub mod pitfalls;
 use std::fmt;
 
 pub use dag::{
-    AnalyzedExercise, RecordedExerciseInput, classify_command_role, extract_normalized_dag,
-    normalize_command_name,
+    AnalyzedExercise, RecordedExerciseInput, aspect_ratio_bucket, build_scene_signature,
+    classify_command_role, extract_normalized_dag, normalize_command_name,
 };
 pub use dto::{
     CommandOutcome, ContextGuardDto, DagEdgeDto, DagEdgeKind, DagNodeDto, EpistemicClassification,

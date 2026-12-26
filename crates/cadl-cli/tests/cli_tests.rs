@@ -462,7 +462,7 @@ fn cli_plan_and_teach_work_end_to_end_on_real_s01_dxf() {
         String::from_utf8_lossy(&teach_out.stderr)
     );
     let md = String::from_utf8_lossy(&teach_out.stdout);
-    assert!(md.contains("Synthetic Construction Guide: drawing.dxf"));
+    assert!(md.contains("Synthetic construction guide: drawing.dxf"));
     assert!(md.contains("**Why This Step:**"));
     assert!(md.contains("Source DXF"));
 }

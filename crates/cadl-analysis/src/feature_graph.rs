@@ -18,6 +18,10 @@ pub const FEATURE_GRAPH_SCHEMA_ID: &str = "cadl.analysis.feature_graph";
 /// Semantic version of [`FeatureGraphDto`].
 pub const FEATURE_GRAPH_SCHEMA_VERSION: &str = "1.0.0";
 
+const MAX_PATTERN_ENTITIES: usize = 100;
+const MAX_SYMMETRY_LINE_CAP: usize = 40;
+const MAX_SYMMETRY_CIRCLE_PAIRS: usize = MAX_SYMMETRY_LINE_CAP * (MAX_SYMMETRY_LINE_CAP - 1) / 2;
+
 /// Configurable deterministic tolerances and complexity bounds for [`FeatureGraphExtractor`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeatureGraphOptions {
@@ -243,7 +247,7 @@ impl FeatureGraphExtractor {
     /// Extracts relational geometric features deterministically from `scene`.
     #[must_use]
     pub fn extract(&self, scene: &GeometrySceneDto) -> FeatureGraphDto {
-        let diag = compute_drawing_diag(&scene.entities);
+        let diag = compute_drawing_diag(scene);
         let linear_tol = (self.options.linear_rel_tol * diag).max(self.options.linear_abs_floor);
         let angle_tol_rad = self.options.angle_tol_deg.to_radians();
 
@@ -255,13 +259,21 @@ impl FeatureGraphExtractor {
         detect_concentric(&arcs, &circles, linear_tol, &mut relations);
 
         // 2. Polar & linear repetitions (equal-radius circles + matching block inserts).
-        detect_polar_repetitions(&circles, &arcs, linear_tol, angle_tol_rad, &mut relations);
+        detect_polar_repetitions(
+            &circles,
+            &arcs,
+            linear_tol,
+            angle_tol_rad,
+            &mut relations,
+            &mut diagnostics,
+        );
         detect_linear_arrays(
             &circles,
             &inserts,
             linear_tol,
             angle_tol_rad,
             &mut relations,
+            &mut diagnostics,
         );
 
         // 3. Pairwise line/arc relations (guarded by complexity bound).
@@ -396,7 +408,9 @@ fn is_drawable_geometry(entity: &EntitySummaryDto) -> bool {
     )
 }
 
-fn compute_drawing_diag(entities: &[EntitySummaryDto]) -> f64 {
+/// Computes the 2D bounding-box diagonal of finite entities in `scene` (`0.0` if empty).
+#[must_use]
+pub fn compute_drawing_diag(scene: &GeometrySceneDto) -> f64 {
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -411,7 +425,7 @@ fn compute_drawing_diag(entities: &[EntitySummaryDto]) -> f64 {
         }
     };
 
-    for entity in entities {
+    for entity in &scene.entities {
         if let Some(bb) = entity.bbox_2d {
             include(Point2Dto {
                 x: bb.min_x,
@@ -766,18 +780,32 @@ fn detect_concentric(
     }
 }
 
-fn circumcenter(a: Point2Dto, b: Point2Dto, c: Point2Dto) -> Option<Point2Dto> {
-    let d = 2.0 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));
-    if d.abs() <= 1e-12 {
+/// Computes the circumcenter and radius of three non-collinear 2D points by translating `b`
+/// and `c` relative to `a` before squaring to preserve precision at large world coordinates.
+#[must_use]
+pub fn circumcircle_stable(a: Point2Dto, b: Point2Dto, c: Point2Dto) -> Option<(Point2Dto, f64)> {
+    if !a.is_finite() || !b.is_finite() || !c.is_finite() {
         return None;
     }
-    let a2 = a.x * a.x + a.y * a.y;
-    let b2 = b.x * b.x + b.y * b.y;
-    let c2 = c.x * c.x + c.y * c.y;
-    let ux = (a2 * (b.y - c.y) + b2 * (c.y - a.y) + c2 * (a.y - b.y)) / d;
-    let uy = (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d;
-    let pt = Point2Dto { x: ux, y: uy };
-    pt.is_finite().then_some(pt)
+    let bx = b.x - a.x;
+    let by = b.y - a.y;
+    let cx = c.x - a.x;
+    let cy = c.y - a.y;
+    let d = 2.0 * (bx * cy - by * cx);
+    let scale = bx.hypot(by).max(cx.hypot(cy));
+    if !d.is_finite() || scale <= 0.0 || d.abs() <= 1e-12 * scale * scale {
+        return None;
+    }
+    let b2 = bx * bx + by * by;
+    let c2 = cx * cx + cy * cy;
+    let ux = (cy * b2 - by * c2) / d;
+    let uy = (bx * c2 - cx * b2) / d;
+    let center = Point2Dto {
+        x: a.x + ux,
+        y: a.y + uy,
+    };
+    let radius = ux.hypot(uy);
+    (center.is_finite() && radius.is_finite() && radius > 0.0).then_some((center, radius))
 }
 
 fn detect_polar_repetitions(
@@ -786,8 +814,19 @@ fn detect_polar_repetitions(
     tol: f64,
     angle_tol_rad: f64,
     out: &mut Vec<GeometricRelationDto>,
+    diagnostics: &mut Vec<FeatureGraphDiagnosticDto>,
 ) {
     if circles.len() < 3 {
+        return;
+    }
+    if circles.len() > MAX_PATTERN_ENTITIES {
+        diagnostics.push(FeatureGraphDiagnosticDto {
+            code: "POLAR_PATTERN_CAP_EXCEEDED".to_owned(),
+            message: format!(
+                "Skipped polar repetition scan: {} circles exceed cap {MAX_PATTERN_ENTITIES}.",
+                circles.len()
+            ),
+        });
         return;
     }
     let mut candidate_centers: Vec<Point2Dto> = Vec::new();
@@ -803,7 +842,7 @@ fn detect_polar_repetitions(
     let mut by_radius = group_circles_by_radius(circles, tol);
     for group in &by_radius {
         if group.len() >= 3
-            && let Some(cc) = circumcenter(
+            && let Some((cc, _)) = circumcircle_stable(
                 circles[group[0]].center,
                 circles[group[1]].center,
                 circles[group[2]].center,
@@ -917,17 +956,28 @@ fn detect_linear_arrays(
     tol: f64,
     angle_tol_rad: f64,
     out: &mut Vec<GeometricRelationDto>,
+    diagnostics: &mut Vec<FeatureGraphDiagnosticDto>,
 ) {
     let mut emitted: BTreeSet<Vec<usize>> = BTreeSet::new();
-    for group in group_circles_by_radius(circles, tol) {
-        if group.len() < 3 {
-            continue;
+    if circles.len() > MAX_PATTERN_ENTITIES {
+        diagnostics.push(FeatureGraphDiagnosticDto {
+            code: "LINEAR_ARRAY_CAP_EXCEEDED".to_owned(),
+            message: format!(
+                "Skipped circle linear-array scan: {} circles exceed cap {MAX_PATTERN_ENTITIES}.",
+                circles.len()
+            ),
+        });
+    } else {
+        for group in group_circles_by_radius(circles, tol) {
+            if group.len() < 3 {
+                continue;
+            }
+            let pts: Vec<(usize, Point2Dto)> = group
+                .iter()
+                .map(|&i| (circles[i].entity_index, circles[i].center))
+                .collect();
+            find_collinear_equal_spaced(&pts, tol, angle_tol_rad, &mut emitted, out);
         }
-        let pts: Vec<(usize, Point2Dto)> = group
-            .iter()
-            .map(|&i| (circles[i].entity_index, circles[i].center))
-            .collect();
-        find_collinear_equal_spaced(&pts, tol, angle_tol_rad, &mut emitted, out);
     }
 
     let mut by_block: BTreeMap<&str, Vec<(usize, Point2Dto)>> = BTreeMap::new();
@@ -937,9 +987,19 @@ fn detect_linear_arrays(
             .or_default()
             .push((ins.entity_index, ins.point));
     }
-    for pts in by_block.values() {
+    for (block_name, pts) in by_block {
+        if pts.len() > MAX_PATTERN_ENTITIES {
+            diagnostics.push(FeatureGraphDiagnosticDto {
+                code: "LINEAR_ARRAY_CAP_EXCEEDED".to_owned(),
+                message: format!(
+                    "Skipped linear-array scan for block '{block_name}': {} inserts exceed cap {MAX_PATTERN_ENTITIES}.",
+                    pts.len()
+                ),
+            });
+            continue;
+        }
         if pts.len() >= 3 {
-            find_collinear_equal_spaced(pts, tol, angle_tol_rad, &mut emitted, out);
+            find_collinear_equal_spaced(&pts, tol, angle_tol_rad, &mut emitted, out);
         }
     }
 }
@@ -954,27 +1014,35 @@ fn find_collinear_equal_spaced(
     if pts.len() < 3 {
         return;
     }
-    let sin_tol = angle_tol_rad.sin().max(1e-6);
-    let mut lines_checked: Vec<((f64, f64), Point2Dto)> = Vec::new();
+    let ang_step = angle_tol_rad.to_degrees().max(1e-3);
+    let ang_bins = (180.0 / ang_step).round().max(1.0) as i64;
+    let off_step = (tol * 2.0).max(1e-9);
+    let mut lines_checked: BTreeSet<(i64, i64)> = BTreeSet::new();
     for i in 0..pts.len() {
         for j in (i + 1)..pts.len() {
             let len = dist(pts[i].1, pts[j].1);
             if len <= tol * 2.0 {
                 continue;
             }
-            let dir = (
+            let mut dir = (
                 (pts[j].1.x - pts[i].1.x) / len,
                 (pts[j].1.y - pts[i].1.y) / len,
             );
+            if dir.0 < -1e-12 || (dir.0.abs() <= 1e-12 && dir.1 < 0.0) {
+                dir = (-dir.0, -dir.1);
+            }
             let anchor = pts[i].1;
-            let already = lines_checked.iter().any(|(d, a)| {
-                cross(*d, dir).abs() <= sin_tol
-                    && cross((anchor.x - a.x, anchor.y - a.y), *d).abs() <= tol * 2.0
-            });
-            if already {
+            let mut ang_key =
+                (wrap_pi_deg(dir.1.atan2(dir.0).to_degrees()) / ang_step).round() as i64;
+            let mut off = cross((anchor.x, anchor.y), dir);
+            if ang_key >= ang_bins {
+                ang_key = 0;
+                off = -off;
+            }
+            let off_key = (off / off_step).round() as i64;
+            if !lines_checked.insert((ang_key, off_key)) {
                 continue;
             }
-            lines_checked.push((dir, anchor));
 
             let mut on_line: Vec<(f64, usize)> = pts
                 .iter()
@@ -1548,10 +1616,16 @@ fn detect_bilateral_symmetry(
     }
 
     let mut axes: Vec<(Point2Dto, f64)> = Vec::new();
-    // 1. Perpendicular bisectors of equal-radius circles.
-    for group in group_circles_by_radius(circles, tol) {
-        for i in 0..group.len() {
-            for j in (i + 1)..group.len() {
+    // 1. Perpendicular bisectors of equal-radius circles (capped to match line_cap).
+    let mut circle_pairs = 0usize;
+    'circle_axes: for group in group_circles_by_radius(circles, tol) {
+        let circle_cap = group.len().min(MAX_SYMMETRY_LINE_CAP);
+        for i in 0..circle_cap {
+            for j in (i + 1)..circle_cap {
+                if circle_pairs >= MAX_SYMMETRY_CIRCLE_PAIRS {
+                    break 'circle_axes;
+                }
+                circle_pairs += 1;
                 let p = circles[group[i]].center;
                 let q = circles[group[j]].center;
                 let d = dist(p, q);
@@ -1567,7 +1641,7 @@ fn detect_bilateral_symmetry(
         }
     }
     // 2. Perpendicular bisectors of matching-length lines (caps at 40 lines for speed).
-    let line_cap = lines.len().min(40);
+    let line_cap = lines.len().min(MAX_SYMMETRY_LINE_CAP);
     for i in 0..line_cap {
         for j in (i + 1)..line_cap {
             if (lines[i].len - lines[j].len).abs() <= tol * 2.0 {
@@ -1621,18 +1695,23 @@ fn detect_bilateral_symmetry(
         }
     }
 
-    // Canonical deduplication of candidate axes.
+    // Canonical deduplication of candidate axes via quantized BTreeSet keys.
     let ang_tol = angle_tol_rad.max(0.002);
+    let ang_bins = (PI / ang_tol).round().max(1.0) as i64;
+    let off_step = (tol * 4.0).max(1e-9);
+    let mut seen_axes: BTreeSet<(i64, i64)> = BTreeSet::new();
     let mut unique_axes: Vec<(Point2Dto, f64)> = Vec::new();
     for (orig, ang) in axes {
         let norm_ang = if ang >= PI - 1e-6 { 0.0 } else { ang };
         let dir = (norm_ang.cos(), norm_ang.sin());
-        let dup = unique_axes.iter().any(|(uo, ua)| {
-            let da = (norm_ang - ua).abs();
-            let da_wrap = da.min(PI - da);
-            da_wrap <= ang_tol && cross((orig.x - uo.x, orig.y - uo.y), dir).abs() <= tol * 4.0
-        });
-        if !dup {
+        let mut ang_key = (norm_ang / ang_tol).round() as i64;
+        let mut off = cross((orig.x, orig.y), dir);
+        if ang_key >= ang_bins {
+            ang_key = 0;
+            off = -off;
+        }
+        let off_key = (off / off_step).round() as i64;
+        if seen_axes.insert((ang_key, off_key)) {
             unique_axes.push((orig, norm_ang));
         }
     }

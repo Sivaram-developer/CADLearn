@@ -351,3 +351,51 @@ fn ingests_real_autocad_2027_paired_session_fixture_verbatim() {
     assert_eq!(log_meta.byte_len, 10_771);
     assert_eq!(dxf_meta.byte_len, 127_738);
 }
+
+#[test]
+fn handles_utf16_be_odd_length_invalid_surrogates_and_bom_nul() {
+    let opts = IngestOptions::default();
+
+    // UTF-16 BE with BOM preserves raw bytes and decodes cleanly.
+    let mut utf16_be = vec![0xFE, 0xFF];
+    for unit in "Command: LINE\r\n".encode_utf16() {
+        utf16_be.extend_from_slice(&unit.to_be_bytes());
+    }
+    let log = ingest_log_bytes("u16be.log", utf16_be.clone(), &opts).expect("utf16 be ok");
+    assert_eq!(log.raw_bytes(), utf16_be.as_slice());
+    assert_eq!(log.metadata().encoding, Some(DetectedEncoding::Utf16BeBom));
+    assert!(log.metadata().has_bom);
+    assert_eq!(log.decoded_text(), "Command: LINE\r\n");
+    assert_eq!(log.diagnostics()[0].code, "LOG_UTF16_DECODED");
+
+    // Odd-length UTF-16 streams rejected for both LE and BE.
+    let err = ingest_log_bytes("odd_le.log", vec![0xFF, 0xFE, 0x41], &opts)
+        .expect_err("odd-length utf16 le rejected");
+    assert_eq!(err.code(), "UNSUPPORTED_ENCODING");
+    let err = ingest_log_bytes("odd_be.log", vec![0xFE, 0xFF, 0x41], &opts)
+        .expect_err("odd-length utf16 be rejected");
+    assert_eq!(err.code(), "UNSUPPORTED_ENCODING");
+
+    // Unpaired UTF-16 high surrogates rejected for both LE and BE.
+    let err = ingest_log_bytes("sur_le.log", vec![0xFF, 0xFE, 0x00, 0xD8], &opts)
+        .expect_err("invalid utf16 le surrogate rejected");
+    assert_eq!(err.code(), "UNSUPPORTED_ENCODING");
+    let err = ingest_log_bytes("sur_be.log", vec![0xFE, 0xFF, 0xD8, 0x00], &opts)
+        .expect_err("invalid utf16 be surrogate rejected");
+    assert_eq!(err.code(), "UNSUPPORTED_ENCODING");
+
+    // BOM + NUL rejected for UTF-8, UTF-16 LE, and UTF-16 BE.
+    let err = ingest_log_bytes(
+        "bom_nul_u8.log",
+        vec![0xEF, 0xBB, 0xBF, b'A', 0x00, b'B'],
+        &opts,
+    )
+    .expect_err("utf8 bom with nul rejected");
+    assert_eq!(err.code(), "UNSUPPORTED_ENCODING");
+    let err = ingest_log_bytes("bom_nul_le.log", vec![0xFF, 0xFE, 0x00, 0x00], &opts)
+        .expect_err("utf16 le bom with nul rejected");
+    assert_eq!(err.code(), "UNSUPPORTED_ENCODING");
+    let err = ingest_log_bytes("bom_nul_be.log", vec![0xFE, 0xFF, 0x00, 0x00], &opts)
+        .expect_err("utf16 be bom with nul rejected");
+    assert_eq!(err.code(), "UNSUPPORTED_ENCODING");
+}

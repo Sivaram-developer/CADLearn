@@ -319,6 +319,17 @@ impl CoachSession {
             }
             LiveCadEventDto::CommandCancelled { command, .. } => {
                 let obs = normalize_cad_command(command);
+                if is_navigation_or_housekeeping(&obs) {
+                    return self.make_feedback(
+                        ev_idx,
+                        Some(obs.clone()),
+                        CoachStateKind::Waiting,
+                        format!("Navigation command {obs} cancelled; waiting for {expected}."),
+                    );
+                }
+                if obs == expected {
+                    self.observed_handles.clear();
+                }
                 self.make_feedback(
                     ev_idx,
                     Some(obs.clone()),
@@ -463,21 +474,114 @@ pub fn replay_events_jsonl(plan: &CoachPlanDto, events_jsonl: &str) -> Result<St
     Ok(out)
 }
 
-/// Runs synchronous NDJSON stdio IPC (`stdin` events → `stdout` feedback) for local plugins.
-pub fn run_stdio_loop(plan: &CoachPlanDto) -> Result<(), String> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
+/// Maximum accepted single NDJSON line length on Guided Coach stdio IPC (4 MiB).
+pub const MAX_COACH_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+enum CoachLineRead {
+    Eof,
+    Line(String),
+    TooLong,
+}
+
+fn read_line_limited<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result<CoachLineRead> {
+    let mut buf = Vec::new();
+    let mut too_long = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if buf.is_empty() && !too_long {
+                return Ok(CoachLineRead::Eof);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if !too_long {
+                let take = &available[..pos];
+                if buf.len().saturating_add(take.len()) > max_bytes {
+                    too_long = true;
+                    buf.clear();
+                } else {
+                    buf.extend_from_slice(take);
+                }
+            }
+            reader.consume(pos + 1);
+            break;
+        }
+        let len = available.len();
+        if !too_long {
+            if buf.len().saturating_add(len) > max_bytes {
+                too_long = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(available);
+            }
+        }
+        reader.consume(len);
+    }
+    if too_long {
+        return Ok(CoachLineRead::TooLong);
+    }
+    if buf.ends_with(b"\r") {
+        buf.pop();
+    }
+    String::from_utf8(buf)
+        .map(CoachLineRead::Line)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+}
+
+fn write_coach_error<W: Write>(out: &mut W, message: String) -> Result<(), String> {
+    let err_payload = serde_json::json!({
+        "schema": COACH_FEEDBACK_SCHEMA_ID,
+        "schema_version": COACH_FEEDBACK_SCHEMA_VERSION,
+        "error": message,
+        "read_only": true,
+    });
+    let json = serde_json::to_string(&err_payload)
+        .map_err(|err| format!("failed to serialize error feedback: {err}"))?;
+    writeln!(out, "{json}").map_err(|err| format!("failed writing stdout: {err}"))?;
+    out.flush()
+        .map_err(|err| format!("failed flushing stdout: {err}"))
+}
+
+/// Runs synchronous NDJSON stdio IPC over caller-supplied `reader` and `writer`, emitting JSON
+/// error lines and continuing on malformed or oversized input lines.
+pub fn run_stdio_reader_writer<R: BufRead, W: Write>(
+    plan: &CoachPlanDto,
+    mut reader: R,
+    mut out: W,
+) -> Result<(), String> {
     let mut session = CoachSession::new(plan.clone());
 
-    for line_res in stdin.lock().lines() {
-        let line = line_res.map_err(|err| format!("failed reading stdin: {err}"))?;
+    loop {
+        let line = match read_line_limited(&mut reader, MAX_COACH_LINE_BYTES) {
+            Ok(CoachLineRead::Eof) => break,
+            Ok(CoachLineRead::TooLong) => {
+                write_coach_error(
+                    &mut out,
+                    format!(
+                        "input line exceeds maximum allowed size of {MAX_COACH_LINE_BYTES} bytes"
+                    ),
+                )?;
+                continue;
+            }
+            Ok(CoachLineRead::Line(l)) => l,
+            Err(err) if err.kind() == io::ErrorKind::InvalidData => {
+                write_coach_error(&mut out, format!("invalid UTF-8 input line: {err}"))?;
+                continue;
+            }
+            Err(err) => return Err(format!("failed reading stdin: {err}")),
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let event: LiveCadEventDto =
-            serde_json::from_str(trimmed).map_err(|err| format!("invalid event JSON: {err}"))?;
+        let event: LiveCadEventDto = match serde_json::from_str(trimmed) {
+            Ok(ev) => ev,
+            Err(err) => {
+                write_coach_error(&mut out, format!("invalid event JSON: {err}"))?;
+                continue;
+            }
+        };
         let fb = session.handle_event(&event);
         let json = serde_json::to_string(&fb)
             .map_err(|err| format!("failed to serialize feedback: {err}"))?;
@@ -486,6 +590,13 @@ pub fn run_stdio_loop(plan: &CoachPlanDto) -> Result<(), String> {
             .map_err(|err| format!("failed flushing stdout: {err}"))?;
     }
     Ok(())
+}
+
+/// Runs synchronous NDJSON stdio IPC (`stdin` events → `stdout` feedback) for local plugins.
+pub fn run_stdio_loop(plan: &CoachPlanDto) -> Result<(), String> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    run_stdio_reader_writer(plan, stdin.lock(), stdout.lock())
 }
 
 #[cfg(test)]
@@ -591,5 +702,62 @@ mod tests {
         let out_b = replay_events_jsonl(&sample_plan(), events).expect("replay B");
         assert_eq!(out_a, out_b);
         assert!(out_a.contains("\"completed\""));
+    }
+
+    #[test]
+    fn cancel_expected_clears_handles_while_cancel_zoom_waits() {
+        let mut session = CoachSession::new(sample_plan());
+        let app = session.handle_event(&LiveCadEventDto::ObjectAppended {
+            entity_type: "LINE".to_owned(),
+            handle: Some("3B".to_owned()),
+            layer: Some("0".to_owned()),
+        });
+        assert_eq!(app.observed_handles, vec!["3B".to_owned()]);
+
+        let zoom_cancel = session.handle_event(&LiveCadEventDto::CommandCancelled {
+            command: "ZOOM".to_owned(),
+            timestamp_ms: None,
+        });
+        assert_eq!(zoom_cancel.state, CoachStateKind::Waiting);
+        assert_eq!(zoom_cancel.current_step_index, 0);
+        assert_eq!(zoom_cancel.observed_handles, vec!["3B".to_owned()]);
+
+        let expected_cancel = session.handle_event(&LiveCadEventDto::CommandCancelled {
+            command: "_line".to_owned(),
+            timestamp_ms: None,
+        });
+        assert_eq!(expected_cancel.state, CoachStateKind::Cancelled);
+        assert_eq!(expected_cancel.current_step_index, 0);
+        assert!(expected_cancel.observed_handles.is_empty());
+    }
+
+    #[test]
+    fn stdio_loop_recovers_from_malformed_and_oversized_lines() {
+        let mut input = b"{not-json\n".to_vec();
+        input.extend(std::iter::repeat_n(b'a', MAX_COACH_LINE_BYTES + 8));
+        input.push(b'\n');
+        input.extend_from_slice(b"{\"event\":\"command_ended\",\"command\":\"LINE\"}\n");
+
+        let mut output = Vec::new();
+        run_stdio_reader_writer(&sample_plan(), io::Cursor::new(input), &mut output)
+            .expect("stdio recovers");
+        let lines: Vec<serde_json::Value> = String::from_utf8(output)
+            .expect("utf8")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid json line"))
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert!(
+            lines[0]["error"]
+                .as_str()
+                .is_some_and(|s| s.contains("invalid event JSON"))
+        );
+        assert!(
+            lines[1]["error"]
+                .as_str()
+                .is_some_and(|s| s.contains("maximum allowed size"))
+        );
+        assert_eq!(lines[2]["state"], "matched");
+        assert_eq!(lines[2]["current_step_index"], 1);
     }
 }

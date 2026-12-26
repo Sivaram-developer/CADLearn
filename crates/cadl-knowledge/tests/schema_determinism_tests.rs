@@ -262,3 +262,46 @@ fn rejects_cycles_personal_paths_false_historical_claims_and_bad_feedback() {
         "KNOWLEDGE_FEEDBACK_INVALID"
     );
 }
+
+#[test]
+fn kb_and_ledger_atomic_io_round_trip_and_reject_dangling_grammar_motif() {
+    let dir = std::env::temp_dir().join(format!("cadl_kb_io_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let kb = KnowledgeBaseDto::empty();
+    let kb_path = dir.join("kb.json");
+    let sha = cadl_knowledge::write_knowledge_base(&kb_path, &kb).expect("write kb");
+    let loaded_kb = cadl_knowledge::read_knowledge_base(&kb_path).expect("read kb");
+    assert_eq!(loaded_kb, kb);
+    assert_eq!(sha, content_sha256(&loaded_kb).expect("sha"));
+
+    let ledger = FeedbackLedgerDto::empty();
+    let ledger_path = dir.join("feedback.json");
+    let l_sha = cadl_knowledge::write_feedback_ledger(&ledger_path, &ledger).expect("write ledger");
+    let loaded_ledger = cadl_knowledge::read_feedback_ledger(&ledger_path).expect("read ledger");
+    assert_eq!(loaded_ledger, ledger);
+    assert_eq!(l_sha, content_sha256(&loaded_ledger).expect("ledger sha"));
+
+    let mut dangling = KnowledgeBaseDto::empty();
+    dangling.motif_grammar.insert(
+        "rule_orphan".to_owned(),
+        cadl_knowledge::MotifGrammarRuleDto {
+            rule_id: "rule_orphan".to_owned(),
+            motif_id: "missing_motif".to_owned(),
+            target_signature: sample_signature(),
+            production_steps: Vec::new(),
+            context_guards: Vec::new(),
+            epistemic: EpistemicClassification::Inferred,
+            sequence_origin: SequenceOrigin::InferredGeneralization,
+        },
+    );
+    assert_eq!(
+        dangling
+            .validate()
+            .expect_err("dangling motif_grammar rule rejected")
+            .code(),
+        "KNOWLEDGE_INVALID_FIELD"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

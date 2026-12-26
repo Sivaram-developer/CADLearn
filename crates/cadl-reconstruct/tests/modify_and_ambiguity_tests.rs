@@ -1,7 +1,9 @@
 //! Regression tests covering modify commands lacking selection handles, ambiguous duplicate
 //! DXF candidates, partial LINE matches, UNDO echo mismatches, and equivalent command sequences.
 
-use cadl_analysis::{BBox2Dto, EntitySummaryDto, GeometrySceneDto, Point2Dto, ValueOrigin};
+use cadl_analysis::{
+    BBox2Dto, EntityGeometryDetailDto, EntitySummaryDto, GeometrySceneDto, Point2Dto, ValueOrigin,
+};
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_command_log};
 use cadl_reconstruct::{
     MatchConfidence, ReconstructOptions, StepLifecycle, StepMatchStatus, TypedOperation,
@@ -249,4 +251,290 @@ fn equivalent_sequences_do_not_force_line_chain_to_match_closed_rect_polyline() 
             .iter()
             .any(|g| g.code == "DXF_ENTITY_WITHOUT_LOG_MATCH")
     );
+}
+
+#[test]
+fn chamfer_angle_mode_separates_length_and_angle() {
+    let log = "\
+Command: CHAMFER\r\n\
+Select first line or [Undo/Polyline/Distance/Angle/Trim/mEthod/Multiple]: A\r\n\
+Specify chamfer length on the first line <0.0000>: 5\r\n\
+Specify chamfer angle from the first line <0>: 30\r\n\
+Command:\r\n";
+    let process = parse_and_reconstruct(log, None);
+    let step = process
+        .steps
+        .iter()
+        .find(|s| matches!(s.operation, TypedOperation::Chamfer { .. }))
+        .expect("chamfer step present");
+    match &step.operation {
+        TypedOperation::Chamfer {
+            distances,
+            angle_deg,
+            options,
+        } => {
+            assert_eq!(distances.len(), 1);
+            assert!((distances[0].value - 5.0).abs() <= 1e-12);
+            let ang = angle_deg.as_ref().expect("angle extracted");
+            assert!((ang.value - 30.0).abs() <= 1e-12);
+            assert!(options.iter().any(|o| o.eq_ignore_ascii_case("angle")));
+        }
+        other => panic!("expected Chamfer, got {other:?}"),
+    }
+}
+
+#[test]
+fn undo_zero_does_not_default_to_one_or_reverse_prior_step() {
+    let log = "\
+Command: CIRCLE\r\n\
+Specify center point for circle: 0,0\r\n\
+Specify radius of circle: 5\r\n\
+Command: UNDO\r\n\
+Enter the number of operations to undo or [Auto/Control/BEgin/End/Mark/Back] <1>: 0\r\n\
+Command:\r\n";
+    let process = parse_and_reconstruct(log, None);
+    let circle_step = process
+        .steps
+        .iter()
+        .find(|s| matches!(s.operation, TypedOperation::Circle { .. }))
+        .expect("circle step present");
+    assert_eq!(circle_step.lifecycle, StepLifecycle::Active);
+
+    let undo_step = process
+        .steps
+        .iter()
+        .find(|s| matches!(s.operation, TypedOperation::UndoOrRedo { .. }))
+        .expect("undo step present");
+    match &undo_step.operation {
+        TypedOperation::UndoOrRedo { count, .. } => assert_eq!(*count, None),
+        other => panic!("expected UndoOrRedo, got {other:?}"),
+    }
+    assert!(
+        process
+            .gaps
+            .iter()
+            .any(|g| g.code == "UNDO_COUNT_UNSUPPORTED")
+    );
+}
+
+#[test]
+fn accepts_numeric_inputs_for_layer_text_dimension_dimstyle_and_insert() {
+    let log = "\
+Command: CLAYER\r\n\
+Enter new value for CLAYER <\"A\">: 0\r\n\
+Command: TEXT\r\n\
+Specify start point of text: 10,20\r\n\
+Specify height <2.5>: 5\r\n\
+Specify rotation angle of text <0>: 0\r\n\
+Enter text: 123\r\n\
+Enter text:\r\n\
+Command: DIMLINEAR\r\n\
+Specify first extension line origin or <select object>: 0,0\r\n\
+Specify second extension line origin: 100,0\r\n\
+Specify dimension line location or [Mtext/Text/Angle/Horizontal/Vertical/Rotated]: T\r\n\
+Enter dimension text <100>: 99\r\n\
+Specify dimension line location or [Mtext/Text/Angle/Horizontal/Vertical/Rotated]: 50,10\r\n\
+Command: -DIMSTYLE\r\n\
+Enter a dimension style option [ANnotative/Save/Restore/STatus/Variables/Apply/?] <Restore>: R\r\n\
+Enter a dimension style name, [?] or <select dimension>: 25\r\n\
+Command: -INSERT\r\n\
+Enter block name or [?]: 100\r\n\
+Specify insertion point or [Basepoint/Scale/X/Y/Z/Rotate]: 10,20\r\n\
+Command:\r\n";
+    let process = parse_and_reconstruct(log, None);
+
+    assert!(process.steps.iter().any(|s| matches!(
+        &s.operation,
+        TypedOperation::Layer {
+            target_layer: Some(name),
+            ..
+        } if name == "0"
+    )));
+    assert!(process.steps.iter().any(|s| matches!(
+        &s.operation,
+        TypedOperation::Text {
+            text_value: Some(txt),
+            ..
+        } if txt == "123"
+    )));
+    assert!(process.steps.iter().any(|s| matches!(
+        &s.operation,
+        TypedOperation::Dimension {
+            text_override: Some(ov),
+            ..
+        } if ov == "99"
+    )));
+    assert!(process.steps.iter().any(|s| matches!(
+        &s.operation,
+        TypedOperation::DimStyle {
+            style_name: Some(st),
+            ..
+        } if st == "25"
+    )));
+    assert!(process.steps.iter().any(|s| matches!(
+        &s.operation,
+        TypedOperation::Insert {
+            block_name: Some(bn),
+            ..
+        } if bn == "100"
+    )));
+}
+
+#[test]
+fn arc_3pt_correlation_rejects_complementary_sweep_and_missing_endpoints() {
+    let log = "\
+Command: ARC\r\n\
+Specify start point of arc: 10,0\r\n\
+Specify second point of arc: 0,10\r\n\
+Specify end point of arc: -10,0\r\n\
+Command:\r\n";
+
+    let mut wrong_scene = GeometrySceneDto::empty("synthetic", None);
+    // Complementary lower semicircle (180 -> 360 deg).
+    wrong_scene.entities.push(EntitySummaryDto {
+        handle: Some("A_LOW".to_owned()),
+        entity_type: "ARC".to_owned(),
+        layer: "0".to_owned(),
+        origin: ValueOrigin::DxfStored,
+        bbox_2d: None,
+        center: Some(Point2Dto { x: 0.0, y: 0.0 }),
+        start: Some(Point2Dto { x: -10.0, y: 0.0 }),
+        end: Some(Point2Dto { x: 10.0, y: 0.0 }),
+        radius: Some(10.0),
+        length: None,
+        area: None,
+        text_value: None,
+        block_name: None,
+        closed: None,
+        vertices: None,
+        hatch_pattern: None,
+        hatch_scale: None,
+        hatch_angle_deg: None,
+        hatch_solid: None,
+        hatch_paths: None,
+        dimension_type: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: Some(EntityGeometryDetailDto::ArcAngles {
+            start_deg: 180.0,
+            end_deg: 360.0,
+            ccw: true,
+        }),
+    });
+    // Arc with missing start/end must also not match.
+    wrong_scene.entities.push(EntitySummaryDto {
+        handle: Some("A_NOEP".to_owned()),
+        entity_type: "ARC".to_owned(),
+        layer: "0".to_owned(),
+        origin: ValueOrigin::DxfStored,
+        bbox_2d: None,
+        center: Some(Point2Dto { x: 0.0, y: 0.0 }),
+        start: None,
+        end: None,
+        radius: Some(10.0),
+        length: None,
+        area: None,
+        text_value: None,
+        block_name: None,
+        closed: None,
+        vertices: None,
+        hatch_pattern: None,
+        hatch_scale: None,
+        hatch_angle_deg: None,
+        hatch_solid: None,
+        hatch_paths: None,
+        dimension_type: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: Some(EntityGeometryDetailDto::ArcAngles {
+            start_deg: 0.0,
+            end_deg: 180.0,
+            ccw: true,
+        }),
+    });
+
+    let wrong = parse_and_reconstruct(log, Some(&wrong_scene));
+    assert_eq!(wrong.steps[0].match_status, StepMatchStatus::Unmatched);
+
+    // Matching upper semicircle (0 -> 180 deg) confirms cleanly.
+    let mut good_scene = GeometrySceneDto::empty("synthetic", None);
+    good_scene.entities.push(EntitySummaryDto {
+        handle: Some("A_UP".to_owned()),
+        entity_type: "ARC".to_owned(),
+        layer: "0".to_owned(),
+        origin: ValueOrigin::DxfStored,
+        bbox_2d: None,
+        center: Some(Point2Dto { x: 0.0, y: 0.0 }),
+        start: Some(Point2Dto { x: 10.0, y: 0.0 }),
+        end: Some(Point2Dto { x: -10.0, y: 0.0 }),
+        radius: Some(10.0),
+        length: None,
+        area: None,
+        text_value: None,
+        block_name: None,
+        closed: None,
+        vertices: None,
+        hatch_pattern: None,
+        hatch_scale: None,
+        hatch_angle_deg: None,
+        hatch_solid: None,
+        hatch_paths: None,
+        dimension_type: None,
+        color_aci: None,
+        true_color: None,
+        linetype: None,
+        lineweight: None,
+        extrusion: None,
+        detail: Some(EntityGeometryDetailDto::ArcAngles {
+            start_deg: 0.0,
+            end_deg: 180.0,
+            ccw: true,
+        }),
+    });
+    let good = parse_and_reconstruct(log, Some(&good_scene));
+    assert_eq!(good.steps[0].match_status, StepMatchStatus::Confirmed);
+    assert_eq!(
+        good.steps[0].geometry_matches[0].entity_handle.as_deref(),
+        Some("A_UP")
+    );
+}
+
+#[test]
+fn relative_only_entities_without_anchor_are_unverified() {
+    let scene = GeometrySceneDto::empty("synthetic", None);
+    let log = "\
+Command: LINE\r\n\
+Specify first point: @10,0\r\n\
+Specify next point: @0,10\r\n\
+Command: PLINE\r\n\
+Specify start point: @10,0\r\n\
+Specify next point: @0,10\r\n\
+Command: RECTANG\r\n\
+Specify first corner point: @10,0\r\n\
+Specify other corner point: @20,10\r\n\
+Command: ARC\r\n\
+Specify start point of arc: @10,0\r\n\
+Specify second point of arc: @0,10\r\n\
+Specify end point of arc: @-10,0\r\n\
+Command: -INSERT\r\n\
+Enter block name or [?]: BOLT\r\n\
+Specify insertion point: @10,0\r\n\
+Command:\r\n";
+    let process = parse_and_reconstruct(log, Some(&scene));
+    assert_eq!(process.steps.len(), 5);
+    for step in &process.steps {
+        assert_eq!(
+            step.match_status,
+            StepMatchStatus::Unverified,
+            "relative-only step {} must be Unverified, not {:?}",
+            step.step_id,
+            step.match_status
+        );
+    }
 }

@@ -176,10 +176,10 @@ pub(super) fn extract_chamfer(
 
     for entry in &block.inputs {
         let prompt = owning_prompt_lower(entry, records);
-        if prompt.contains("angle") {
-            angle_mode = true;
-        } else if prompt.contains("chamfer distance") {
+        if prompt.contains("chamfer length") || prompt.contains("chamfer distance") {
             angle_mode = false;
+        } else if prompt.contains("chamfer angle") {
+            angle_mode = true;
         }
         match &entry.input {
             ParsedInput::OptionKeyword { matched_option, .. } => {
@@ -203,13 +203,14 @@ pub(super) fn extract_chamfer(
         }
     }
 
-    let summary = if !distances.is_empty() {
-        let ds: Vec<&str> = distances.iter().map(|d| d.raw.as_str()).collect();
-        format!("CHAMFER with distance(s) {}", ds.join(", "))
-    } else if let Some(a) = &angle_deg {
-        format!("CHAMFER with angle {} deg", a.raw)
-    } else {
-        "CHAMFER using active settings".to_owned()
+    let summary = match (distances.as_slice(), &angle_deg) {
+        ([len], Some(a)) => format!("CHAMFER with length {} and angle {} deg", len.raw, a.raw),
+        (ds, _) if !ds.is_empty() => {
+            let raw: Vec<&str> = ds.iter().map(|d| d.raw.as_str()).collect();
+            format!("CHAMFER with distance(s) {}", raw.join(", "))
+        }
+        ([], Some(a)) => format!("CHAMFER with angle {} deg", a.raw),
+        _ => "CHAMFER using active settings".to_owned(),
     };
     ExtractedCommand {
         operation: TypedOperation::Chamfer {
@@ -415,18 +416,25 @@ pub(super) fn extract_rotate(block: &CommandBlockDto, epistemic: EpistemicTag) -
 pub(super) fn extract_undo_or_redo(cmd: &str, block: &CommandBlockDto) -> ExtractedCommand {
     let mut count = None;
     let mut options = Vec::new();
+    let mut saw_non_empty_input = false;
 
     for entry in &block.inputs {
         match &entry.input {
-            ParsedInput::Number { value, .. }
-                if value.is_finite() && *value >= 1.0 && *value <= f64::from(u32::MAX) =>
-            {
-                let rounded = value.round();
-                if (value - rounded).abs() <= 1e-9 {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    {
-                        count = Some(rounded as u32);
+            ParsedInput::Number { value, .. } => {
+                saw_non_empty_input = true;
+                if value.is_finite() && *value >= 1.0 && *value <= f64::from(u32::MAX) {
+                    let rounded = value.round();
+                    if (value - rounded).abs() <= 1e-9 {
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        {
+                            count = Some(rounded as u32);
+                        }
                     }
+                }
+            }
+            ParsedInput::FreeText { raw } => {
+                if !raw.trim().is_empty() {
+                    saw_non_empty_input = true;
                 }
             }
             ParsedInput::OptionKeyword { matched_option, .. } => {
@@ -436,7 +444,11 @@ pub(super) fn extract_undo_or_redo(cmd: &str, block: &CommandBlockDto) -> Extrac
         }
     }
 
-    if count.is_none() && options.is_empty() && (cmd == "UNDO" || cmd == "REDO") {
+    if !saw_non_empty_input
+        && count.is_none()
+        && options.is_empty()
+        && (cmd == "UNDO" || cmd == "REDO")
+    {
         count = Some(1);
     }
 

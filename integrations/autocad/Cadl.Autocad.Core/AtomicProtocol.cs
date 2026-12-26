@@ -9,11 +9,17 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace Cadl.Autocad.Core;
 
 public static class AtomicProtocol
 {
+    private static readonly char[] ExponentChars = ['e', 'E'];
+    private static readonly Regex JobIdRegex = new(
+        "\"job_id\"\\s*:\\s*\"([^\"\\\\]+)\"",
+        RegexOptions.CultureInvariant);
+
     public const string JobReadyFile = "job.ready.json";
     public const string JobClaimedFile = "job.claimed.json";
     public const string JobCancelledFile = "job.cancelled.json";
@@ -158,7 +164,70 @@ public static class AtomicProtocol
             sb.Append(((long)d).ToString(CultureInfo.InvariantCulture));
             return;
         }
-        sb.Append(d.ToString("R", CultureInfo.InvariantCulture));
+        sb.Append(FormatCanonicalDecimal(d));
+    }
+
+    /// <summary>
+    /// Formats a finite double in fixed decimal notation without scientific exponents.
+    /// </summary>
+    public static string FormatCanonicalDecimal(double d)
+    {
+        // Matches Rust f64::to_string() fixed decimal format for cross-language state_sha256 parity.
+        if (d == 0.0)
+        {
+            return "0";
+        }
+        string raw = d.ToString("R", CultureInfo.InvariantCulture);
+        int expIdx = raw.IndexOfAny(ExponentChars);
+        if (expIdx < 0)
+        {
+            return raw;
+        }
+        bool negative = raw[0] == '-';
+        int mantStart = negative ? 1 : 0;
+        string mantissa = raw[mantStart..expIdx];
+        int exp = int.Parse(raw[(expIdx + 1)..], CultureInfo.InvariantCulture);
+        int dotIdx = mantissa.IndexOf('.');
+        string digits;
+        int intDigits;
+        if (dotIdx < 0)
+        {
+            digits = mantissa;
+            intDigits = mantissa.Length;
+        }
+        else
+        {
+            digits = mantissa[..dotIdx] + mantissa[(dotIdx + 1)..];
+            intDigits = dotIdx;
+        }
+        int decPos = intDigits + exp;
+        var sb = new StringBuilder(Math.Max(digits.Length, Math.Abs(decPos)) + 4);
+        if (negative)
+        {
+            sb.Append('-');
+        }
+        if (decPos <= 0)
+        {
+            sb.Append("0.");
+            sb.Append('0', -decPos);
+            sb.Append(digits.TrimEnd('0'));
+        }
+        else if (decPos >= digits.Length)
+        {
+            sb.Append(digits);
+            sb.Append('0', decPos - digits.Length);
+        }
+        else
+        {
+            sb.Append(digits, 0, decPos);
+            string frac = digits[decPos..].TrimEnd('0');
+            if (frac.Length > 0)
+            {
+                sb.Append('.');
+                sb.Append(frac);
+            }
+        }
+        return sb.ToString();
     }
 
     private static void WriteCanonicalString(string s, StringBuilder sb)
@@ -198,17 +267,21 @@ public static class AtomicProtocol
         fs.Flush(flushToDisk: true);
     }
 
-    public static void AppendJsonLineSynced(string path, object record)
+    public static void AppendJsonLine(string path, object record, bool flushToDisk = false)
     {
         string line = JsonSerializer.Serialize(record, JsonOptions) + "\n";
         byte[] bytes = Encoding.UTF8.GetBytes(line);
         using var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
         fs.Write(bytes, 0, bytes.Length);
-        fs.Flush(flushToDisk: true);
+        fs.Flush(flushToDisk);
     }
 
-    public static HeadlessJobDto ClaimJob(string jobDir)
+    public static void AppendJsonLineSynced(string path, object record) =>
+        AppendJsonLine(path, record, flushToDisk: true);
+
+    public static HeadlessJobDto ClaimJob(string jobDir, out string? recoveredJobId)
     {
+        recoveredJobId = null;
         string lockPath = Path.Combine(jobDir, TransitionLockFile);
         FileStream? lockStream = new(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try
@@ -229,10 +302,28 @@ public static class AtomicProtocol
                 throw new FileNotFoundException("job.ready.json not found.", ready);
             }
 
+            string json = File.ReadAllText(ready, Encoding.UTF8);
+            HeadlessJobDto? dto;
+            try
+            {
+                dto = JsonSerializer.Deserialize<HeadlessJobDto>(json, JsonOptions);
+            }
+            catch (JsonException ex)
+            {
+                recoveredJobId = TryExtractJobId(json);
+                if (recoveredJobId is not null)
+                {
+                    File.Move(ready, claimed, overwrite: false);
+                }
+                throw new InvalidDataException($"Malformed job.ready.json: {ex.Message}", ex);
+            }
+            if (dto is null)
+            {
+                throw new InvalidDataException("Failed to deserialize job.ready.json.");
+            }
             File.Move(ready, claimed, overwrite: false);
-            string json = File.ReadAllText(claimed, Encoding.UTF8);
-            return JsonSerializer.Deserialize<HeadlessJobDto>(json, JsonOptions)
-                ?? throw new InvalidDataException("Failed to deserialize job.claimed.json.");
+            recoveredJobId = string.IsNullOrWhiteSpace(dto.JobId) ? null : dto.JobId;
+            return dto;
         }
         finally
         {
@@ -240,6 +331,17 @@ public static class AtomicProtocol
             lockStream = null;
             try { File.Delete(lockPath); } catch (IOException) { }
         }
+    }
+
+    private static string? TryExtractJobId(string json)
+    {
+        Match m = JobIdRegex.Match(json);
+        if (!m.Success)
+        {
+            return null;
+        }
+        string id = m.Groups[1].Value;
+        return string.IsNullOrWhiteSpace(id) ? null : id;
     }
 
     public static void WriteReceipt(string jobDir, JobReceiptDto receipt)

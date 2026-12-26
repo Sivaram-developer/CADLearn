@@ -15,6 +15,15 @@ namespace Cadl.Autocad.Core;
 
 public sealed class HeadlessJobRunner
 {
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    private static readonly char[] InvalidFileNameChars = Path.GetInvalidFileNameChars();
+
     [CommandMethod("CADL_RUN_JOB", CommandFlags.Session)]
     public void RunJob()
     {
@@ -25,6 +34,7 @@ public sealed class HeadlessJobRunner
         }
 
         HeadlessJobDto? job = null;
+        string? recoveredJobId = null;
         string workerDllPath = Assembly.GetExecutingAssembly().Location;
         string workerSha = File.Exists(workerDllPath)
             ? AtomicProtocol.Sha256FileHex(workerDllPath)
@@ -32,7 +42,20 @@ public sealed class HeadlessJobRunner
 
         try
         {
-            job = AtomicProtocol.ClaimJob(jobDir);
+            job = AtomicProtocol.ClaimJob(jobDir, out recoveredJobId);
+            if (!string.Equals(job.Schema, CadlContracts.BridgeJobSchemaId, StringComparison.Ordinal))
+            {
+                throw new InvalidDataException(
+                    $"Unsupported job schema '{job.Schema}'; expected '{CadlContracts.BridgeJobSchemaId}'.");
+            }
+            if (job.SchemaVersion?.StartsWith("1.", StringComparison.Ordinal) != true)
+            {
+                throw new InvalidDataException(
+                    $"Unsupported job schema_version '{job.SchemaVersion}'; expected '1.x'.");
+            }
+            string safeWorkingCopy = ValidateSafeFileName(job.WorkingCopyFile, "working_copy_file");
+            string safeOutputFile = ValidateSafeFileName(job.OutputFileName, "output_file_name");
+
             string acadVersion = Application.GetSystemVariable("ACADVER")?.ToString() ?? "unknown";
 
             if (!string.Equals(job.ExpectedHostClr, CadlContracts.CurrentHostClr, StringComparison.Ordinal))
@@ -46,7 +69,7 @@ public sealed class HeadlessJobRunner
                     $"Worker DLL SHA-256 mismatch: expected '{job.WorkerDllSha256}', actual '{workerSha}'.");
             }
 
-            string workingCopyPath = Path.Combine(jobDir, job.WorkingCopyFile);
+            string workingCopyPath = Path.Combine(jobDir, safeWorkingCopy);
             string inputSha = AtomicProtocol.Sha256FileHex(workingCopyPath);
             if (!string.Equals(job.InputDrawingSha256, inputSha, StringComparison.OrdinalIgnoreCase))
             {
@@ -56,7 +79,7 @@ public sealed class HeadlessJobRunner
 
             Document doc = Application.DocumentManager.MdiActiveDocument
                 ?? throw new InvalidOperationException("No active document inside accoreconsole.exe.");
-            string outputPath = Path.Combine(jobDir, job.OutputFileName);
+            string outputPath = Path.Combine(jobDir, safeOutputFile);
             string? stepDeltasFile = null;
             List<string> diagnostics = [];
 
@@ -146,7 +169,7 @@ public sealed class HeadlessJobRunner
                 WorkerDllSha256 = workerSha,
                 InputDrawingSha256 = inputSha,
                 Dbmod = finalDbmod,
-                OutputFileName = job.OutputFileName,
+                OutputFileName = safeOutputFile,
                 OutputSha256 = outputSha,
                 StepDeltasFile = stepDeltasFile,
                 Diagnostics = diagnostics,
@@ -154,9 +177,13 @@ public sealed class HeadlessJobRunner
         }
         catch (System.Exception ex)
         {
-            Application.DocumentManager.MdiActiveDocument?.Editor
-                .WriteMessage($"\n[CADL_ERROR] {ex.GetType().Name}: {ex.Message}\n");
-            if (job is null)
+            string message = $"\n[CADL_ERROR] {ex.GetType().Name}: {ex.Message}\n";
+            Application.DocumentManager.MdiActiveDocument?.Editor.WriteMessage(message);
+            Console.Error.WriteLine(message.Trim());
+            string? failureJobId = job is not null && !string.IsNullOrWhiteSpace(job.JobId)
+                ? job.JobId
+                : recoveredJobId;
+            if (string.IsNullOrWhiteSpace(failureJobId))
             {
                 return;
             }
@@ -164,12 +191,12 @@ public sealed class HeadlessJobRunner
             {
                 AtomicProtocol.WriteReceipt(jobDir, new JobReceiptDto
                 {
-                    JobId = job.JobId,
+                    JobId = failureJobId,
                     Status = "failed",
                     HostClr = CadlContracts.CurrentHostClr,
                     AutocadVersion = Application.GetSystemVariable("ACADVER")?.ToString() ?? "unknown",
                     WorkerDllSha256 = workerSha,
-                    InputDrawingSha256 = job.InputDrawingSha256,
+                    InputDrawingSha256 = job?.InputDrawingSha256 ?? string.Empty,
                     Dbmod = Convert.ToInt32(Application.GetSystemVariable("DBMOD") ?? 0),
                     StepDeltasFile = File.Exists(Path.Combine(jobDir, "step_deltas.jsonl"))
                         ? "step_deltas.jsonl"
@@ -183,9 +210,31 @@ public sealed class HeadlessJobRunner
             }
             catch (System.Exception recEx)
             {
-                Application.DocumentManager.MdiActiveDocument?.Editor
-                    .WriteMessage($"\n[CADL_RECEIPT_ERROR] {recEx.GetType().Name}: {recEx.Message}\n");
+                string recMsg = $"\n[CADL_RECEIPT_ERROR] {recEx.GetType().Name}: {recEx.Message}\n";
+                Application.DocumentManager.MdiActiveDocument?.Editor.WriteMessage(recMsg);
+                Console.Error.WriteLine(recMsg.Trim());
             }
         }
+    }
+
+    private static string ValidateSafeFileName(string? name, string fieldName)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new InvalidDataException($"Job field '{fieldName}' must be a non-empty file name.");
+        }
+        if (name.Contains('/') || name.Contains('\\') || name.Contains(':') || name.Contains("..")
+            || name.EndsWith('.') || name.EndsWith(' ')
+            || name.IndexOfAny(InvalidFileNameChars) >= 0)
+        {
+            throw new InvalidDataException($"Job field '{fieldName}' contains disallowed path characters: '{name}'.");
+        }
+        int dot = name.IndexOf('.');
+        string stem = dot >= 0 ? name[..dot] : name;
+        if (ReservedDeviceNames.Contains(stem))
+        {
+            throw new InvalidDataException($"Job field '{fieldName}' uses a reserved Windows device name: '{name}'.");
+        }
+        return name;
     }
 }

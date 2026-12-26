@@ -464,8 +464,9 @@ fn execution_tools_enforce_intent_allowlist_idempotency_cancel_timeout_and_epist
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create dir");
     let ws = dir.join("jobs");
+    fs::create_dir_all(&ws).expect("create jobs dir");
     let (accore, dll) = setup_fake_runtime(&dir);
-    let src_dxf = dir.join("source.dxf");
+    let src_dxf = ws.join("source.dxf");
     fs::write(&src_dxf, b"0\nEOF\n").expect("write source dxf");
     let src_sha = sha256_hex(b"0\nEOF\n");
 
@@ -834,6 +835,101 @@ fn execution_tools_enforce_intent_allowlist_idempotency_cancel_timeout_and_epist
     );
     assert!(t_res.is_error);
     assert_eq!(parse_tool_json(&t_res)["error"]["code"], "BRIDGE_TIMEOUT");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn default_config_disables_execution_and_blocks_capability_probing_and_workspace_escapes() {
+    let default_cfg = McpRuntimeConfig::default();
+    assert!(default_cfg.execution_disabled);
+
+    let dir = env::temp_dir().join(format!("cadl_mcp_sec_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let ws = dir.join("ws");
+    let outside = dir.join("outside");
+    fs::create_dir_all(&ws).expect("create ws");
+    fs::create_dir_all(&outside).expect("create outside");
+    let (accore, dll) = setup_fake_runtime(&outside);
+    let outside_dxf = outside.join("secret.dxf");
+    fs::write(&outside_dxf, b"0\nEOF\n").expect("write outside dxf");
+
+    // 1. execution_disabled: true refuses caller-supplied probing in cadl_execution_capabilities.
+    let disabled_svc = McpService::new(
+        McpRuntimeConfig::default(),
+        MockExecutor::new(MockBehavior::CompleteJob),
+    );
+    let probe_disabled = disabled_svc.call_tool(
+        "cadl_execution_capabilities",
+        json!({ "accore_path": accore, "worker_dll_path": dll }),
+    );
+    assert!(probe_disabled.is_error);
+    assert_eq!(
+        parse_tool_json(&probe_disabled)["error"]["code"],
+        "EXECUTION_DISABLED"
+    );
+
+    // 2. Pinned runtime paths forbid probing alternate caller-supplied paths even when enabled.
+    let pinned_svc = McpService::new(
+        McpRuntimeConfig {
+            default_workspace_root: Some(ws.clone()),
+            default_accore_path: Some(accore.clone()),
+            default_worker_dll_path: Some(dll.clone()),
+            execution_disabled: false,
+        },
+        MockExecutor::new(MockBehavior::CompleteJob),
+    );
+    let probe_override = pinned_svc.call_tool(
+        "cadl_execution_capabilities",
+        json!({ "accore_path": "C:\\other\\accoreconsole.exe" }),
+    );
+    assert!(probe_override.is_error);
+    assert_eq!(
+        parse_tool_json(&probe_override)["error"]["code"],
+        "EXECUTION_PATH_OVERRIDE_FORBIDDEN"
+    );
+
+    // 3. Workspace confinement rejects traversal, absolute outside paths, UNC paths, and NUL.
+    for bad_path in [
+        "../outside/secret.dxf".to_owned(),
+        outside_dxf.display().to_string(),
+        r"\\server\share\evil.dxf".to_owned(),
+        "valid\0.dxf".to_owned(),
+    ] {
+        let res = pinned_svc.call_tool("cadl_inspect_drawing", json!({ "dxf_path": bad_path }));
+        assert!(res.is_error, "expected error for path {bad_path:?}");
+    }
+
+    // 4. Symlink escape inside workspace_root is rejected when the OS allows creating symlinks.
+    let link_path = ws.join("escape.dxf");
+    #[cfg(unix)]
+    let link_created = std::os::unix::fs::symlink(&outside_dxf, &link_path).is_ok();
+    #[cfg(windows)]
+    let link_created = std::os::windows::fs::symlink_file(&outside_dxf, &link_path).is_ok();
+    if link_created {
+        let sym_res =
+            pinned_svc.call_tool("cadl_inspect_drawing", json!({ "dxf_path": link_path }));
+        assert!(sym_res.is_error);
+        assert_eq!(
+            parse_tool_json(&sym_res)["error"]["code"],
+            "PATH_OUTSIDE_WORKSPACE"
+        );
+    }
+
+    // 5. Oversized stdio line yields a JSON-RPC error frame without aborting subsequent requests.
+    let mut input = vec![b'x'; cadl_mcp::transport::MAX_LINE_BYTES + 16];
+    input.push(b'\n');
+    input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n");
+    let mut output = Vec::new();
+    serve_reader_writer(&disabled_svc, Cursor::new(input), &mut output).expect("serve oversized");
+    let lines: Vec<Value> = String::from_utf8(output)
+        .expect("utf8")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid resp json"))
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["error"]["code"], -32600);
+    assert_eq!(lines[1]["id"], 7);
 
     let _ = fs::remove_dir_all(&dir);
 }

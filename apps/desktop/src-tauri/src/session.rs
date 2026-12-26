@@ -20,13 +20,15 @@ use cadl_docgen::{
     MarkdownOptions, StepAttachmentDto, SvgOptions, TEMPLATE_SCHEMA_ID, build_lesson,
     is_safe_image_data_url, render_html, render_markdown, render_scene_svg,
 };
-use cadl_ingest::{IngestOptions, ingest_dxf_file, ingest_log_file};
+use cadl_ingest::{IngestOptions, ingest_dxf_file, ingest_log_file, write_atomic};
 use cadl_knowledge::{
     KnowledgeBaseDto, apply_feedback_to_kb, canonical_json_pretty, compile_knowledge_base,
     load_exercises_from_dir, read_feedback_ledger, read_knowledge_base,
 };
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingested_log};
-use cadl_planner::{ConstructionPlanSetDto, PlanOptions, plan_construction};
+use cadl_planner::{
+    ConstructionPlanSetDto, PlanOptions, default_guide_title_and_subtitle, plan_construction,
+};
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
 use cadl_trace::{
     EntityDeltaDto, TraceEventEnvelopeDto, TraceEventPayloadDto, TraceSessionManifestDto,
@@ -361,18 +363,12 @@ pub fn build_lesson_from_plan(
     title: Option<String>,
 ) -> LessonDto {
     let process = plan_set.to_reconstructed_process(plan_id);
-    let default_title = scene
-        .source
-        .as_ref()
-        .map(|s| format!("Synthetic construction guide: {}", s.file_name));
+    let (resolved_title, resolved_subtitle) = default_guide_title_and_subtitle(scene, title);
     build_lesson(
         &process,
         &LessonBuildOptions {
-            title: title.or(default_title),
-            subtitle: Some(
-                "Deterministic reverse-construction guide grounded in geometry and knowledge base (not claimed historical)."
-                    .to_owned(),
-            ),
+            title: Some(resolved_title),
+            subtitle: Some(resolved_subtitle),
         },
     )
 }
@@ -462,6 +458,7 @@ pub fn serialize_kb_canonical(kb: &KnowledgeBaseDto) -> Result<String, String> {
 pub fn load_trace_session(
     trace_path: &Path,
     at_seq: Option<u64>,
+    include_events: bool,
 ) -> Result<DesktopTracePayload, String> {
     let events = read_trace_jsonl(trace_path).map_err(|e| e.to_string())?;
     let mut manifest = None;
@@ -489,7 +486,11 @@ pub fn load_trace_session(
     let scene_svg = render_scene_svg(&scene, &SvgOptions::default());
     let feature_graph = FeatureGraphExtractor::default().extract(&scene);
     let defects = DefectDetector::default().detect(&scene);
-    let event_rows = events.iter().map(summarize_trace_event).collect();
+    let event_rows = if include_events {
+        events.iter().map(summarize_trace_event).collect()
+    } else {
+        Vec::new()
+    };
 
     Ok(DesktopTracePayload {
         trace_path: trace_path.to_string_lossy().into_owned(),
@@ -781,16 +782,13 @@ pub fn load_prefs_file(path: &Path) -> DesktopPrefs {
 
 /// Saves [`DesktopPrefs`] atomically into `path`, creating parent directories if needed.
 pub fn save_prefs_file(path: &Path, prefs: &DesktopPrefs) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create config dir '{}': {e}", parent.display()))?;
-    }
     let mut clean = prefs.clone();
     clean.pane_left_w = clean.pane_left_w.clamp(220, 420);
     clean.pane_right_w = clean.pane_right_w.clamp(300, 640);
     let json = serde_json::to_string_pretty(&clean)
         .map_err(|e| format!("failed to serialize prefs: {e}"))?;
-    fs::write(path, json).map_err(|e| format!("failed to write '{}': {e}", path.display()))
+    write_atomic(path, json.as_bytes())
+        .map_err(|e| format!("failed to write '{}': {e}", path.display()))
 }
 
 /// Opens and validates a saved editable Lesson IR JSON file (`cadl.docgen.lesson`).
@@ -1099,10 +1097,14 @@ mod tests {
         )
         .expect("write trace");
 
-        let traced = load_trace_session(&trace_path, None).expect("replay trace");
+        let traced = load_trace_session(&trace_path, None, true).expect("replay trace");
         assert_eq!(traced.total_events, 2);
         assert_eq!(traced.timeline.completed_command_count, 1);
         assert_eq!(traced.events.len(), 2);
+
+        let traced_scrub = load_trace_session(&trace_path, Some(0), false).expect("scrub trace");
+        assert_eq!(traced_scrub.total_events, 2);
+        assert!(traced_scrub.events.is_empty());
 
         let kb = build_kb_dir(&tmp.join("exercises"), None).expect("build kb");
         assert_eq!(kb.source_exercise_ids, vec!["t1_01_demo".to_owned()]);

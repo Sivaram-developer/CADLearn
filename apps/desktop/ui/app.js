@@ -44,12 +44,9 @@ const state = {
   // Live trace state
   tracePayload: null,
   traceAtSeq: null,
-  // Host bridge state
-  bridgeQual: null,
   // Shared inspector & viewport state
   rightTab: "svg",
   analysisTab: "relations",
-  previewMode: "html",
   svgViewBox: null,
   highlightedHandles: new Set(),
   ambiguousHandles: new Set(),
@@ -213,7 +210,6 @@ const el = {
   rawLogViewer: document.getElementById("raw-log-viewer"),
   htmlPreviewFrame: document.getElementById("html-preview-frame"),
   mdPreviewPre: document.getElementById("md-preview-pre"),
-  printSheet: document.getElementById("print-sheet"),
   // Timeline
   timelineBar: document.getElementById("timeline-bar"),
   btnTlPrev: document.getElementById("btn-tl-prev"),
@@ -237,14 +233,8 @@ function setStatus(message, tone = "") {
   el.statusBar.className = tone ? `status-bar ${tone}` : "status-bar";
 }
 
-function activeDirty() {
-  if (state.mode === "plan") return state.planDirty;
-  if (state.mode === "log") return state.dirty;
-  return state.dirty || state.planDirty;
-}
-
 function syncDirtyBadge() {
-  el.dirtyIndicator.classList.toggle("hidden", !activeDirty());
+  el.dirtyIndicator.classList.toggle("hidden", !(state.dirty || state.planDirty));
 }
 
 function setDirty(flag) {
@@ -621,6 +611,7 @@ async function loadSamplePlan(sample = "s01") {
 async function selectCandidatePlan(planId) {
   const p = state.planPayload;
   if (!p || p.plan_set.selected_plan_id === planId && state.planSelectedId === planId) return;
+  if (!(await confirmDiscardIfDirty("switching candidate plans", state.planDirty))) return;
   try {
     const lesson = await invoke("select_plan_lesson_cmd", {
       planSet: p.plan_set,
@@ -1552,13 +1543,31 @@ function renderKbView() {
 
 /* ---------------- Mode 4: Live trace ---------------- */
 
-async function loadTrace(path, atSeq = null) {
+let traceReqId = 0;
+
+async function loadTrace(path, atSeq = null, { includeEvents = null } = {}) {
+  const reqId = ++traceReqId;
+  const sameTrace = Boolean(
+    state.tracePayload &&
+    state.tracePayload.trace_path === path &&
+    Array.isArray(state.tracePayload.events) &&
+    state.tracePayload.events.length > 0
+  );
+  const fetchEvents = includeEvents ?? !(atSeq !== null && sameTrace);
   setStatus(`Replaying trace: ${baseName(path)}${atSeq !== null ? ` through seq ${atSeq}` : ""}`);
   try {
-    const payload = await invoke("load_trace_cmd", { tracePath: path, atSeq });
+    const payload = await invoke("load_trace_cmd", {
+      tracePath: path,
+      atSeq,
+      includeEvents: fetchEvents,
+    });
+    if (reqId !== traceReqId) return false;
+    if (!fetchEvents && sameTrace && state.tracePayload) {
+      payload.events = state.tracePayload.events;
+    }
     state.tracePayload = payload;
-    state.traceAtSeq = atSeq;
-    renderTraceView();
+    state.traceAtSeq = atSeq !== null ? atSeq : (payload.max_seq ?? null);
+    renderTraceView({ reuseRows: !fetchEvents });
     if (state.mode === "trace") {
       renderInspectorForActiveMode();
       renderTimelineBar();
@@ -1568,21 +1577,24 @@ async function loadTrace(path, atSeq = null) {
       `Replayed ${payload.timeline.event_count}/${payload.total_events} events · ${payload.timeline.entities ? Object.keys(payload.timeline.entities).length : 0} entities`,
       payload.timeline.warnings.length ? "" : "ok"
     );
+    return true;
   } catch (err) {
+    if (reqId !== traceReqId) return false;
     setStatus(`Trace replay failed: ${err}`, "error");
+    return false;
   }
 }
 
 async function handlePickTrace() {
   try {
     const path = await invoke("pick_file_cmd", { kind: "trace_jsonl" });
-    if (path) await loadTrace(path, null);
+    if (path) await loadTrace(path, null, { includeEvents: true });
   } catch (err) {
     setStatus(`File picker error: ${err}`, "error");
   }
 }
 
-function renderTraceView() {
+function renderTraceView({ reuseRows = false } = {}) {
   const tp = state.tracePayload;
   el.traceEmpty.classList.toggle("hidden", Boolean(tp));
   el.traceContent.classList.toggle("hidden", !tp);
@@ -1631,10 +1643,17 @@ function renderTraceView() {
     el.traceWarningsList.appendChild(makeEl("li", "", w));
   }
 
-  el.traceTbody.innerHTML = "";
   const cutoff = tp.at_seq !== null ? tp.at_seq : (tp.max_seq ?? Infinity);
+  if (reuseRows && el.traceTbody.rows.length === tp.events.length) {
+    el.traceTbody.querySelectorAll("tr").forEach((tr) => {
+      tr.classList.toggle("selected", Number(tr.dataset.seq) === cutoff);
+    });
+    return;
+  }
+  el.traceTbody.innerHTML = "";
   for (const ev of tp.events) {
     const tr = document.createElement("tr");
+    tr.dataset.seq = String(ev.seq);
     if (ev.seq === cutoff) tr.classList.add("selected");
     tr.append(
       makeEl("td", "col-num", String(ev.seq)),
@@ -1643,7 +1662,7 @@ function renderTraceView() {
       makeEl("td", "mono", ev.handle || "—"),
       makeEl("td", "", ev.summary)
     );
-    tr.addEventListener("click", () => loadTrace(tp.trace_path, ev.seq));
+    tr.addEventListener("click", () => loadTrace(tp.trace_path, ev.seq, { includeEvents: false }));
     el.traceTbody.appendChild(tr);
   }
 }
@@ -1659,7 +1678,6 @@ async function runBridgeQualification() {
   }
   try {
     const q = await invoke("qualify_bridge_cmd", { accorePath: accore, dllPath: dll });
-    state.bridgeQual = q;
     el.bridgeResult.classList.remove("hidden");
     el.bridgeResult.innerHTML = "";
     const head = makeEl("div", "card-head");
@@ -1683,6 +1701,43 @@ async function runBridgeQualification() {
 
 /* ---------------- Right Inspector: SVG, Analysis, Raw Log, Preview ---------------- */
 
+const BLOCKED_SVG_TAGS = new Set(["script", "style", "foreignobject", "iframe", "object", "embed"]);
+
+function parseSafeSvg(sceneSvg) {
+  const doc = new DOMParser().parseFromString(sceneSvg, "image/svg+xml");
+  if (doc.querySelector("parsererror")) return null;
+  const root = doc.documentElement;
+  if (!root || root.localName.toLowerCase() !== "svg") return null;
+
+  const toRemove = [];
+  const stack = [root];
+  while (stack.length) {
+    const node = stack.pop();
+    if (node.nodeType !== 1) continue;
+    if (node !== root && BLOCKED_SVG_TAGS.has(node.localName.toLowerCase())) {
+      toRemove.push(node);
+      continue;
+    }
+    for (const attr of Array.from(node.attributes)) {
+      const name = attr.name.toLowerCase();
+      const local = attr.localName.toLowerCase();
+      if (name.startsWith("on")) {
+        node.removeAttributeNode(attr);
+        continue;
+      }
+      if (local === "href") {
+        const cleaned = attr.value.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+        if (cleaned.startsWith("javascript:") || cleaned.startsWith("vbscript:") || cleaned.startsWith("data:")) {
+          node.removeAttributeNode(attr);
+        }
+      }
+    }
+    for (const child of node.children) stack.push(child);
+  }
+  for (const dead of toRemove) dead.remove();
+  return document.importNode(root, true);
+}
+
 function renderSvg() {
   const { scene, scene_svg } = activeDocumentBundle();
   el.svgStage.innerHTML = "";
@@ -1692,9 +1747,15 @@ function renderSvg() {
     el.svgStage.innerHTML = '<div class="muted center-msg">Load a DXF drawing, paired session, or live trace to inspect geometry</div>';
     return;
   }
+  const safeSvg = parseSafeSvg(scene_svg);
+  if (!safeSvg) {
+    el.svgInfo.textContent = "Invalid SVG";
+    el.svgStage.appendChild(makeEl("div", "muted center-msg", "Refused to render malformed SVG preview"));
+    return;
+  }
   el.svgInfo.textContent = `${scene.entities.length} entities · ${scene.layers.length} layers`;
   const wrap = makeEl("div", "svg-zoom-wrap");
-  wrap.innerHTML = scene_svg;
+  wrap.appendChild(safeSvg);
 
   const svgEl = wrap.querySelector("svg");
   if (svgEl) {
@@ -2075,8 +2136,7 @@ function renderTimelineBar() {
 function setTimelineStep(idx) {
   if (state.mode === "trace" && state.tracePayload) {
     const clamped = Math.min(state.tracePayload.max_seq ?? 0, Math.max(0, idx));
-    loadTrace(state.tracePayload.trace_path, clamped);
-    return;
+    return loadTrace(state.tracePayload.trace_path, clamped, { includeEvents: false });
   }
   const steps = getTimelineSteps();
   if (!steps.length) return;
@@ -2092,6 +2152,7 @@ function setTimelineStep(idx) {
 
 function stopPlayback() {
   state.playing = false;
+  clearTimeout(state.playTimer);
   clearInterval(state.playTimer);
   state.playTimer = null;
   el.btnTlPlay.textContent = "Play";
@@ -2102,14 +2163,25 @@ function togglePlay() {
   state.playing = true;
   el.btnTlPlay.textContent = "Pause";
   const intervalMs = Math.max(250, Math.round(900 / state.playSpeed));
-  state.playTimer = setInterval(() => {
-    if (state.mode === "trace" && state.tracePayload) {
+  if (state.mode === "trace" && state.tracePayload) {
+    const tickTrace = async () => {
+      if (!state.playing || state.mode !== "trace" || !state.tracePayload) return;
       const max = state.tracePayload.max_seq ?? 0;
-      const cur = state.traceAtSeq !== null ? state.traceAtSeq : 0;
+      const cur = state.traceAtSeq ?? max;
       if (cur >= max) { stopPlayback(); return; }
-      setTimelineStep(cur + 1);
-      return;
-    }
+      const ok = await loadTrace(state.tracePayload.trace_path, cur + 1, { includeEvents: false });
+      if (!ok || !state.playing) {
+        if (!ok) stopPlayback();
+        return;
+      }
+      const nextMax = state.tracePayload?.max_seq ?? max;
+      if ((state.traceAtSeq ?? nextMax) >= nextMax) { stopPlayback(); return; }
+      state.playTimer = setTimeout(tickTrace, intervalMs);
+    };
+    state.playTimer = setTimeout(tickTrace, intervalMs);
+    return;
+  }
+  state.playTimer = setInterval(() => {
     const list = getTimelineSteps();
     if (!list.length || state.timelineIndex >= list.length - 1) { stopPlayback(); return; }
     setTimelineStep(state.timelineIndex + 1);
@@ -2161,15 +2233,20 @@ async function runCheckpointDiff() {
   }
 }
 
+let exportReqId = 0;
+
 async function refreshExports() {
   const req = buildRenderRequest();
   if (!req) return;
+  const reqId = ++exportReqId;
   try {
     const rendered = await invoke("render_exports_cmd", { request: req });
+    if (reqId !== exportReqId) return;
     state.lastExports = rendered;
     el.htmlPreviewFrame.srcdoc = rendered.html;
     el.mdPreviewPre.textContent = rendered.markdown;
   } catch (err) {
+    if (reqId !== exportReqId) return;
     setStatus(`Preview render failed: ${err}`, "error");
   }
 }
@@ -2258,29 +2335,33 @@ async function triggerPrintPdf() {
   if (!buildRenderRequest()) return;
   await refreshExports();
   if (!state.lastExports?.html) return;
-  const doc = new DOMParser().parseFromString(state.lastExports.html, "text/html");
-  const rawCss = doc.querySelector("style")?.textContent || "";
-  const mainHtml = doc.querySelector("main")?.outerHTML || "";
-  const scopedCss = rawCss
-    .replace(/:root\s*\{[^}]*\}/g, "")
-    .replace(/@media\s+print\s*\{[\s\S]*\}/g, "")
-    .replace(/(^|\})\s*([^{}]+)\{/g, (_, brace, sel) => {
-      const s = sel.trim();
-      if (!s || s.startsWith("@")) return `${brace} ${s} {`;
-      const prefixed = s.split(",").map((part) => {
-        const p = part.trim();
-        return p === "body" || p === "*" ? `.print-sheet ${p === "body" ? ".doc" : "*"}` : `.print-sheet ${p}`;
-      }).join(", ");
-      return `${brace}\n${prefixed} {`;
-    });
-  el.printSheet.innerHTML = "";
-  const styleEl = document.createElement("style");
-  styleEl.textContent = `@media print { ${scopedCss} }`;
-  const wrap = document.createElement("div");
-  wrap.innerHTML = mainHtml;
-  el.printSheet.append(styleEl, wrap);
-  window.addEventListener("afterprint", () => { el.printSheet.innerHTML = ""; }, { once: true });
-  window.print();
+  document.getElementById("print-iframe")?.remove();
+  const frame = document.createElement("iframe");
+  frame.id = "print-iframe";
+  frame.title = "Print lesson";
+  frame.setAttribute("sandbox", "allow-modals");
+  frame.setAttribute("aria-hidden", "true");
+  frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;";
+  const cleanup = () => {
+    if (frame.isConnected) frame.remove();
+  };
+  frame.addEventListener("load", () => {
+    try {
+      frame.contentWindow?.addEventListener("afterprint", cleanup, { once: true });
+    } catch {
+      // Opaque sandboxed iframe may block event listeners; timed cleanup handles removal.
+    }
+    try {
+      frame.contentWindow?.focus();
+      frame.contentWindow?.print();
+    } catch (err) {
+      cleanup();
+      setStatus(`Print failed: ${err}`, "error");
+    }
+    setTimeout(cleanup, 60000);
+  }, { once: true });
+  frame.srcdoc = state.lastExports.html;
+  document.body.appendChild(frame);
 }
 
 async function handlePickFile(kind) {
@@ -2397,9 +2478,16 @@ function wireEvents() {
     state.manualEdits.subtitle = val;
     setDirty(true); scheduleExportRefresh();
   });
+  let searchTimer = null;
   el.inpSearch.addEventListener("input", () => {
     state.searchQuery = el.inpSearch.value;
-    renderEditor(); highlightSelectedStep(); applySearchFilter();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      renderEditor();
+      highlightSelectedStep();
+      applySearchFilter();
+    }, 120);
   });
   el.btnApplyTemplate.addEventListener("click", applyTemplateFile);
   el.btnSaveTemplate.addEventListener("click", saveTemplateFile);
@@ -2455,12 +2543,10 @@ function wireEvents() {
   const btnPrevHtml = document.getElementById("btn-prev-html");
   const btnPrevMd = document.getElementById("btn-prev-md");
   btnPrevHtml.addEventListener("click", () => {
-    state.previewMode = "html";
     btnPrevHtml.classList.add("active"); btnPrevMd.classList.remove("active");
     el.htmlPreviewFrame.classList.remove("hidden"); el.mdPreviewPre.classList.add("hidden");
   });
   btnPrevMd.addEventListener("click", () => {
-    state.previewMode = "md";
     btnPrevMd.classList.add("active"); btnPrevHtml.classList.remove("active");
     el.mdPreviewPre.classList.remove("hidden"); el.htmlPreviewFrame.classList.add("hidden");
   });
@@ -2480,7 +2566,7 @@ function wireEvents() {
   });
   el.btnTlNext.addEventListener("click", () => {
     stopPlayback();
-    const cur = state.mode === "trace" ? (state.traceAtSeq ?? 0) : state.timelineIndex;
+    const cur = state.mode === "trace" ? (state.traceAtSeq ?? state.tracePayload?.max_seq ?? 0) : state.timelineIndex;
     setTimelineStep(cur + 1);
   });
   el.btnTlPlay.addEventListener("click", togglePlay);
@@ -2488,7 +2574,29 @@ function wireEvents() {
     state.playSpeed = Number(el.selTlSpeed.value) || 1;
     if (state.playing) { stopPlayback(); togglePlay(); }
   });
-  el.tlScrubber.addEventListener("input", () => { stopPlayback(); setTimelineStep(Number(el.tlScrubber.value) || 0); });
+  let scrubTimer = null;
+  el.tlScrubber.addEventListener("input", () => {
+    stopPlayback();
+    const val = Number(el.tlScrubber.value) || 0;
+    if (state.mode === "trace" && state.tracePayload) {
+      clearTimeout(scrubTimer);
+      const max = state.tracePayload.max_seq ?? 0;
+      el.tlStatus.textContent = `seq ${Math.min(max, Math.max(0, val))} / ${max}`;
+      scrubTimer = setTimeout(() => {
+        scrubTimer = null;
+        setTimelineStep(val);
+      }, 120);
+    } else {
+      setTimelineStep(val);
+    }
+  });
+  el.tlScrubber.addEventListener("change", () => {
+    if (scrubTimer) {
+      clearTimeout(scrubTimer);
+      scrubTimer = null;
+      setTimelineStep(Number(el.tlScrubber.value) || 0);
+    }
+  });
   el.chkTlFiltered.addEventListener("change", () => {
     stopPlayback(); state.timelineIncludeFiltered = el.chkTlFiltered.checked;
     state.timelineIndex = 0; renderTimelineBar(); highlightSelectedStep();
@@ -2533,12 +2641,19 @@ function wireEvents() {
 
   if (tauriWindow?.getCurrentWindow) {
     const win = tauriWindow.getCurrentWindow();
+    let closeConfirmOpen = false;
     win.onCloseRequested(async (event) => {
-      if (!activeDirty()) return;
+      if (!(state.dirty || state.planDirty)) return;
       event.preventDefault();
-      if (await confirmDiscardIfDirty("closing CADLearn", true)) {
-        setDirty(false); setPlanDirty(false);
-        await win.close();
+      if (closeConfirmOpen) return;
+      closeConfirmOpen = true;
+      try {
+        if (await confirmDiscardIfDirty("closing CADLearn", true)) {
+          setDirty(false); setPlanDirty(false);
+          await win.destroy();
+        }
+      } finally {
+        closeConfirmOpen = false;
       }
     }).catch(() => {});
   }
@@ -2565,7 +2680,7 @@ function wireEvents() {
         else if (lower.endsWith(".jsonl")) jsonl = p;
         else if (lower.endsWith(".json")) json = p;
       }
-      if (jsonl) { switchMode("trace"); loadTrace(jsonl, null); return; }
+      if (jsonl) { switchMode("trace"); loadTrace(jsonl, null, { includeEvents: true }); return; }
       if (dxf && !log && state.mode === "plan") {
         loadPlanSession(dxf, json || state.planPayload?.kb_path || null);
         return;

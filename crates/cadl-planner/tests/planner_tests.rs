@@ -457,3 +457,301 @@ fn reconstruct_and_lesson_v1_1_remain_backward_compatible_with_v1_0_json() {
     let lesson: LessonDto = serde_json::from_value(legacy_lesson).expect("deserialize v1.0 lesson");
     assert!(lesson.ambiguity_notes.is_empty());
 }
+
+#[test]
+fn rejects_reversed_open_polyline_bulge_mismatch_and_missing_detail_false_positives() {
+    let make_poly_scene = |verts: Vec<VertexBulgeDto>| GeometrySceneDto {
+        schema: GEOMETRY_SCENE_SCHEMA_ID.to_owned(),
+        schema_version: GEOMETRY_SCENE_SCHEMA_VERSION.to_owned(),
+        backend: "test".to_owned(),
+        source: None,
+        acadver: None,
+        dimlfac: None,
+        units: UnitsStatusDto::Unknown {
+            reason: "test".to_owned(),
+        },
+        layers: Vec::new(),
+        entities: vec![EntitySummaryDto {
+            handle: Some("P1".to_owned()),
+            entity_type: "LWPOLYLINE".to_owned(),
+            layer: "0".to_owned(),
+            origin: ValueOrigin::DxfStored,
+            bbox_2d: None,
+            center: None,
+            start: None,
+            end: None,
+            radius: None,
+            length: None,
+            area: None,
+            text_value: None,
+            block_name: None,
+            closed: Some(false),
+            vertices: None,
+            hatch_pattern: None,
+            hatch_scale: None,
+            hatch_angle_deg: None,
+            hatch_solid: None,
+            hatch_paths: None,
+            dimension_type: None,
+            color_aci: None,
+            true_color: None,
+            linetype: None,
+            lineweight: None,
+            extrusion: None,
+            detail: Some(EntityGeometryDetailDto::Polyline {
+                vertices: verts,
+                closed: false,
+                elevation: 0.0,
+                source: "lwpolyline".to_owned(),
+            }),
+        }],
+        blocks: Vec::new(),
+        unsupported_entities: BTreeMap::new(),
+        diagnostics: Vec::new(),
+    };
+
+    // Target curves left (bulge +0.5); reversed sim with same bulge +0.5 (should be -0.5) MUST fail.
+    let target_scene = make_poly_scene(vec![
+        VertexBulgeDto {
+            x: 0.0,
+            y: 0.0,
+            bulge: 0.5,
+        },
+        VertexBulgeDto {
+            x: 10.0,
+            y: 0.0,
+            bulge: 0.0,
+        },
+    ]);
+    let sim_wrong_bulge = vec![cadl_planner::SimEntity::Polyline {
+        op_index: 0,
+        layer: "0".to_owned(),
+        vertices: vec![
+            VertexBulgeDto {
+                x: 10.0,
+                y: 0.0,
+                bulge: 0.5,
+            },
+            VertexBulgeDto {
+                x: 0.0,
+                y: 0.0,
+                bulge: 0.0,
+            },
+        ],
+        closed: false,
+    }];
+    let bad = cadl_planner::validate_plan_against_scene(&target_scene, &[], &sim_wrong_bulge, 1e-4);
+    assert!(!bad.exact_match);
+
+    let sim_matching_rev = vec![cadl_planner::SimEntity::Polyline {
+        op_index: 0,
+        layer: "0".to_owned(),
+        vertices: vec![
+            VertexBulgeDto {
+                x: 10.0,
+                y: 0.0,
+                bulge: -0.5,
+            },
+            VertexBulgeDto {
+                x: 0.0,
+                y: 0.0,
+                bulge: 0.0,
+            },
+        ],
+        closed: false,
+    }];
+    let good =
+        cadl_planner::validate_plan_against_scene(&target_scene, &[], &sim_matching_rev, 1e-4);
+    assert!(good.exact_match);
+
+    // Arc missing detail must NOT silently match.
+    let arc_no_detail = GeometrySceneDto {
+        schema: GEOMETRY_SCENE_SCHEMA_ID.to_owned(),
+        schema_version: GEOMETRY_SCENE_SCHEMA_VERSION.to_owned(),
+        backend: "test".to_owned(),
+        source: None,
+        acadver: None,
+        dimlfac: None,
+        units: UnitsStatusDto::Unknown {
+            reason: "test".to_owned(),
+        },
+        layers: Vec::new(),
+        entities: vec![EntitySummaryDto {
+            handle: Some("A1".to_owned()),
+            entity_type: "ARC".to_owned(),
+            layer: "0".to_owned(),
+            origin: ValueOrigin::DxfStored,
+            bbox_2d: None,
+            center: Some(Point2Dto { x: 0.0, y: 0.0 }),
+            start: None,
+            end: None,
+            radius: Some(10.0),
+            length: None,
+            area: None,
+            text_value: None,
+            block_name: None,
+            closed: None,
+            vertices: None,
+            hatch_pattern: None,
+            hatch_scale: None,
+            hatch_angle_deg: None,
+            hatch_solid: None,
+            hatch_paths: None,
+            dimension_type: None,
+            color_aci: None,
+            true_color: None,
+            linetype: None,
+            lineweight: None,
+            extrusion: None,
+            detail: None,
+        }],
+        blocks: Vec::new(),
+        unsupported_entities: BTreeMap::new(),
+        diagnostics: Vec::new(),
+    };
+    let sim_arc = vec![cadl_planner::SimEntity::Arc {
+        op_index: 0,
+        layer: "0".to_owned(),
+        center: Point2Dto { x: 0.0, y: 0.0 },
+        radius: 10.0,
+        start_deg: 0.0,
+        end_deg: 90.0,
+    }];
+    assert!(
+        !cadl_planner::validate_plan_against_scene(&arc_no_detail, &[], &sim_arc, 1e-4).exact_match
+    );
+}
+
+#[test]
+fn rotated_rounded_rect_is_not_folded_into_axis_aligned_rectang() {
+    let mut rotated = rounded_rect_scene(160.0, 100.0, 10.0);
+    let rad = 30.0_f64.to_radians();
+    let (s, c) = rad.sin_cos();
+    if let Some(EntityGeometryDetailDto::Polyline { vertices, .. }) =
+        &mut rotated.entities[0].detail
+    {
+        for v in vertices.iter_mut() {
+            let x = v.x * c - v.y * s;
+            let y = v.x * s + v.y * c;
+            v.x = x;
+            v.y = y;
+        }
+    }
+    let set = plan_construction(
+        &rotated,
+        &KnowledgeBaseDto::empty(),
+        &PlanOptions::default(),
+    );
+    assert!(
+        set.plans
+            .iter()
+            .all(|p| p.steps.iter().all(|st| st.command != "RECTANG"))
+    );
+    assert!(set.plans[0].validation.exact_match);
+}
+
+#[test]
+fn build_scene_signature_matches_bbox_on_circles_without_bbox_and_builds_default_titles() {
+    let circle_scene = |bbox_2d: Option<BBox2Dto>| GeometrySceneDto {
+        schema: GEOMETRY_SCENE_SCHEMA_ID.to_owned(),
+        schema_version: GEOMETRY_SCENE_SCHEMA_VERSION.to_owned(),
+        backend: "test".to_owned(),
+        source: None,
+        acadver: None,
+        dimlfac: None,
+        units: UnitsStatusDto::Unknown {
+            reason: "test".to_owned(),
+        },
+        layers: Vec::new(),
+        entities: vec![
+            EntitySummaryDto {
+                handle: Some("C1".to_owned()),
+                entity_type: "CIRCLE".to_owned(),
+                layer: "0".to_owned(),
+                origin: ValueOrigin::DxfStored,
+                bbox_2d,
+                center: Some(Point2Dto { x: 0.0, y: 0.0 }),
+                start: None,
+                end: None,
+                radius: Some(5.0),
+                length: None,
+                area: None,
+                text_value: None,
+                block_name: None,
+                closed: None,
+                vertices: None,
+                hatch_pattern: None,
+                hatch_scale: None,
+                hatch_angle_deg: None,
+                hatch_solid: None,
+                hatch_paths: None,
+                dimension_type: None,
+                color_aci: None,
+                true_color: None,
+                linetype: None,
+                lineweight: None,
+                extrusion: None,
+                detail: None,
+            },
+            EntitySummaryDto {
+                handle: Some("C2".to_owned()),
+                entity_type: "CIRCLE".to_owned(),
+                layer: "0".to_owned(),
+                origin: ValueOrigin::DxfStored,
+                bbox_2d: bbox_2d.map(|b| BBox2Dto {
+                    min_x: b.min_x + 20.0,
+                    min_y: b.min_y,
+                    max_x: b.max_x + 20.0,
+                    max_y: b.max_y,
+                }),
+                center: Some(Point2Dto { x: 20.0, y: 0.0 }),
+                start: None,
+                end: None,
+                radius: Some(5.0),
+                length: None,
+                area: None,
+                text_value: None,
+                block_name: None,
+                closed: None,
+                vertices: None,
+                hatch_pattern: None,
+                hatch_scale: None,
+                hatch_angle_deg: None,
+                hatch_solid: None,
+                hatch_paths: None,
+                dimension_type: None,
+                color_aci: None,
+                true_color: None,
+                linetype: None,
+                lineweight: None,
+                extrusion: None,
+                detail: None,
+            },
+        ],
+        blocks: Vec::new(),
+        unsupported_entities: BTreeMap::new(),
+        diagnostics: Vec::new(),
+    };
+
+    let no_bbox = circle_scene(None);
+    let with_bbox = circle_scene(Some(BBox2Dto {
+        min_x: -5.0,
+        min_y: -5.0,
+        max_x: 5.0,
+        max_y: 5.0,
+    }));
+    let sig_no_bbox = cadl_knowledge::build_scene_signature(&no_bbox, &[]);
+    let sig_with_bbox = cadl_knowledge::build_scene_signature(&with_bbox, &[]);
+    assert_eq!(sig_no_bbox.aspect_ratio_bucket, "elongated");
+    assert_eq!(sig_no_bbox, sig_with_bbox);
+
+    let (title, subtitle) = cadl_planner::default_guide_title_and_subtitle(&no_bbox, None);
+    assert_eq!(title, "Synthetic construction guide: drawing.dxf");
+    assert_eq!(
+        subtitle,
+        "Deterministic reverse-construction guide grounded in geometry and knowledge base (not claimed historical)."
+    );
+    let (custom_title, _) =
+        cadl_planner::default_guide_title_and_subtitle(&no_bbox, Some("Custom Guide".to_owned()));
+    assert_eq!(custom_title, "Custom Guide");
+}

@@ -34,6 +34,7 @@ pub use protocol::{
 };
 pub use supervisor::{
     AccoreSupervisor, JobExecutor, ProcessAccoreExecutor, RunJobRequest, generate_bootstrap_script,
+    try_generate_bootstrap_script,
 };
 
 /// Errors returned by `cadl-bridge` qualification, IPC transitions, supervision, or live reads.

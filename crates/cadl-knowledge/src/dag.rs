@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cadl_analysis::{
     EntityGeometryDetailDto, FeatureGraphExtractor, GeometricRelationDto, GeometrySceneDto,
-    Point2Dto,
 };
 use cadl_trace::{
     CanonicalEntityRecordDto, CommandPhase, EntityDeltaDto, PromptInteractionKind, SysVarValueDto,
@@ -52,6 +51,17 @@ pub struct AnalyzedExercise {
     pub input: RecordedExerciseInput,
 }
 
+#[derive(Debug)]
+enum SnapOp {
+    Upsert {
+        handle: String,
+        feats: Vec<(&'static str, [f64; 2])>,
+    },
+    Erase {
+        handle: String,
+    },
+}
+
 #[derive(Debug, Default)]
 struct CommandAccum {
     command_id: u64,
@@ -64,6 +74,7 @@ struct CommandAccum {
     erased: BTreeSet<String>,
     picks_wcs: Vec<[f64; 2]>,
     delta_anchors: Vec<[f64; 2]>,
+    snap_ops: Vec<SnapOp>,
     active_ucs: Option<UcsFrameDto>,
     sysvars_after: BTreeMap<String, SysVarValueDto>,
     has_any_delta: bool,
@@ -87,7 +98,8 @@ pub fn extract_normalized_dag(
     let mut commands: Vec<CommandAccum> = Vec::new();
     let mut open_map: BTreeMap<u64, usize> = BTreeMap::new();
     let mut active_stack: Vec<usize> = Vec::new();
-    let mut entity_snap_points: BTreeMap<String, Vec<(&'static str, [f64; 2])>> = BTreeMap::new();
+    let mut initial_snap_points: BTreeMap<String, Vec<(&'static str, [f64; 2])>> = BTreeMap::new();
+    let mut saw_any_command = false;
     let mut handle_last_owner: BTreeMap<String, usize> = BTreeMap::new();
     let mut last_ucs_setter: Option<(usize, Option<String>)> = None;
     let mut ucs_angles_observed: Vec<f64> = Vec::new();
@@ -100,6 +112,7 @@ pub fn extract_normalized_dag(
                 let norm = normalize_command_name(global_name);
                 match phase {
                     CommandPhase::WillStart => {
+                        saw_any_command = true;
                         let cid = ev.command_id.unwrap_or(ev.seq);
                         let idx = commands.len();
                         commands.push(CommandAccum {
@@ -153,23 +166,29 @@ pub fn extract_normalized_dag(
                 match delta {
                     EntityDeltaDto::Appended { handle, after }
                     | EntityDeltaDto::UnErased { handle, after } => {
-                        record_snap_features(&mut entity_snap_points, handle, after);
                         if let Some(idx) = cur_idx {
                             let cmd = &mut commands[idx];
                             cmd.created.insert(handle.clone());
                             cmd.has_any_delta = true;
                             cmd.seq_end = cmd.seq_end.max(ev.seq);
                             collect_entity_anchors(after, &mut cmd.delta_anchors);
+                            cmd.snap_ops.push(SnapOp::Upsert {
+                                handle: handle.clone(),
+                                feats: extract_snap_features(after),
+                            });
                         }
                     }
                     EntityDeltaDto::Modified { handle, after, .. } => {
-                        record_snap_features(&mut entity_snap_points, handle, after);
                         if let Some(idx) = cur_idx {
                             let cmd = &mut commands[idx];
                             cmd.modified.insert(handle.clone());
                             cmd.has_any_delta = true;
                             cmd.seq_end = cmd.seq_end.max(ev.seq);
                             collect_entity_anchors(after, &mut cmd.delta_anchors);
+                            cmd.snap_ops.push(SnapOp::Upsert {
+                                handle: handle.clone(),
+                                feats: extract_snap_features(after),
+                            });
                         }
                     }
                     EntityDeltaDto::Erased { handle, before } => {
@@ -179,6 +198,9 @@ pub fn extract_normalized_dag(
                             cmd.has_any_delta = true;
                             cmd.seq_end = cmd.seq_end.max(ev.seq);
                             collect_entity_anchors(before, &mut cmd.delta_anchors);
+                            cmd.snap_ops.push(SnapOp::Erase {
+                                handle: handle.clone(),
+                            });
                         }
                     }
                 }
@@ -214,11 +236,13 @@ pub fn extract_normalized_dag(
                 }
             }
             TraceEventPayloadDto::SceneKeyframe { entities, .. } => {
-                // Baseline entities present before any command serve as snap targets too.
-                for (h, rec) in entities {
-                    entity_snap_points
-                        .entry(h.clone())
-                        .or_insert_with(|| extract_snap_features(rec));
+                // Baseline entities present before any command serve as initial snap targets.
+                if !saw_any_command {
+                    for (h, rec) in entities {
+                        initial_snap_points
+                            .entry(h.clone())
+                            .or_insert_with(|| extract_snap_features(rec));
+                    }
                 }
             }
             _ => {}
@@ -238,18 +262,29 @@ pub fn extract_normalized_dag(
     let (frame_origin, scale_reference, aspect_ratio_bucket) =
         compute_scene_frame(&timeline.entities, frame_angle_deg);
 
-    let target_signature = build_target_signature(
+    let active_roles: Vec<OperationRole> = commands
+        .iter()
+        .filter(|c| c.outcome == CommandOutcome::Active)
+        .map(|c| classify_command_role(&c.global_command))
+        .collect();
+    let target_signature = build_target_signature_core(
         &scene,
         &fg.relations,
-        &commands,
+        &active_roles,
         &aspect_ratio_bucket,
         !ucs_angles_observed.is_empty(),
     );
 
     let snap_tol = (scale_reference * 1e-4).max(1e-6);
+    let bucket_cell = (snap_tol * 16.0).max(scale_reference * 0.02);
     let mut nodes: Vec<DagNodeDto> = Vec::with_capacity(commands.len());
     let mut edges_set: BTreeSet<DagEdgeDto> = BTreeSet::new();
     let mut entity_snap_producers: BTreeMap<String, usize> = BTreeMap::new();
+    let mut live_snap_points = initial_snap_points;
+    let mut snap_gen: BTreeMap<String, u64> = BTreeMap::new();
+    type SnapBucketEntry = (String, u64, &'static str, [f64; 2]);
+    let mut spatial_buckets: Option<BTreeMap<(i64, i64), Vec<SnapBucketEntry>>> = None;
+    let mut buckets_overflowed = false;
 
     for (idx, cmd) in commands.iter().enumerate() {
         let role = classify_command_role(&cmd.global_command);
@@ -269,24 +304,90 @@ pub fn extract_normalized_dag(
             }
         }
 
-        // SnapsToGeometry causal edges (Inferred — preserves scaffolding dependencies!).
+        // Lazily activate coarse spatial bucketing once active snap entities exceed 64.
+        if live_snap_points.len() > 64 && spatial_buckets.is_none() && !buckets_overflowed {
+            let mut built: BTreeMap<(i64, i64), Vec<SnapBucketEntry>> = BTreeMap::new();
+            let mut ok = true;
+            'build_buckets: for (h, feats) in &live_snap_points {
+                let g = snap_gen.get(h).copied().unwrap_or(0);
+                for &(feat_kind, pt) in feats {
+                    let (Some(bx), Some(by)) = (
+                        bucket_coord(pt[0], bucket_cell),
+                        bucket_coord(pt[1], bucket_cell),
+                    ) else {
+                        ok = false;
+                        break 'build_buckets;
+                    };
+                    built
+                        .entry((bx, by))
+                        .or_default()
+                        .push((h.clone(), g, feat_kind, pt));
+                }
+            }
+            if ok {
+                spatial_buckets = Some(built);
+            } else {
+                buckets_overflowed = true;
+            }
+        }
+
+        // SnapsToGeometry causal edges (Inferred — queries pre-command geometry snapshot!).
         for pick in &committed_picks {
-            for (h, feats) in &entity_snap_points {
-                if let Some(&producer) = entity_snap_producers.get(h)
-                    && producer < idx
-                {
-                    for (feat_kind, pt) in feats {
-                        if dist2(*pick, *pt) <= snap_tol {
-                            edges_set.insert(DagEdgeDto {
-                                from: producer,
-                                to: idx,
-                                kind: DagEdgeKind::SnapsToGeometry {
-                                    handle: h.clone(),
-                                    feature_kind: (*feat_kind).to_owned(),
-                                },
-                                epistemic: EpistemicClassification::Inferred,
-                            });
-                            break;
+            if let Some(ref buckets) = spatial_buckets
+                && let (Some(bx), Some(by)) = (
+                    bucket_coord(pick[0], bucket_cell),
+                    bucket_coord(pick[1], bucket_cell),
+                )
+            {
+                let mut matched_handles: BTreeSet<&str> = BTreeSet::new();
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        let Some(entries) = buckets.get(&(bx + dx, by + dy)) else {
+                            continue;
+                        };
+                        for (h, entry_gen, feat_kind, pt) in entries {
+                            if matched_handles.contains(h.as_str()) {
+                                continue;
+                            }
+                            if snap_gen.get(h.as_str()).copied().unwrap_or(0) != *entry_gen {
+                                continue;
+                            }
+                            if let Some(&producer) = entity_snap_producers.get(h.as_str())
+                                && producer < idx
+                                && dist2(*pick, *pt) <= snap_tol
+                            {
+                                edges_set.insert(DagEdgeDto {
+                                    from: producer,
+                                    to: idx,
+                                    kind: DagEdgeKind::SnapsToGeometry {
+                                        handle: h.clone(),
+                                        feature_kind: (*feat_kind).to_owned(),
+                                    },
+                                    epistemic: EpistemicClassification::Inferred,
+                                });
+                                matched_handles.insert(h.as_str());
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (h, feats) in &live_snap_points {
+                    if let Some(&producer) = entity_snap_producers.get(h)
+                        && producer < idx
+                    {
+                        for (feat_kind, pt) in feats {
+                            if dist2(*pick, *pt) <= snap_tol {
+                                edges_set.insert(DagEdgeDto {
+                                    from: producer,
+                                    to: idx,
+                                    kind: DagEdgeKind::SnapsToGeometry {
+                                        handle: h.clone(),
+                                        feature_kind: (*feat_kind).to_owned(),
+                                    },
+                                    epistemic: EpistemicClassification::Inferred,
+                                });
+                                break;
+                            }
                         }
                     }
                 }
@@ -314,13 +415,60 @@ pub fn extract_normalized_dag(
             });
         }
 
-        // Register producers strictly AFTER creating incoming edges so `from < to` holds.
+        // Register producers & advance snap state strictly AFTER creating incoming edges so `from < to`.
         for h in &cmd.created {
             handle_last_owner.insert(h.clone(), idx);
-            entity_snap_producers.insert(h.clone(), idx);
         }
         for h in &cmd.modified {
             handle_last_owner.insert(h.clone(), idx);
+        }
+        let mut overflow = false;
+        for snap_op in &cmd.snap_ops {
+            match snap_op {
+                SnapOp::Upsert { handle, feats } => {
+                    let g = snap_gen
+                        .entry(handle.clone())
+                        .and_modify(|v| *v += 1)
+                        .or_insert(1);
+                    let gen_val = *g;
+                    if feats.is_empty() {
+                        live_snap_points.remove(handle);
+                        entity_snap_producers.remove(handle);
+                    } else {
+                        live_snap_points.insert(handle.clone(), feats.clone());
+                        entity_snap_producers.insert(handle.clone(), idx);
+                        if let Some(ref mut buckets) = spatial_buckets {
+                            for &(feat_kind, pt) in feats {
+                                let (Some(bx), Some(by)) = (
+                                    bucket_coord(pt[0], bucket_cell),
+                                    bucket_coord(pt[1], bucket_cell),
+                                ) else {
+                                    overflow = true;
+                                    break;
+                                };
+                                buckets.entry((bx, by)).or_default().push((
+                                    handle.clone(),
+                                    gen_val,
+                                    feat_kind,
+                                    pt,
+                                ));
+                            }
+                        }
+                    }
+                }
+                SnapOp::Erase { handle } => {
+                    snap_gen
+                        .entry(handle.clone())
+                        .and_modify(|v| *v += 1)
+                        .or_insert(1);
+                    live_snap_points.remove(handle);
+                    entity_snap_producers.remove(handle);
+                }
+            }
+        }
+        if overflow {
+            buckets_overflowed = true;
+            spatial_buckets = None;
         }
         if role == OperationRole::SetUcsFrame {
             let name = cmd.active_ucs.as_ref().and_then(|u| u.name.clone());
@@ -476,17 +624,6 @@ fn collect_entity_anchors(rec: &CanonicalEntityRecordDto, out: &mut Vec<[f64; 2]
     }
 }
 
-fn record_snap_features(
-    map: &mut BTreeMap<String, Vec<(&'static str, [f64; 2])>>,
-    handle: &str,
-    rec: &CanonicalEntityRecordDto,
-) {
-    let feats = extract_snap_features(rec);
-    if !feats.is_empty() {
-        map.insert(handle.to_owned(), feats);
-    }
-}
-
 fn extract_snap_features(rec: &CanonicalEntityRecordDto) -> Vec<(&'static str, [f64; 2])> {
     let mut feats = Vec::new();
     if let Some(c) = rec.center {
@@ -530,38 +667,29 @@ fn compute_scene_frame(
             max_y = max_y.max(ry);
         }
     };
-    let mut push_pt = |p: Point2Dto| {
-        if p.is_finite() {
-            push_local(p.x * c - p.y * s, p.x * s + p.y * c);
-        }
-    };
 
     for rec in entities.values() {
-        if let Some(p) = rec.start {
-            push_pt(p);
+        if let Some(p) = rec.start.filter(|p| p.is_finite()) {
+            push_local(p.x * c - p.y * s, p.x * s + p.y * c);
         }
-        if let Some(p) = rec.end {
-            push_pt(p);
+        if let Some(p) = rec.end.filter(|p| p.is_finite()) {
+            push_local(p.x * c - p.y * s, p.x * s + p.y * c);
         }
-        if let Some(center) = rec.center {
+        if let Some(center) = rec.center.filter(|p| p.is_finite()) {
+            let cx = center.x * c - center.y * s;
+            let cy = center.x * s + center.y * c;
             if let Some(r) = rec.radius.filter(|r| r.is_finite() && *r >= 0.0) {
-                let cx = center.x * c - center.y * s;
-                let cy = center.x * s + center.y * c;
-                push_pt(Point2Dto {
-                    x: (cx - r) * c + (cy - r) * s,
-                    y: -(cx - r) * s + (cy - r) * c,
-                });
-                push_pt(Point2Dto {
-                    x: (cx + r) * c + (cy + r) * s,
-                    y: -(cx + r) * s + (cy + r) * c,
-                });
+                push_local(cx - r, cy - r);
+                push_local(cx + r, cy + r);
             } else {
-                push_pt(center);
+                push_local(cx, cy);
             }
         }
         if let Some(EntityGeometryDetailDto::Polyline { vertices, .. }) = &rec.detail {
             for v in vertices {
-                push_pt(Point2Dto { x: v.x, y: v.y });
+                if v.x.is_finite() && v.y.is_finite() {
+                    push_local(v.x * c - v.y * s, v.x * s + v.y * c);
+                }
             }
         }
     }
@@ -583,7 +711,9 @@ fn compute_scene_frame(
     (origin, scale_ref, bucket)
 }
 
-fn aspect_ratio_bucket(w: f64, h: f64) -> String {
+/// Classifies a bounding-box aspect ratio into a canonical scale-invariant bucket.
+#[must_use]
+pub fn aspect_ratio_bucket(w: f64, h: f64) -> String {
     if w <= 1e-9 || h <= 1e-9 {
         return "degenerate".to_owned();
     }
@@ -597,6 +727,90 @@ fn aspect_ratio_bucket(w: f64, h: f64) -> String {
     } else {
         "tall".to_owned()
     }
+}
+
+/// Builds a dimensionless, frame-invariant [`TargetFeatureSignatureDto`] directly from a
+/// [`GeometrySceneDto`] and its extracted relations using local-frame bounds (including circle
+/// `center ± radius` when `bbox_2d` is `None`).
+#[must_use]
+pub fn build_scene_signature(
+    scene: &GeometrySceneDto,
+    relations: &[GeometricRelationDto],
+) -> TargetFeatureSignatureDto {
+    let (_, frame_angle_deg) = choose_normalization_frame(&[], relations);
+    let rad = -frame_angle_deg.to_radians();
+    let (s, c) = rad.sin_cos();
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+
+    let mut push_local = |rx: f64, ry: f64| {
+        if rx.is_finite() && ry.is_finite() {
+            min_x = min_x.min(rx);
+            min_y = min_y.min(ry);
+            max_x = max_x.max(rx);
+            max_y = max_y.max(ry);
+        }
+    };
+
+    for e in &scene.entities {
+        if let Some(b) = e.bbox_2d {
+            for (x, y) in [
+                (b.min_x, b.min_y),
+                (b.max_x, b.min_y),
+                (b.max_x, b.max_y),
+                (b.min_x, b.max_y),
+            ] {
+                if x.is_finite() && y.is_finite() {
+                    push_local(x * c - y * s, x * s + y * c);
+                }
+            }
+        } else {
+            if let Some(p) = e.start.filter(|p| p.is_finite()) {
+                push_local(p.x * c - p.y * s, p.x * s + p.y * c);
+            }
+            if let Some(p) = e.end.filter(|p| p.is_finite()) {
+                push_local(p.x * c - p.y * s, p.x * s + p.y * c);
+            }
+            if let Some(center) = e.center.filter(|p| p.is_finite()) {
+                let cx = center.x * c - center.y * s;
+                let cy = center.x * s + center.y * c;
+                if let Some(r) = e.radius.filter(|r| r.is_finite() && *r >= 0.0) {
+                    push_local(cx - r, cy - r);
+                    push_local(cx + r, cy + r);
+                } else {
+                    push_local(cx, cy);
+                }
+            }
+            if let Some(EntityGeometryDetailDto::Polyline { vertices, .. }) = &e.detail {
+                for v in vertices {
+                    if v.x.is_finite() && v.y.is_finite() {
+                        push_local(v.x * c - v.y * s, v.x * s + v.y * c);
+                    }
+                }
+            }
+        }
+    }
+
+    let (w, h) = if min_x.is_finite() {
+        ((max_x - min_x).max(0.0), (max_y - min_y).max(0.0))
+    } else {
+        (0.0, 0.0)
+    };
+    let bucket = aspect_ratio_bucket(w, h);
+    build_target_signature_core(scene, relations, &[], &bucket, false)
+}
+
+fn bucket_coord(v: f64, cell: f64) -> Option<i64> {
+    if cell <= 0.0 || !cell.is_finite() {
+        return None;
+    }
+    let q = (v / cell).floor();
+    if !q.is_finite() || q.abs() > 1e15 {
+        return None;
+    }
+    Some(q as i64)
 }
 
 fn choose_normalization_frame(
@@ -617,10 +831,10 @@ fn choose_normalization_frame(
     (NormalizationBasis::TranslationAndScaleOnly, 0.0)
 }
 
-fn build_target_signature(
+fn build_target_signature_core(
     scene: &GeometrySceneDto,
     relations: &[GeometricRelationDto],
-    commands: &[CommandAccum],
+    active_command_roles: &[OperationRole],
     aspect_ratio_bucket: &str,
     uses_rotated_ucs: bool,
 ) -> TargetFeatureSignatureDto {
@@ -691,11 +905,8 @@ fn build_target_signature(
         *relation_counts.entry(key.to_owned()).or_insert(0) += 1;
     }
 
-    for cmd in commands
-        .iter()
-        .filter(|c| c.outcome == CommandOutcome::Active)
-    {
-        match classify_command_role(&cmd.global_command) {
+    for role in active_command_roles {
+        match role {
             OperationRole::ModifyFillet => has_fillet = true,
             OperationRole::ModifyChamfer => has_chamfer = true,
             OperationRole::ModifyTrim => has_trim = true,

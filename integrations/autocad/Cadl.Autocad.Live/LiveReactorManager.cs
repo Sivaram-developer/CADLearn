@@ -36,6 +36,7 @@ public sealed class LiveReactorManager : IDisposable
     private readonly string _sessionDir;
     private readonly string _eventsPath;
     private readonly TraceSessionManifestDto _manifest;
+    private readonly Action? _onDocumentClosed;
     private readonly Dictionary<string, CanonicalEntityRecordDto> _beforeSnapshots = new(StringComparer.Ordinal);
     private readonly Stack<ulong> _commandStack = new();
 
@@ -48,10 +49,15 @@ public sealed class LiveReactorManager : IDisposable
     public string SessionDir => _sessionDir;
     public TraceSessionManifestDto Manifest => _manifest;
 
-    public LiveReactorManager(Document doc, string sessionDir, uint keyframeInterval = 25)
+    public LiveReactorManager(
+        Document doc,
+        string sessionDir,
+        uint keyframeInterval = 25,
+        Action? onDocumentClosed = null)
     {
         _doc = doc;
         _sessionDir = sessionDir;
+        _onDocumentClosed = onDocumentClosed;
         Directory.CreateDirectory(sessionDir);
         _eventsPath = Path.Combine(sessionDir, "events.jsonl");
 
@@ -116,37 +122,50 @@ public sealed class LiveReactorManager : IDisposable
         {
             return;
         }
-        DetachReactors();
-        EmitKeyframe();
-
-        if (exportPairedDxf)
+        try
         {
-            string dxfPath = Path.Combine(_sessionDir, "drawing.dxf");
-            _doc.Database.DxfOut(dxfPath, 16, DwgVersion.AC1032);
-            if (File.Exists(dxfPath))
+            DetachReactors();
+            EmitKeyframe();
+
+            if (exportPairedDxf)
             {
-                _manifest.PairedDxfFile = "drawing.dxf";
-                _manifest.PairedDxfSha256 = AtomicProtocol.Sha256FileHex(dxfPath);
+                string dxfPath = Path.Combine(_sessionDir, "drawing.dxf");
+                _doc.Database.DxfOut(dxfPath, 16, DwgVersion.AC1032);
+                if (File.Exists(dxfPath))
+                {
+                    _manifest.PairedDxfFile = "drawing.dxf";
+                    _manifest.PairedDxfSha256 = AtomicProtocol.Sha256FileHex(dxfPath);
+                }
             }
-        }
 
-        _manifest.Status = "completed";
-        WriteManifest();
-        EmitEvent(null, new
+            _manifest.Status = "completed";
+            WriteManifest();
+            EmitEvent(null, new
+            {
+                event_kind = "session_end",
+                final_command_count = _completedCommands,
+                status = "completed",
+            }, flushToDisk: true);
+        }
+        finally
         {
-            event_kind = "session_end",
-            final_command_count = _completedCommands,
-            status = "completed",
-        });
-        _disposed = true;
+            DetachReactors();
+            _disposed = true;
+        }
     }
 
     public void Dispose()
     {
         if (!_disposed)
         {
-            DetachReactors();
-            _disposed = true;
+            try
+            {
+                DetachReactors();
+            }
+            finally
+            {
+                _disposed = true;
+            }
         }
     }
 
@@ -168,6 +187,7 @@ public sealed class LiveReactorManager : IDisposable
         _doc.Editor.PromptedForSelection += OnPromptedForSelection;
 
         CoreApp.SystemVariableChanged += OnSystemVariableChanged;
+        CoreApp.DocumentManager.DocumentToBeDestroyed += OnDocumentToBeDestroyed;
     }
 
     private void DetachReactors()
@@ -188,6 +208,27 @@ public sealed class LiveReactorManager : IDisposable
         _doc.Editor.PromptedForSelection -= OnPromptedForSelection;
 
         CoreApp.SystemVariableChanged -= OnSystemVariableChanged;
+        CoreApp.DocumentManager.DocumentToBeDestroyed -= OnDocumentToBeDestroyed;
+    }
+
+    private void OnDocumentToBeDestroyed(object sender, DocumentCollectionEventArgs e)
+    {
+        if (!ReferenceEquals(e.Document, _doc) || _disposed)
+        {
+            return;
+        }
+        try
+        {
+            Stop(exportPairedDxf: false);
+        }
+        catch
+        {
+            Dispose();
+        }
+        finally
+        {
+            _onDocumentClosed?.Invoke();
+        }
     }
 
     private static bool IsObserverCommand(string? globalName)
@@ -214,7 +255,10 @@ public sealed class LiveReactorManager : IDisposable
         if (_paused || IsObserverCommand(e.GlobalCommandName)) return;
         ulong? cid = _commandStack.Count > 0 ? _commandStack.Pop() : null;
         _completedCommands++;
-        _beforeSnapshots.Clear();
+        if (_commandStack.Count == 0)
+        {
+            _beforeSnapshots.Clear();
+        }
         EmitEvent(cid, new
         {
             event_kind = "command_lifecycle",
@@ -231,7 +275,10 @@ public sealed class LiveReactorManager : IDisposable
     {
         if (_paused || IsObserverCommand(e.GlobalCommandName)) return;
         ulong? cid = _commandStack.Count > 0 ? _commandStack.Pop() : null;
-        _beforeSnapshots.Clear();
+        if (_commandStack.Count == 0)
+        {
+            _beforeSnapshots.Clear();
+        }
         EmitEvent(cid, new
         {
             event_kind = "command_lifecycle",
@@ -244,7 +291,10 @@ public sealed class LiveReactorManager : IDisposable
     {
         if (_paused || IsObserverCommand(e.GlobalCommandName)) return;
         ulong? cid = _commandStack.Count > 0 ? _commandStack.Pop() : null;
-        _beforeSnapshots.Clear();
+        if (_commandStack.Count == 0)
+        {
+            _beforeSnapshots.Clear();
+        }
         EmitEvent(cid, new
         {
             event_kind = "command_lifecycle",
@@ -420,7 +470,7 @@ public sealed class LiveReactorManager : IDisposable
 
     private void OnSystemVariableChanged(object sender, Autodesk.AutoCAD.ApplicationServices.SystemVariableChangedEventArgs e)
     {
-        if (_paused || !TrackedSysVars.Contains(e.Name)) return;
+        if (_paused || !ReferenceEquals(CoreApp.DocumentManager.MdiActiveDocument, _doc) || !TrackedSysVars.Contains(e.Name)) return;
         object? raw = CoreApp.GetSystemVariable(e.Name);
         object? typed = ToSysVarValue(raw);
         if (typed is null) return;
@@ -446,10 +496,10 @@ public sealed class LiveReactorManager : IDisposable
             state_sha256 = sha,
             entities,
             sysvars,
-        });
+        }, flushToDisk: true);
     }
 
-    private void EmitEvent(ulong? commandId, object payload)
+    private void EmitEvent(ulong? commandId, object payload, bool flushToDisk = false)
     {
         var env = new TraceEventEnvelopeDto
         {
@@ -460,7 +510,7 @@ public sealed class LiveReactorManager : IDisposable
             Ucs = CanonicalSerializer.CaptureActiveUcs(),
             Payload = payload,
         };
-        AtomicProtocol.AppendJsonLineSynced(_eventsPath, env);
+        AtomicProtocol.AppendJsonLine(_eventsPath, env, flushToDisk);
     }
 
     private void WriteManifest()

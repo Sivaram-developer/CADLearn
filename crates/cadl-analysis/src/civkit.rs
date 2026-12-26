@@ -1155,6 +1155,7 @@ fn build_hatch_detail(
                             if center.x.is_finite()
                                 && center.y.is_finite()
                                 && radius.is_finite()
+                                && radius >= 0.0
                                 && start_deg.is_finite()
                                 && end_deg.is_finite()
                             {

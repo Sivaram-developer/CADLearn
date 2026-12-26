@@ -37,8 +37,16 @@ public sealed class ObservationSessionCommands
         }
 
         string dir = res.StringResult.Trim();
-        _activeSession = new LiveReactorManager(doc, dir);
-        ed.WriteMessage($"\n[CADL] Recording started ({_activeSession.Manifest.HostClr}) -> {Path.Combine(dir, "events.jsonl")}");
+        LiveReactorManager? session = null;
+        session = new LiveReactorManager(doc, dir, onDocumentClosed: () =>
+        {
+            if (ReferenceEquals(_activeSession, session))
+            {
+                _activeSession = null;
+            }
+        });
+        _activeSession = session;
+        ed.WriteMessage($"\n[CADL] Recording started ({session.Manifest.HostClr}) -> {Path.Combine(dir, "events.jsonl")}");
     }
 
     [CommandMethod("CADL_RECORD_MARK_STAGE")]
@@ -81,10 +89,23 @@ public sealed class ObservationSessionCommands
             return;
         }
 
-        string dir = _activeSession.SessionDir;
-        _activeSession.Stop(exportPairedDxf: true);
-        _activeSession.Dispose();
-        _activeSession = null;
+        LiveReactorManager session = _activeSession;
+        string dir = session.SessionDir;
+        try
+        {
+            session.Stop(exportPairedDxf: true);
+        }
+        finally
+        {
+            try
+            {
+                session.Dispose();
+            }
+            finally
+            {
+                _activeSession = null;
+            }
+        }
         doc?.Editor.WriteMessage($"\n[CADL] Recording stopped cleanly -> {dir}");
     }
 }

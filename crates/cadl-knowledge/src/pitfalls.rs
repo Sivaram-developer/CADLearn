@@ -338,14 +338,13 @@ fn mine_erase_and_redraw(ex: &AnalyzedExercise, table: &mut BTreeMap<String, Pit
 }
 
 fn mine_property_patchup(ex: &AnalyzedExercise, table: &mut BTreeMap<String, PitfallAccum>) {
-    let mut created_on_zero: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut created_on_zero: BTreeMap<String, (u64, Option<u64>)> = BTreeMap::new();
     for ev in &ex.input.events {
         if let TraceEventPayloadDto::EntityDelta { delta } = &ev.payload {
             match delta {
                 EntityDeltaDto::Appended { handle, after } => {
                     if after.layer == "0" {
-                        created_on_zero
-                            .insert(handle.clone(), (ev.seq, ev.command_id.unwrap_or(0)));
+                        created_on_zero.insert(handle.clone(), (ev.seq, ev.command_id));
                     }
                 }
                 EntityDeltaDto::Modified {
@@ -357,12 +356,21 @@ fn mine_property_patchup(ex: &AnalyzedExercise, table: &mut BTreeMap<String, Pit
                         && after.layer != "0"
                         && let Some(&(start_seq, start_cid)) = created_on_zero.get(handle)
                     {
+                        let mut cids = Vec::new();
+                        if let Some(cid) = start_cid {
+                            cids.push(cid);
+                        }
+                        if let Some(cid) = ev.command_id
+                            && !cids.contains(&cid)
+                        {
+                            cids.push(cid);
+                        }
                         let id = slug("property_patchup", "layer_0");
                         let prov = make_prov(
                             ex,
                             start_seq,
                             ev.seq,
-                            vec![start_cid, ev.command_id.unwrap_or(0)],
+                            cids,
                             vec![handle.clone()],
                             EpistemicClassification::ObservedTrace,
                         );

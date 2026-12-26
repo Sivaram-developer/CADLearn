@@ -58,7 +58,19 @@ pub(crate) fn apply_undo_tracking(
                     continue;
                 }
 
-                let requested = count.unwrap_or(1) as usize;
+                let Some(requested) = count.map(|n| n as usize) else {
+                    gaps.push(GapItemDto {
+                        code: "UNDO_COUNT_UNSUPPORTED".to_owned(),
+                        epistemic: EpistemicTag::Unknown,
+                        message: format!(
+                            "UNDO at lines {line_start}..={line_end} had non-positive or unrecognized input; no prior step was reversed."
+                        ),
+                        line_start: Some(line_start),
+                        line_end: Some(line_end),
+                        entity_handle: None,
+                    });
+                    continue;
+                };
                 let echoed_undo_cmd = transcript
                     .command_blocks
                     .get(steps[idx].source_block_index)

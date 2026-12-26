@@ -2,10 +2,62 @@
 
 use std::fmt::Write as _;
 
+use cadl_explainer::ExplanationStatus;
 use cadl_reconstruct::{EpistemicTag, GeometryCorrelationStatus, StepLifecycle, StepMatchStatus};
 
 use crate::dto::{LessonDto, LessonStepDto};
 use crate::{lifecycle_label, ordered_visible_sections};
+
+/// Neutralizes HTML angle brackets in untrusted strings for HTML-enabled Markdown viewers.
+fn escape_md_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Flattens newlines and escapes table cell delimiters plus HTML angle brackets.
+fn escape_md_cell(input: &str) -> String {
+    escape_md_text(input)
+        .replace("\r\n", " ")
+        .replace(['\r', '\n'], " ")
+        .replace('|', "\\|")
+}
+
+/// Wraps `input` in a Markdown inline code span using a backtick fence safe for embedded ticks.
+fn md_code_span(input: &str) -> String {
+    let sanitized = escape_md_text(input)
+        .replace("\r\n", " ")
+        .replace(['\r', '\n'], " ");
+    let mut max_run = 0usize;
+    let mut cur = 0usize;
+    for ch in sanitized.chars() {
+        if ch == '`' {
+            cur += 1;
+            if cur > max_run {
+                max_run = cur;
+            }
+        } else {
+            cur = 0;
+        }
+    }
+    let fence = "`".repeat(max_run + 1);
+    if sanitized.starts_with('`') || sanitized.ends_with('`') {
+        format!("{fence} {sanitized} {fence}")
+    } else {
+        format!("{fence}{sanitized}{fence}")
+    }
+}
+
+/// Formats an inline code span safely for use inside a Markdown table cell.
+fn md_code_cell(input: &str) -> String {
+    md_code_span(input).replace('|', "\\|")
+}
 
 /// Configuration for deterministic Markdown export.
 #[derive(Debug, Clone)]
@@ -30,9 +82,9 @@ impl Default for MarkdownOptions {
 pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String {
     let mut out = String::new();
 
-    let _ = writeln!(out, "# {}", lesson.title);
+    let _ = writeln!(out, "# {}", escape_md_text(&lesson.title));
     if let Some(sub) = &lesson.subtitle {
-        let _ = writeln!(out, "\n_{sub}_");
+        let _ = writeln!(out, "\n_{}_", escape_md_text(sub));
     }
     let _ = writeln!(out);
 
@@ -45,8 +97,10 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
         let short_hash: String = log.sha256.chars().take(12).collect();
         let _ = writeln!(
             out,
-            "| Command Log | `{}` ({} bytes, SHA-256 `{short_hash}...`) |",
-            log.file_name, log.byte_len
+            "| Command Log | {} ({} bytes, SHA-256 {}) |",
+            md_code_cell(&log.file_name),
+            log.byte_len,
+            md_code_cell(&format!("{short_hash}..."))
         );
     } else if lesson.source_dxf.is_some() {
         let _ = writeln!(
@@ -60,8 +114,10 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
         let short_hash: String = dxf.sha256.chars().take(12).collect();
         let _ = writeln!(
             out,
-            "| Source DXF | `{}` ({} bytes, SHA-256 `{short_hash}...`) |",
-            dxf.file_name, dxf.byte_len
+            "| Source DXF | {} ({} bytes, SHA-256 {}) |",
+            md_code_cell(&dxf.file_name),
+            dxf.byte_len,
+            md_code_cell(&format!("{short_hash}..."))
         );
     }
     let corr_label = match lesson.geometry_correlation_status {
@@ -94,8 +150,16 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
                 lesson.verification.untested_target_versions.join(", ")
             )
         };
-        let _ = writeln!(out, "| Tested Versions | {tested_label} |");
-        let _ = writeln!(out, "| Untested Target Range | {untested_label} |");
+        let _ = writeln!(
+            out,
+            "| Tested Versions | {} |",
+            escape_md_cell(&tested_label)
+        );
+        let _ = writeln!(
+            out,
+            "| Untested Target Range | {} |",
+            escape_md_cell(&untested_label)
+        );
     }
     let _ = writeln!(out);
 
@@ -110,7 +174,12 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
         } else {
             String::new()
         };
-        let _ = writeln!(out, "## {}. {}{badge}", sec_idx + 1, section.title);
+        let _ = writeln!(
+            out,
+            "## {}. {}{badge}",
+            sec_idx + 1,
+            escape_md_text(&section.title)
+        );
         let _ = writeln!(out);
 
         for step in section_steps {
@@ -142,7 +211,7 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
         let _ = writeln!(out, "## Ambiguities & Alternative Interpretations");
         let _ = writeln!(out);
         for note in &lesson.ambiguity_notes {
-            let _ = writeln!(out, "- {note}");
+            let _ = writeln!(out, "- {}", escape_md_text(note));
         }
         let _ = writeln!(out);
     }
@@ -161,7 +230,12 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
                 (Some(s), Some(e)) => format!(" (log lines {s}–{e})"),
                 _ => String::new(),
             };
-            let _ = writeln!(out, "- {badge}`{}`{loc}: {}", gap.code, gap.message);
+            let _ = writeln!(
+                out,
+                "- {badge}{}{loc}: {}",
+                md_code_span(&gap.code),
+                escape_md_text(&gap.message)
+            );
         }
         let _ = writeln!(out);
     }
@@ -181,13 +255,13 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
             for step in non_active {
                 let _ = writeln!(
                     out,
-                    "| `{}` | `{}` | {}–{} | `{}` | {} |",
-                    step.step_id,
-                    step.command,
+                    "| {} | {} | {}–{} | `{}` | {} |",
+                    md_code_cell(&step.step_id),
+                    md_code_cell(&step.command),
                     step.line_start,
                     step.line_end,
                     lifecycle_label(step.lifecycle),
-                    step.auto_summary.replace('|', "\\|")
+                    escape_md_cell(&step.auto_summary)
                 );
             }
             let _ = writeln!(out);
@@ -199,7 +273,7 @@ pub fn render_markdown(lesson: &LessonDto, options: &MarkdownOptions) -> String 
         let _ = writeln!(out, "## Limitations");
         let _ = writeln!(out);
         for item in &lesson.limitations {
-            let _ = writeln!(out, "- {item}");
+            let _ = writeln!(out, "- {}", escape_md_text(item));
         }
     }
 
@@ -227,20 +301,27 @@ fn write_step(
     };
     let _ = writeln!(
         out,
-        "### Step {display_num}: `{}` — {}{badge}{match_badge}",
-        step.command, step.auto_summary
+        "### Step {display_num}: {} — {}{badge}{match_badge}",
+        md_code_span(&step.command),
+        escape_md_text(&step.auto_summary)
     );
     if step.line_start > 0 {
         let _ = writeln!(
             out,
-            "- **Source:** `{}` (log lines {}–{})",
-            step.step_id, step.line_start, step.line_end
+            "- **Source:** {} (log lines {}–{})",
+            md_code_span(&step.step_id),
+            step.line_start,
+            step.line_end
         );
     } else {
-        let _ = writeln!(out, "- **Source:** `{}` (synthetic step)", step.step_id);
+        let _ = writeln!(
+            out,
+            "- **Source:** {} (synthetic step)",
+            md_code_span(&step.step_id)
+        );
     }
     if let Some(exp) = &step.match_explanation {
-        let _ = writeln!(out, "- **Match Status:** {exp}");
+        let _ = writeln!(out, "- **Match Status:** {}", escape_md_text(exp));
     }
     if !step.candidate_handles.is_empty() {
         let _ = writeln!(
@@ -248,7 +329,7 @@ fn write_step(
             "- **Ambiguous Candidates:** {}",
             step.candidate_handles
                 .iter()
-                .map(|h| format!("`{h}`"))
+                .map(|h| md_code_span(h))
                 .collect::<Vec<_>>()
                 .join(", ")
         );
@@ -260,28 +341,33 @@ fn write_step(
                 .line_number
                 .filter(|&n| n > 0)
                 .map_or_else(String::new, |n| format!(" (line {n})"));
-            let _ = writeln!(out, "  - {}: `{}`{line_ref}", param.label, param.value);
+            let _ = writeln!(
+                out,
+                "  - {}: {}{line_ref}",
+                escape_md_text(&param.label),
+                md_code_span(&param.value)
+            );
         }
     }
     if !step.geometry_refs.is_empty() {
         let _ = writeln!(out, "- **Verified DXF Geometry:**");
         for g in &step.geometry_refs {
-            let _ = writeln!(out, "  - `[Geometry]` {g}");
+            let _ = writeln!(out, "  - `[Geometry]` {}", escape_md_text(g));
         }
     }
     if let Some(why) = &step.rationale {
-        let _ = writeln!(out, "- **Why This Step:** {why}");
+        let _ = writeln!(out, "- **Why This Step:** {}", escape_md_text(why));
     }
     if step.motif_id.is_some() || !step.pattern_provenance.is_empty() {
         let mut refs = Vec::new();
         if let Some(mid) = &step.motif_id {
-            refs.push(format!("motif `{mid}`"));
+            refs.push(format!("motif {}", md_code_span(mid)));
         }
         if let Some(vid) = &step.variant_id {
-            refs.push(format!("variant `{vid}`"));
+            refs.push(format!("variant {}", md_code_span(vid)));
         }
         for p in &step.pattern_provenance {
-            refs.push(format!("`{p}`"));
+            refs.push(md_code_span(p));
         }
         let _ = writeln!(out, "- **Pattern Provenance:** {}", refs.join(", "));
     }
@@ -289,24 +375,34 @@ fn write_step(
         let _ = writeln!(
             out,
             "- **Alternative Valid Workflows:** {}",
-            step.alternative_workflows.join(" | ")
+            escape_md_text(&step.alternative_workflows.join(" | "))
         );
     }
     if !step.pitfall_warnings.is_empty() {
         let _ = writeln!(out, "- **Watch Out:**");
         for w in &step.pitfall_warnings {
-            let _ = writeln!(out, "  - {w}");
+            let _ = writeln!(out, "  - {}", escape_md_text(w));
         }
     }
     if let Some(exp) = &step.explanation {
+        let body = match exp.status {
+            ExplanationStatus::BlockedByVerifier => {
+                "Explanation suppressed (blocked by verifier).".to_owned()
+            }
+            ExplanationStatus::Rejected => {
+                "Explanation suppressed (rejected by instructor).".to_owned()
+            }
+            _ => escape_md_text(&exp.prose),
+        };
         let _ = writeln!(
             out,
-            "- **Explanation ({}, `{:?}`):** {}",
-            exp.provider_label, exp.status, exp.prose
+            "- **Explanation ({}, `{:?}`):** {body}",
+            escape_md_text(&exp.provider_label),
+            exp.status
         );
     }
     if let Some(note) = &step.instructor_note {
-        let _ = writeln!(out, "- **Instructor Note:** {note}");
+        let _ = writeln!(out, "- **Instructor Note:** {}", escape_md_text(note));
     }
     if !step.attachments.is_empty() {
         let _ = writeln!(out, "- **Attached Screenshots:**");
@@ -315,13 +411,13 @@ fn write_step(
                 .caption
                 .as_deref()
                 .filter(|c| !c.trim().is_empty())
-                .map(|c| format!(" — {c}"))
+                .map(|c| format!(" — {}", escape_md_text(c)))
                 .unwrap_or_default();
-            let _ = writeln!(out, "  - `{}`{cap}", att.file_name);
+            let _ = writeln!(out, "  - {}{cap}", md_code_span(&att.file_name));
         }
     }
     for caveat in &step.caveats {
-        let _ = writeln!(out, "- _Note:_ {caveat}");
+        let _ = writeln!(out, "- _Note:_ {}", escape_md_text(caveat));
     }
     let _ = writeln!(out);
 }

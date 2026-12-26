@@ -336,6 +336,7 @@ struct ParserState<'a> {
     last_command: Option<String>,
     last_category: CommandCategory,
     awaiting_response: bool,
+    awaiting_free_text: bool,
     active_prompt_options: Vec<String>,
     skip_repeat_echo_pos: Option<usize>,
 }
@@ -363,6 +364,7 @@ impl<'a> ParserState<'a> {
             last_command: None,
             last_category: CommandCategory::Unknown,
             awaiting_response: false,
+            awaiting_free_text: false,
             active_prompt_options: Vec::new(),
             skip_repeat_echo_pos: None,
         }
@@ -394,6 +396,7 @@ impl<'a> ParserState<'a> {
             }
         }
         self.awaiting_response = false;
+        self.awaiting_free_text = false;
         self.active_prompt_options.clear();
     }
 
@@ -513,6 +516,7 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
                 state.attach_record_to_active(record_index, line.line_number);
                 state.push_input_to_active(record_index, line.line_number, false, inp);
                 state.awaiting_response = false;
+                state.awaiting_free_text = false;
                 state.active_prompt_options.clear();
             }
             continue;
@@ -758,8 +762,14 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
             continue;
         }
 
-        // 3. Cancellation line (`*Cancel*`, `<Esc>`, ...).
-        if input::is_cancellation_line(trimmed) {
+        // 3. Cancellation line (`*Cancel*`, `<Esc>`, ...). Bare `"cancel"` is treated as literal
+        //    response text when awaiting free-form text (e.g. after `Enter text:`).
+        let is_cancel_line = if state.awaiting_response && state.awaiting_free_text {
+            input::is_explicit_cancellation_line(trimmed)
+        } else {
+            input::is_cancellation_line(trimmed)
+        };
+        if is_cancel_line {
             let mut rec = base_record(
                 record_index,
                 line,
@@ -775,12 +785,16 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
                 state.attach_record_to_active(record_index, line.line_number);
                 state.blocks[idx].outcome = CommandOutcome::Cancelled;
                 state.close_active_block(CommandOutcome::Cancelled, Some(line.line_number));
+            } else {
+                state.awaiting_response = false;
+                state.awaiting_free_text = false;
+                state.active_prompt_options.clear();
             }
             continue;
         }
 
-        // 4. Recognised error echo.
-        if is_error_line(trimmed) {
+        // 4. Recognised error echo (bypassed when awaiting free-form text response).
+        if !(state.awaiting_response && state.awaiting_free_text) && is_error_line(trimmed) {
             let rec = base_record(
                 record_index,
                 line,
@@ -793,6 +807,7 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
                 state.attach_record_to_active(record_index, line.line_number);
                 state.blocks[idx].outcome = CommandOutcome::ErrorReported;
                 state.awaiting_response = false;
+                state.awaiting_free_text = false;
                 state.active_prompt_options.clear();
             }
             state.diag(
@@ -839,10 +854,14 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
             continue;
         }
 
-        // 6. Prompt line (with optional inline user response).
-        if let Some((prompt_text, inline_resp)) = split_prompt_line(trimmed) {
+        // 6. Prompt line (with optional inline user response; bypassed when awaiting free-form text).
+        if !(state.awaiting_response && state.awaiting_free_text)
+            && let Some((prompt_text, inline_resp)) = split_prompt_line(trimmed)
+        {
             let prompt_options = input::extract_prompt_options(prompt_text);
-            let parsed_inline = inline_resp.map(|resp| input::parse_input(resp, &prompt_options));
+            let free_text_prompt = is_free_text_prompt(prompt_text);
+            let parsed_inline = inline_resp
+                .map(|resp| input::parse_input_with_mode(resp, &prompt_options, !free_text_prompt));
             let has_block = state.active_block.is_some();
             let evidence = if !has_block {
                 EvidenceStatus::Uncertain
@@ -868,6 +887,7 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
                     let is_cancel = matches!(inp, ParsedInput::Cancellation { .. });
                     state.push_input_to_active(record_index, line.line_number, true, inp);
                     state.awaiting_response = false;
+                    state.awaiting_free_text = false;
                     state.active_prompt_options.clear();
                     if is_cancel && let Some(idx) = state.active_block {
                         state.blocks[idx].outcome = CommandOutcome::Cancelled;
@@ -875,10 +895,12 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
                     }
                 } else {
                     state.awaiting_response = true;
+                    state.awaiting_free_text = free_text_prompt;
                     state.active_prompt_options = prompt_options;
                 }
             } else {
                 state.awaiting_response = parsed_inline.is_none();
+                state.awaiting_free_text = parsed_inline.is_none() && free_text_prompt;
                 state.active_prompt_options = prompt_options;
                 state.diag(
                     DiagnosticSeverity::Warning,
@@ -913,7 +935,11 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
 
         // 8. Standalone response immediately after an open prompt.
         if state.awaiting_response {
-            let parsed = input::parse_input(line.text, &state.active_prompt_options);
+            let parsed = input::parse_input_with_mode(
+                line.text,
+                &state.active_prompt_options,
+                !state.awaiting_free_text,
+            );
             let has_block = state.active_block.is_some();
             let note = Some(if has_block {
                 "Response line associated with the preceding active prompt by sequence order."
@@ -934,6 +960,7 @@ fn parse_internal(text: &str, source: Option<SourceLogDto>, options: &ParserOpti
                 state.push_input_to_active(record_index, line.line_number, false, parsed);
             }
             state.awaiting_response = false;
+            state.awaiting_free_text = false;
             state.active_prompt_options.clear();
             continue;
         }
@@ -1134,6 +1161,14 @@ fn is_contextual_command_output(
         }
         _ => false,
     }
+}
+
+fn is_free_text_prompt(prompt_text: &str) -> bool {
+    let lower = prompt_text.to_ascii_lowercase();
+    lower.contains("enter text")
+        || lower.contains("dimension text")
+        || lower.contains("enter mtext")
+        || lower.contains("enter attribute")
 }
 
 /// Returns `true` when `trimmed` looks like the leading line of a wrapped AutoCAD prompt

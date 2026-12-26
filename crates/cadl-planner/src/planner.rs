@@ -14,7 +14,7 @@ use cadl_analysis::{
 };
 use cadl_knowledge::{
     GeometricValidityStatus, KnowledgeBaseDto, MotifDto, ProvenanceRefDto,
-    TargetFeatureSignatureDto,
+    TargetFeatureSignatureDto, build_scene_signature,
 };
 use cadl_reconstruct::{EpistemicTag, StageKind};
 
@@ -122,23 +122,7 @@ pub fn plan_construction(
         ));
     }
 
-    // 3. Explicit alternative: rounded-rectangle polyline built via 4 LINEs + 4 FILLETs when applicable.
-    let rounded_rects = detect_rounded_rects(scene);
-    if !rounded_rects.is_empty() {
-        let alt_steps = build_rect_direct_polyline_plan(scene, &fg.relations, best_kb, kb);
-        raw_candidates.push((
-            "plan_polyline_literal".to_owned(),
-            "Explicit Bulged LWPOLYLINE Contour (Single Polyline Draw)".to_owned(),
-            if best_kb.is_some() {
-                PlanStrategySource::HybridKbAndPeel
-            } else {
-                PlanStrategySource::StructuralPeel
-            },
-            alt_steps,
-        ));
-    }
-
-    // 4. Deduplicate plans with identical command skeletons and attach KB motif/variant provenance.
+    // 3. Deduplicate plans with identical command skeletons and attach KB motif/variant provenance.
     let mut seen_skeletons: BTreeSet<String> = BTreeSet::new();
     let mut candidates: Vec<CandidatePlanDto> = Vec::new();
 
@@ -850,15 +834,6 @@ fn build_structural_plan(
     ops
 }
 
-fn build_rect_direct_polyline_plan(
-    scene: &GeometrySceneDto,
-    relations: &[GeometricRelationDto],
-    best_kb: Option<&KbMatch<'_>>,
-    kb: &KnowledgeBaseDto,
-) -> Vec<PlannedOpDto> {
-    build_structural_plan(scene, relations, best_kb, kb, false)
-}
-
 fn direct_op_for_entity(
     ent: &EntitySummaryDto,
     to_local: &dyn Fn(Point2Dto) -> Point2Dto,
@@ -1022,7 +997,8 @@ fn push_op(
 /// Detects closed 8-vertex axis-aligned rounded rectangular `LWPOLYLINE`s with equal corner radii.
 fn detect_rounded_rects(scene: &GeometrySceneDto) -> Vec<RoundedRectSpec> {
     let mut out = Vec::new();
-    for (idx, ent) in scene.entities.iter().enumerate() {
+    let q = (PI / 8.0).tan();
+    'outer: for (idx, ent) in scene.entities.iter().enumerate() {
         if !matches!(ent.entity_type.as_str(), "LWPOLYLINE" | "POLYLINE") {
             continue;
         }
@@ -1040,13 +1016,42 @@ fn detect_rounded_rects(scene: &GeometrySceneDto) -> Vec<RoundedRectSpec> {
         let bulged: Vec<usize> = vertices
             .iter()
             .enumerate()
-            .filter_map(|(i, v)| {
-                let q = (PI / 8.0).tan();
-                ((v.bulge.abs() - q).abs() <= 0.05).then_some(i)
-            })
+            .filter_map(|(i, v)| ((v.bulge.abs() - q).abs() <= 0.05).then_some(i))
             .collect();
         if bulged.len() != 4 {
             continue;
+        }
+        // Bulged corners must alternate with straight edges and share a single turn direction.
+        let sign = vertices[bulged[0]].bulge.signum();
+        if !(0..4).all(|k| {
+            (bulged[k] + 2) % 8 == bulged[(k + 1) % 4]
+                && (vertices[bulged[k]].bulge.signum() - sign).abs() < 1e-6
+                && vertices[(bulged[k] + 1) % 8].bulge.abs() <= 1e-6
+        }) {
+            continue;
+        }
+        let mut dirs: Vec<[f64; 2]> = Vec::with_capacity(4);
+        for &bi in &bulged {
+            let a = vertices[(bi + 1) % 8];
+            let b = vertices[(bi + 2) % 8];
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let len = (dx * dx + dy * dy).sqrt();
+            if len <= 1e-6 {
+                continue 'outer;
+            }
+            let axis_aligned = dy.abs() <= 1e-4 * len || dx.abs() <= 1e-4 * len;
+            if !axis_aligned {
+                continue 'outer;
+            }
+            dirs.push([dx / len, dy / len]);
+        }
+        for k in 0..4 {
+            let d0 = dirs[k];
+            let d1 = dirs[(k + 1) % 4];
+            if (d0[0] * d1[0] + d0[1] * d1[1]).abs() > 1e-3 {
+                continue 'outer;
+            }
         }
         let mut radii = Vec::with_capacity(4);
         let mut min_x = f64::INFINITY;
@@ -1067,7 +1072,11 @@ fn detect_rounded_rects(scene: &GeometrySceneDto) -> Vec<RoundedRectSpec> {
             radii.push(chord / 2.0_f64.sqrt());
         }
         let r0 = radii[0];
-        if r0 > 1e-6 && radii.iter().all(|&r| (r - r0).abs() <= 1e-2 * r0) {
+        if r0 > 1e-6
+            && radii.iter().all(|&r| (r - r0).abs() <= 1e-2 * r0)
+            && (max_x - min_x) > 2.0 * r0
+            && (max_y - min_y) > 2.0 * r0
+        {
             out.push(RoundedRectSpec {
                 entity_index: idx,
                 corner0: Point2Dto { x: min_x, y: min_y },
@@ -1077,133 +1086,6 @@ fn detect_rounded_rects(scene: &GeometrySceneDto) -> Vec<RoundedRectSpec> {
         }
     }
     out
-}
-
-fn build_scene_signature(
-    scene: &GeometrySceneDto,
-    relations: &[GeometricRelationDto],
-) -> TargetFeatureSignatureDto {
-    let mut entity_counts: BTreeMap<String, u32> = BTreeMap::new();
-    let mut is_closed_profile = false;
-    let mut has_hatch = false;
-    let mut has_dimension = false;
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-
-    for e in &scene.entities {
-        *entity_counts.entry(e.entity_type.clone()).or_insert(0) += 1;
-        if e.entity_type == "HATCH" {
-            has_hatch = true;
-        }
-        if e.entity_type == "DIMENSION" {
-            has_dimension = true;
-        }
-        if let Some(EntityGeometryDetailDto::Polyline { closed: true, .. }) = &e.detail {
-            is_closed_profile = true;
-        }
-        if let Some(b) = e.bbox_2d {
-            min_x = min_x.min(b.min_x);
-            min_y = min_y.min(b.min_y);
-            max_x = max_x.max(b.max_x);
-            max_y = max_y.max(b.max_y);
-        }
-    }
-
-    let mut relation_counts: BTreeMap<String, u32> = BTreeMap::new();
-    let mut sym = 0u32;
-    let mut has_fillet = false;
-    let mut has_chamfer = false;
-    let mut has_trim = false;
-    let mut has_offset = false;
-    let mut has_array = false;
-    let mut uses_rotated_ucs = false;
-
-    for r in relations {
-        let key = match r {
-            GeometricRelationDto::EndpointCoincident { .. } => "endpoint_coincident",
-            GeometricRelationDto::TangentFilletCandidate { .. } => {
-                has_fillet = true;
-                "tangent_fillet"
-            }
-            GeometricRelationDto::ChamferCandidate { .. } => {
-                has_chamfer = true;
-                "chamfer"
-            }
-            GeometricRelationDto::CollinearTrimSplit { .. } => {
-                has_trim = true;
-                "collinear_trim_split"
-            }
-            GeometricRelationDto::ParallelOffset { .. } => {
-                has_offset = true;
-                "parallel_offset"
-            }
-            GeometricRelationDto::Concentric { .. } => "concentric",
-            GeometricRelationDto::BilateralSymmetry { .. } => {
-                sym += 1;
-                "bilateral_symmetry"
-            }
-            GeometricRelationDto::PolarRepetition { .. } => {
-                has_array = true;
-                "polar_repetition"
-            }
-            GeometricRelationDto::LinearArrayGroup { .. } => {
-                has_array = true;
-                "linear_array"
-            }
-            GeometricRelationDto::RotatedFrameCluster { .. } => {
-                uses_rotated_ucs = true;
-                "rotated_frame_cluster"
-            }
-        };
-        *relation_counts.entry(key.to_owned()).or_insert(0) += 1;
-    }
-
-    let w = if min_x.is_finite() {
-        (max_x - min_x).max(0.0)
-    } else {
-        0.0
-    };
-    let h = if min_y.is_finite() {
-        (max_y - min_y).max(0.0)
-    } else {
-        0.0
-    };
-    let aspect_ratio_bucket = if w <= 1e-9 || h <= 1e-9 {
-        "degenerate".to_owned()
-    } else {
-        let ratio = w / h;
-        if (0.8..=1.25).contains(&ratio) {
-            "square".to_owned()
-        } else if ratio > 2.5 || ratio < 0.4 {
-            "elongated".to_owned()
-        } else if ratio > 1.25 {
-            "wide".to_owned()
-        } else {
-            "tall".to_owned()
-        }
-    };
-
-    TargetFeatureSignatureDto {
-        entity_counts,
-        relation_counts,
-        aspect_ratio_bucket,
-        symmetry_order: match sym {
-            0 => 0,
-            1 => 1,
-            _ => 2,
-        },
-        uses_rotated_ucs,
-        has_fillet,
-        has_chamfer,
-        has_trim,
-        has_offset,
-        has_array,
-        has_hatch,
-        has_dimension,
-        is_closed_profile,
-    }
 }
 
 fn match_kb_motifs<'a>(

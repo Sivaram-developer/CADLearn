@@ -3,6 +3,8 @@
 use cadl_trace::HostClrTarget;
 use serde::{Deserialize, Serialize};
 
+pub use cadl_ingest::is_valid_sha256;
+
 /// Stable schema identifier for headless job requests.
 pub const BRIDGE_JOB_SCHEMA_ID: &str = "cadl.bridge.job";
 /// Semantic version of [`HeadlessJobDto`].
@@ -88,6 +90,7 @@ impl HeadlessJobDto {
         validate_safe_segment(&self.job_id, "job_id")?;
         validate_safe_segment(&self.working_copy_file, "working_copy_file")?;
         validate_safe_segment(&self.output_file_name, "output_file_name")?;
+        validate_worker_dll_path(&self.worker_dll_path)?;
         if !is_valid_sha256(&self.worker_dll_sha256) {
             return Err(crate::BridgeError::InvalidField {
                 detail: format!("invalid worker_dll_sha256 '{}'", self.worker_dll_sha256),
@@ -183,6 +186,14 @@ impl JobReceiptDto {
                 found: self.schema.clone(),
             });
         }
+        if !self.schema_version.starts_with("1.") {
+            return Err(crate::BridgeError::InvalidField {
+                detail: format!(
+                    "unsupported receipt schema_version '{}'",
+                    self.schema_version
+                ),
+            });
+        }
         validate_safe_segment(&self.job_id, "job_id")?;
         if let Some(name) = &self.output_file_name {
             validate_safe_segment(name, "output_file_name")?;
@@ -241,15 +252,44 @@ pub struct RuntimeQualificationDto {
     pub reason: Option<String>,
 }
 
-/// Validates that `segment` is a safe single relative filename/identifier without traversal.
+/// Validates that `segment` is a safe single relative filename/identifier without traversal
+/// or Windows/NTFS-illegal characters or reserved device stems.
 pub fn validate_safe_segment(segment: &str, field: &str) -> Result<(), crate::BridgeError> {
+    let stem = segment.split('.').next().unwrap_or("");
+    let is_reserved_device = matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    let has_illegal_char = segment.chars().any(|c| {
+        c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+    });
     let valid = !segment.is_empty()
         && segment != "."
         && segment != ".."
-        && !segment.contains('/')
-        && !segment.contains('\\')
-        && !segment.contains(':')
-        && !segment.chars().any(char::is_control)
+        && !segment.ends_with('.')
+        && !has_illegal_char
+        && !is_reserved_device
         && segment.trim() == segment;
     if !valid {
         return Err(crate::BridgeError::InvalidField {
@@ -259,8 +299,13 @@ pub fn validate_safe_segment(segment: &str, field: &str) -> Result<(), crate::Br
     Ok(())
 }
 
-/// Returns `true` when `s` is a 64-character ASCII hexadecimal SHA-256 digest.
-#[must_use]
-pub fn is_valid_sha256(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+/// Validates that `worker_dll_path` is non-empty and free of control characters.
+pub(crate) fn validate_worker_dll_path(path: &str) -> Result<(), crate::BridgeError> {
+    if path.trim().is_empty() || path.chars().any(char::is_control) {
+        return Err(crate::BridgeError::InvalidField {
+            detail: "worker_dll_path must be non-empty and contain no control characters"
+                .to_owned(),
+        });
+    }
+    Ok(())
 }

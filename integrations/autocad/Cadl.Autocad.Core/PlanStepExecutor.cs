@@ -191,6 +191,10 @@ public static class PlanStepExecutor
                     {
                         Point2d center = ParsePt2(GetReq(kv, "center", step.StepId));
                         double radius = ParseDouble(GetReq(kv, "radius", step.StepId));
+                        if (radius <= 0.0 || !double.IsFinite(radius))
+                        {
+                            throw new InvalidOperationException($"Invalid ARC radius {radius} in step '{step.StepId}'.");
+                        }
                         double sDeg = ParseDouble(GetReq(kv, "start_deg", step.StepId)) + activeUcsAngleDeg;
                         double eDeg = ParseDouble(GetReq(kv, "end_deg", step.StepId)) + activeUcsAngleDeg;
                         string layer = GetOr(kv, "layer", "0");
@@ -265,9 +269,9 @@ public static class PlanStepExecutor
                         Point2d center = ParsePt2(GetReq(kv, "center", step.StepId));
                         int count = int.Parse(GetReq(kv, "count", step.StepId), CultureInfo.InvariantCulture);
                         double stepDeg = ParseDouble(GetReq(kv, "step_deg", step.StepId));
-                        if (count < 2)
+                        if (count < 2 || count > 1000)
                         {
-                            throw new InvalidOperationException($"ARRAYPOLAR count must be >= 2 (got {count}).");
+                            throw new InvalidOperationException($"ARRAYPOLAR count must be between 2 and 1000 (got {count}).");
                         }
                         Point3d wcsCenter = ToWcs(center, activeUcs);
                         using Transaction tr = db.TransactionManager.StartTransaction();
@@ -343,7 +347,7 @@ public static class PlanStepExecutor
                         EnsureLayer(tr, db, layer);
                         var ms = OpenModelSpace(tr, db);
                         var dim = new RotatedDimension(
-                            0.0,
+                            activeUcsAngleDeg * Math.PI / 180.0,
                             ToWcs(p1, activeUcs),
                             ToWcs(p2, activeUcs),
                             ToWcs(dimPt, activeUcs),
@@ -429,6 +433,12 @@ public static class PlanStepExecutor
             }
             Vector2d uIn = vIn / lenIn;
             Vector2d uOut = vOut / lenOut;
+            double dot = uIn.X * uOut.X + uIn.Y * uOut.Y;
+            if (Math.Abs(dot) > 1e-4)
+            {
+                throw new InvalidOperationException(
+                    $"FILLET polyline rectangle mode requires perpendicular corners (|dot|={Math.Abs(dot):F4}).");
+            }
             double cross = uIn.X * uOut.Y - uIn.Y * uOut.X;
             double bulge = cross >= 0.0 ? Math.Tan(Math.PI / 8.0) : -Math.Tan(Math.PI / 8.0);
             result.Add((curr - uIn * r, bulge));
@@ -501,6 +511,13 @@ public static class PlanStepExecutor
         return new Point2d(ParseDouble(parts[0]), ParseDouble(parts[1]));
     }
 
-    private static double ParseDouble(string raw) =>
-        double.Parse(raw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture);
+    private static double ParseDouble(string raw)
+    {
+        double value = double.Parse(raw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture);
+        if (!double.IsFinite(value))
+        {
+            throw new InvalidOperationException($"Non-finite numeric value '{raw}'.");
+        }
+        return value;
+    }
 }

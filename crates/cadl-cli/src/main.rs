@@ -20,13 +20,14 @@ use cadl_docgen::{
 };
 use cadl_ingest::{
     IngestOptions, SessionRequest, ingest_dxf_file, ingest_log_file, ingest_session_with_assets,
+    write_atomic,
 };
 use cadl_knowledge::{
     KnowledgeBaseDto, apply_feedback_to_kb, canonical_json_pretty, compile_knowledge_base,
     load_exercises_from_dir, read_feedback_ledger, read_knowledge_base,
 };
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingested_log};
-use cadl_planner::{PlanOptions, plan_construction};
+use cadl_planner::{PlanOptions, default_guide_title_and_subtitle, plan_construction};
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
 use cadl_trace::{TraceTimeline, read_trace_jsonl};
 
@@ -206,9 +207,47 @@ fn next_value(args: &[String], index: &mut usize, flag: &str) -> Result<String, 
         .ok_or_else(|| format!("missing value after '{flag}'"))
 }
 
-fn write_output(out_path: Option<&PathBuf>, content: &str) -> Result<(), String> {
+impl ParsedArgs {
+    fn input_paths(&self) -> Vec<&Path> {
+        [
+            self.log.as_deref(),
+            self.dxf.as_deref(),
+            self.scene.as_deref(),
+            self.trace.as_deref(),
+            self.accore.as_deref(),
+            self.dll.as_deref(),
+            self.exercises.as_deref(),
+            self.feedback.as_deref(),
+            self.kb.as_deref(),
+            self.ledger.as_deref(),
+            self.plan.as_deref(),
+            self.events.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+fn write_output(
+    out_path: Option<&PathBuf>,
+    content: &str,
+    input_paths: &[&Path],
+) -> Result<(), String> {
     if let Some(path) = out_path {
-        fs::write(path, content)
+        if let Ok(out_canon) = fs::canonicalize(path) {
+            for inp in input_paths {
+                if let Ok(in_canon) = fs::canonicalize(inp)
+                    && out_canon == in_canon
+                {
+                    return Err(format!(
+                        "refusing to overwrite input file '{}'",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        write_atomic(path, content.as_bytes())
             .map_err(|err| format!("failed to write '{}': {err}", path.display()))?;
     } else {
         print!("{content}");
@@ -264,10 +303,11 @@ fn cmd_ingest(args: &[String]) -> Result<(), String> {
     if opts.log.is_none() && opts.dxf.is_none() {
         return Err("`cadl ingest` requires at least --log <path> or --dxf <path>".to_owned());
     }
+    let inputs = opts.input_paths();
     let req = SessionRequest {
         session_id: "cli_session".to_owned(),
-        log_path: opts.log,
-        dxf_path: opts.dxf,
+        log_path: opts.log.clone(),
+        dxf_path: opts.dxf.clone(),
         screenshot_paths: Vec::new(),
         metadata_paths: Vec::new(),
     };
@@ -276,21 +316,22 @@ fn cmd_ingest(args: &[String]) -> Result<(), String> {
     let json = session
         .to_manifest_json()
         .map_err(|err| format!("serialization failed: {err}"))?;
-    write_output(opts.out.as_ref(), &format!("{json}\n"))
+    write_output(opts.out.as_ref(), &format!("{json}\n"), &inputs)
 }
 
 fn cmd_parse_log(args: &[String]) -> Result<(), String> {
     let opts = parse_flags(args)?;
     let log_path = opts
         .log
+        .as_deref()
         .ok_or_else(|| "`cadl parse-log` requires --log <path>".to_owned())?;
-    let ingested = ingest_log_file(&log_path, &ingest_options(opts.allow_win1252))
+    let ingested = ingest_log_file(log_path, &ingest_options(opts.allow_win1252))
         .map_err(|e| e.to_string())?;
     let transcript = parse_ingested_log(&ingested, &parse_options(opts.no_filter));
     let json = transcript
         .to_json_pretty()
         .map_err(|err| format!("serialization failed: {err}"))?;
-    write_output(opts.out.as_ref(), &format!("{json}\n"))
+    write_output(opts.out.as_ref(), &format!("{json}\n"), &opts.input_paths())
 }
 
 fn cmd_analyze(args: &[String]) -> Result<(), String> {
@@ -321,25 +362,27 @@ fn cmd_analyze(args: &[String]) -> Result<(), String> {
         scene.to_json_pretty().map_err(|err| err.to_string())?
     };
 
-    write_output(opts.out.as_ref(), &format!("{json}\n"))
+    write_output(opts.out.as_ref(), &format!("{json}\n"), &opts.input_paths())
 }
 
 fn cmd_analyze_dxf(args: &[String]) -> Result<(), String> {
     let opts = parse_flags(args)?;
     let dxf_path = opts
         .dxf
+        .as_deref()
         .ok_or_else(|| "`cadl analyze-dxf` requires --dxf <path>".to_owned())?;
-    let scene = analyze_dxf_path(&dxf_path, opts.allow_win1252)?;
+    let scene = analyze_dxf_path(dxf_path, opts.allow_win1252)?;
     let json = scene.to_json_pretty().map_err(|err| err.to_string())?;
-    write_output(opts.out.as_ref(), &format!("{json}\n"))
+    write_output(opts.out.as_ref(), &format!("{json}\n"), &opts.input_paths())
 }
 
 fn cmd_trace_replay(args: &[String]) -> Result<(), String> {
     let opts = parse_flags(args)?;
     let trace_path = opts
         .trace
+        .as_deref()
         .ok_or_else(|| "`cadl trace-replay` requires --trace <events.jsonl>".to_owned())?;
-    let events = read_trace_jsonl(&trace_path).map_err(|err| err.to_string())?;
+    let events = read_trace_jsonl(trace_path).map_err(|err| err.to_string())?;
     let timeline = match opts.at_seq {
         Some(seq) => TraceTimeline::replay_until_seq(&events, seq),
         None => TraceTimeline::replay(&events),
@@ -347,29 +390,32 @@ fn cmd_trace_replay(args: &[String]) -> Result<(), String> {
     .map_err(|err| err.to_string())?;
     let json = serde_json::to_string_pretty(&timeline)
         .map_err(|err| format!("timeline serialization failed: {err}"))?;
-    write_output(opts.out.as_ref(), &format!("{json}\n"))
+    write_output(opts.out.as_ref(), &format!("{json}\n"), &opts.input_paths())
 }
 
 fn cmd_bridge_qualify(args: &[String]) -> Result<(), String> {
     let opts = parse_flags(args)?;
     let accore = opts
         .accore
+        .as_deref()
         .ok_or_else(|| "`cadl bridge-qualify` requires --accore <accoreconsole.exe>".to_owned())?;
     let dll = opts
         .dll
+        .as_deref()
         .ok_or_else(|| "`cadl bridge-qualify` requires --dll <Cadl.Autocad.Core.dll>".to_owned())?;
-    let qual = AccoreSupervisor::qualify_runtime(&accore, &dll).map_err(|err| err.to_string())?;
+    let qual = AccoreSupervisor::qualify_runtime(accore, dll).map_err(|err| err.to_string())?;
     let json = serde_json::to_string_pretty(&qual)
         .map_err(|err| format!("qualification serialization failed: {err}"))?;
-    write_output(opts.out.as_ref(), &format!("{json}\n"))
+    write_output(opts.out.as_ref(), &format!("{json}\n"), &opts.input_paths())
 }
 
 fn cmd_kb_build(args: &[String]) -> Result<(), String> {
     let opts = parse_flags(args)?;
     let ex_dir = opts
         .exercises
+        .as_deref()
         .ok_or_else(|| "`cadl kb-build` requires --exercises <dir>".to_owned())?;
-    let exercises = load_exercises_from_dir(&ex_dir).map_err(|err| err.to_string())?;
+    let exercises = load_exercises_from_dir(ex_dir).map_err(|err| err.to_string())?;
     let feedback = match opts.feedback.as_deref() {
         Some(path) => Some(read_feedback_ledger(path).map_err(|err| err.to_string())?),
         None => None,
@@ -377,22 +423,24 @@ fn cmd_kb_build(args: &[String]) -> Result<(), String> {
     let kb =
         compile_knowledge_base(&exercises, feedback.as_ref()).map_err(|err| err.to_string())?;
     let json = canonical_json_pretty(&kb).map_err(|err| err.to_string())?;
-    write_output(opts.out.as_ref(), &json)
+    write_output(opts.out.as_ref(), &json, &opts.input_paths())
 }
 
 fn cmd_feedback(args: &[String]) -> Result<(), String> {
     let opts = parse_flags(args)?;
     let kb_path = opts
         .kb
+        .as_deref()
         .ok_or_else(|| "`cadl feedback` requires --kb <kb.json>".to_owned())?;
     let ledger_path = opts
         .ledger
+        .as_deref()
         .ok_or_else(|| "`cadl feedback` requires --ledger <feedback.json>".to_owned())?;
-    let mut kb = read_knowledge_base(&kb_path).map_err(|err| err.to_string())?;
-    let ledger = read_feedback_ledger(&ledger_path).map_err(|err| err.to_string())?;
+    let mut kb = read_knowledge_base(kb_path).map_err(|err| err.to_string())?;
+    let ledger = read_feedback_ledger(ledger_path).map_err(|err| err.to_string())?;
     apply_feedback_to_kb(&mut kb, &ledger).map_err(|err| err.to_string())?;
     let json = canonical_json_pretty(&kb).map_err(|err| err.to_string())?;
-    write_output(opts.out.as_ref(), &json)
+    write_output(opts.out.as_ref(), &json, &opts.input_paths())
 }
 
 fn load_optional_kb(path: Option<&Path>) -> Result<KnowledgeBaseDto, String> {
@@ -410,37 +458,32 @@ fn cmd_plan(args: &[String]) -> Result<(), String> {
     let kb = load_optional_kb(opts.kb.as_deref())?;
     let plan_set = plan_construction(&scene, &kb, &PlanOptions::default());
     let json = canonical_json_pretty(&plan_set).map_err(|err| err.to_string())?;
-    write_output(opts.out.as_ref(), &json)
+    write_output(opts.out.as_ref(), &json, &opts.input_paths())
 }
 
 fn cmd_teach(args: &[String]) -> Result<(), String> {
     let opts = parse_flags(args)?;
+    let inputs = opts.input_paths();
     let scene = resolve_optional_scene(&opts)?.ok_or_else(|| {
         "`cadl teach` requires either --dxf <path> or --scene <scene.json>".to_owned()
     })?;
     let kb = load_optional_kb(opts.kb.as_deref())?;
     let plan_set = plan_construction(&scene, &kb, &PlanOptions::default());
     let process = plan_set.to_reconstructed_process(None);
-    let default_title = scene
-        .source
-        .as_ref()
-        .map(|s| format!("Synthetic Construction Guide: {}", s.file_name));
+    let (title, subtitle) = default_guide_title_and_subtitle(&scene, opts.title.clone());
     let lesson = build_lesson(
         &process,
         &LessonBuildOptions {
-            title: opts.title.or(default_title),
-            subtitle: Some(
-                "Deterministic reverse-construction guide grounded in geometry & cadl.knowledge.kb (not claimed historical)."
-                    .to_owned(),
-            ),
+            title: Some(title),
+            subtitle: Some(subtitle),
         },
     );
     if let Some(json_path) = opts.lesson_json.as_ref() {
         let json = canonical_json_pretty(&lesson).map_err(|err| err.to_string())?;
-        write_output(Some(json_path), &json)?;
+        write_output(Some(json_path), &json, &inputs)?;
     }
     let md = render_markdown(&lesson, &MarkdownOptions::default());
-    write_output(opts.out.as_ref(), &md)
+    write_output(opts.out.as_ref(), &md, &inputs)
 }
 
 fn cmd_reconstruct(args: &[String]) -> Result<(), String> {
@@ -460,7 +503,7 @@ fn cmd_reconstruct(args: &[String]) -> Result<(), String> {
     );
     let json = serde_json::to_string_pretty(&process)
         .map_err(|err| format!("serialization failed: {err}"))?;
-    write_output(opts.out.as_ref(), &format!("{json}\n"))
+    write_output(opts.out.as_ref(), &format!("{json}\n"), &opts.input_paths())
 }
 
 fn cmd_export_md(args: &[String]) -> Result<(), String> {
@@ -473,6 +516,7 @@ fn cmd_export_html(args: &[String]) -> Result<(), String> {
 
 fn cmd_export_doc(args: &[String], as_html: bool) -> Result<(), String> {
     let opts = parse_flags(args)?;
+    let inputs = opts.input_paths();
     let cmd_name = if as_html { "export-html" } else { "export-md" };
     let log_path = opts
         .log
@@ -490,25 +534,26 @@ fn cmd_export_doc(args: &[String], as_html: bool) -> Result<(), String> {
     let lesson = build_lesson(
         &process,
         &LessonBuildOptions {
-            title: opts.title,
+            title: opts.title.clone(),
             ..LessonBuildOptions::default()
         },
     );
     if let Some(json_path) = opts.lesson_json.as_ref() {
         let json = serde_json::to_string_pretty(&lesson)
             .map_err(|err| format!("lesson serialization failed: {err}"))?;
-        write_output(Some(json_path), &format!("{json}\n"))?;
+        write_output(Some(json_path), &format!("{json}\n"), &inputs)?;
     }
     let rendered = if as_html {
         render_html(&lesson, scene.as_ref(), &HtmlOptions::default())
     } else {
         render_markdown(&lesson, &MarkdownOptions::default())
     };
-    write_output(opts.out.as_ref(), &rendered)
+    write_output(opts.out.as_ref(), &rendered, &inputs)
 }
 
 fn cmd_coach_plan(args: &[String]) -> Result<(), String> {
     let opts = parse_flags(args)?;
+    let inputs = opts.input_paths();
     let log_path = opts
         .log
         .as_ref()
@@ -522,10 +567,10 @@ fn cmd_coach_plan(args: &[String]) -> Result<(), String> {
         scene.as_ref(),
         &ReconstructOptions::default(),
     );
-    let plan = coach::build_coach_plan(&process, opts.title);
+    let plan = coach::build_coach_plan(&process, opts.title.clone());
     let json = serde_json::to_string_pretty(&plan)
         .map_err(|err| format!("coach plan serialization failed: {err}"))?;
-    write_output(opts.out.as_ref(), &format!("{json}\n"))
+    write_output(opts.out.as_ref(), &format!("{json}\n"), &inputs)
 }
 
 fn load_coach_plan(path: &Path) -> Result<coach::CoachPlanDto, String> {
@@ -547,15 +592,17 @@ fn cmd_coach_verify(args: &[String]) -> Result<(), String> {
     let opts = parse_flags(args)?;
     let plan_path = opts
         .plan
+        .as_deref()
         .ok_or_else(|| "`cadl coach-verify` requires --plan <plan.json>".to_owned())?;
     let events_path = opts
         .events
+        .as_deref()
         .ok_or_else(|| "`cadl coach-verify` requires --events <events.jsonl>".to_owned())?;
-    let plan = load_coach_plan(&plan_path)?;
-    let events_text = fs::read_to_string(&events_path)
+    let plan = load_coach_plan(plan_path)?;
+    let events_text = fs::read_to_string(events_path)
         .map_err(|err| format!("failed to read events '{}': {err}", events_path.display()))?;
     let feedback_jsonl = coach::replay_events_jsonl(&plan, &events_text)?;
-    write_output(opts.out.as_ref(), &feedback_jsonl)
+    write_output(opts.out.as_ref(), &feedback_jsonl, &opts.input_paths())
 }
 
 fn cmd_coach_stdio(args: &[String]) -> Result<(), String> {

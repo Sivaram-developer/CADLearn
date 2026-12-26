@@ -16,10 +16,10 @@ cadl-explainer.workspace = true
 cadl-log-parser.workspace = true
 cadl-reconstruct.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
 cadl-ingest.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

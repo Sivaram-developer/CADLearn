@@ -54,6 +54,7 @@ fn main() -> ExitCode {
                 );
                 return ExitCode::FAILURE;
             }
+            cfg.execution_disabled = false;
             Arc::new(ProcessAccoreExecutor {
                 accore_executable: accore.clone(),
             })

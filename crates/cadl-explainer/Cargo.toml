@@ -1,7 +1,7 @@
 # Licensed under the Apache License, Version 2.0 (see LICENSE).
 [package]
 name = "cadl-explainer"
-description = "CADL Layer 5: AI-assisted explanation via configurable OpenAI-compatible HTTP endpoints"
+description = "CADL Layer 5: Optional offline-default explanation contracts and deterministic anti-fabrication verifier"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

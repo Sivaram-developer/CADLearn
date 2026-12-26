@@ -163,7 +163,7 @@ pub(super) fn extract_dimstyle(
             ParsedInput::OptionKeyword { matched_option, .. } if action.is_none() => {
                 action = Some(matched_option.clone());
             }
-            ParsedInput::FreeText { raw } => {
+            ParsedInput::FreeText { raw } | ParsedInput::Number { raw, .. } => {
                 let t = raw.trim();
                 if !t.is_empty() && (prompt.contains("name") || prompt.contains("style")) {
                     style_name = Some(t.to_owned());
@@ -214,7 +214,7 @@ pub(super) fn extract_layer(
             ParsedInput::OptionKeyword { matched_option, .. } => {
                 options.push(matched_option.clone());
             }
-            ParsedInput::FreeText { raw } => {
+            ParsedInput::FreeText { raw } | ParsedInput::Number { raw, .. } => {
                 let t = raw.trim();
                 if !t.is_empty()
                     && (cmd == "CLAYER" || prompt.contains("layer") || prompt.contains("name"))
@@ -256,7 +256,7 @@ pub(super) fn extract_insert(
     for entry in &block.inputs {
         let prompt = owning_prompt_lower(entry, records);
         match &entry.input {
-            ParsedInput::FreeText { raw }
+            ParsedInput::FreeText { raw } | ParsedInput::Number { raw, .. }
                 if block_name.is_none() && prompt.contains("block name") =>
             {
                 let t = raw.trim();

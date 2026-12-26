@@ -12,12 +12,13 @@ pub const EXPLAINER_SCHEMA_ID: &str = "cadl.explainer.step";
 /// Semantic version of [`StepExplanationDto`].
 pub const EXPLAINER_SCHEMA_VERSION: &str = "1.0.0";
 
-/// Runtime configuration for an optional OpenAI-compatible HTTP explanation endpoint.
+/// Runtime configuration schema for an optional external explanation provider (no HTTP client
+/// is implemented in this crate; defaults to offline deterministic mode).
 ///
 /// No provider URL, model name, or secret token is hardcoded inside the repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExplainerConfig {
-    /// Base URL for an OpenAI-compatible endpoint (e.g. local Ollama/llama.cpp or HTTPS server).
+    /// Base URL for an optional runtime-supplied endpoint.
     pub endpoint_url: String,
     /// Model identifier supplied at runtime.
     pub model: String,

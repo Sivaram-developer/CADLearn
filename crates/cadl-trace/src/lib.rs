@@ -28,6 +28,7 @@ pub use dto::{
 };
 pub use io::{
     append_event, parse_trace_jsonl, read_manifest, read_trace_jsonl, read_trace_jsonl_from,
+    read_trace_jsonl_from_offset,
 };
 pub use replay::{KeyframeCheckDto, OpenCommandDto, TraceTimeline, compute_state_sha256};
 

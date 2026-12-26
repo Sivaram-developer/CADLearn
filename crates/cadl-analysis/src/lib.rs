@@ -45,6 +45,7 @@ pub use dto::{
 pub use feature_graph::{
     FEATURE_GRAPH_SCHEMA_ID, FEATURE_GRAPH_SCHEMA_VERSION, FeatureGraphDiagnosticDto,
     FeatureGraphDto, FeatureGraphExtractor, FeatureGraphOptions, GeometricRelationDto,
+    circumcircle_stable, compute_drawing_diag,
 };
 
 /// Errors produced while analyzing a DXF file or validating a serialized geometry scene.

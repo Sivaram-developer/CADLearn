@@ -13,10 +13,10 @@ use cadl_bridge::{
     LiveSessionReader, PlanCommandStepDto, RunJobRequest, validate_safe_segment,
 };
 use cadl_docgen::{LessonBuildOptions, MarkdownOptions, build_lesson, render_markdown};
-use cadl_ingest::{IngestOptions, ingest_dxf_file, ingest_log_file};
+use cadl_ingest::{IngestOptions, ingest_dxf_file, ingest_log_file, read_to_string_limited};
 use cadl_knowledge::{KnowledgeBaseDto, read_knowledge_base};
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingested_log};
-use cadl_planner::{PlanOptions, plan_construction};
+use cadl_planner::{PlanOptions, default_guide_title_and_subtitle, plan_construction};
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
 use cadl_trace::{TraceTimeline, read_trace_jsonl};
 use serde::{Deserialize, Serialize};
@@ -269,6 +269,8 @@ fn rw_tool(name: &str, description: &str, input_schema: Value) -> ToolDescriptor
     }
 }
 
+const MAX_MCP_JSON_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Dispatches one MCP tool call cleanly through the existing CADLearn library crates.
 pub fn dispatch_tool(
     name: &str,
@@ -277,15 +279,15 @@ pub fn dispatch_tool(
     executor: &dyn JobExecutor,
 ) -> ToolCallResult {
     match name {
-        "cadl_inspect_drawing" => handle_inspect_drawing(args),
-        "cadl_inspect_knowledge" => handle_inspect_knowledge(args),
-        "cadl_inspect_trace" => handle_inspect_trace(args),
+        "cadl_inspect_drawing" => handle_inspect_drawing(args, cfg),
+        "cadl_inspect_knowledge" => handle_inspect_knowledge(args, cfg),
+        "cadl_inspect_trace" => handle_inspect_trace(args, cfg),
         "cadl_execution_capabilities" => handle_execution_capabilities(args, cfg),
-        "cadl_plan_construction" => handle_plan_construction(args),
-        "cadl_list_plan_alternatives" => handle_list_plan_alternatives(args),
-        "cadl_explain_plan_step" => handle_explain_plan_step(args),
-        "cadl_generate_walkthrough" => handle_generate_walkthrough(args),
-        "cadl_reconstruct_log_lesson" => handle_reconstruct_log_lesson(args),
+        "cadl_plan_construction" => handle_plan_construction(args, cfg),
+        "cadl_list_plan_alternatives" => handle_list_plan_alternatives(args, cfg),
+        "cadl_explain_plan_step" => handle_explain_plan_step(args, cfg),
+        "cadl_generate_walkthrough" => handle_generate_walkthrough(args, cfg),
+        "cadl_reconstruct_log_lesson" => handle_reconstruct_log_lesson(args, cfg),
         "cadl_submit_execution_job" => handle_submit_execution_job(args, cfg, executor),
         "cadl_get_job_status" => handle_get_job_status(args, cfg),
         "cadl_cancel_job" => handle_cancel_job(args, cfg),
@@ -298,9 +300,86 @@ fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, ToolCallRe
         .map_err(|err| ToolCallResult::err("INVALID_ARGUMENTS", err.to_string()))
 }
 
+fn resolve_confined_path(
+    workspace_root: Option<&Path>,
+    raw: &str,
+) -> Result<PathBuf, ToolCallResult> {
+    if raw.trim().is_empty()
+        || raw.chars().any(char::is_control)
+        || raw.starts_with(r"\\")
+        || raw.starts_with("//")
+    {
+        return Err(ToolCallResult::err(
+            "INVALID_PATH",
+            "path must be non-empty, free of control/NUL characters, and not a UNC/device path",
+        ));
+    }
+    let Some(root) = workspace_root else {
+        return Ok(PathBuf::from(raw));
+    };
+    let canon_root = fs::canonicalize(root).map_err(|err| {
+        ToolCallResult::err(
+            "WORKSPACE_ROOT_INVALID",
+            format!("failed to resolve workspace_root: {err}"),
+        )
+    })?;
+    let candidate = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        root.join(raw)
+    };
+    let canon = fs::canonicalize(&candidate)
+        .map_err(|err| ToolCallResult::err("FILE_READ_ERROR", err.to_string()))?;
+    if !canon.starts_with(&canon_root) {
+        return Err(ToolCallResult::err(
+            "PATH_OUTSIDE_WORKSPACE",
+            "requested path resolves outside configured workspace_root",
+        ));
+    }
+    Ok(canon)
+}
+
+fn resolve_confined_job_dir(
+    workspace_root: &Path,
+    job_id: &str,
+) -> Result<Option<PathBuf>, ToolCallResult> {
+    if let Err(err) = validate_safe_segment(job_id, "job_id") {
+        return Err(ToolCallResult::err(err.code(), err.to_string()));
+    }
+    let candidate = workspace_root.join(job_id);
+    match fs::symlink_metadata(&candidate) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(ToolCallResult::err(
+                    "SYMLINK_REJECTED",
+                    format!("job path '{job_id}' must not be a symlink"),
+                ));
+            }
+            let canon_root = fs::canonicalize(workspace_root)
+                .map_err(|err| ToolCallResult::err("WORKSPACE_ROOT_INVALID", err.to_string()))?;
+            let canon_dir = fs::canonicalize(&candidate)
+                .map_err(|err| ToolCallResult::err("FILE_READ_ERROR", err.to_string()))?;
+            if !canon_dir.starts_with(&canon_root) {
+                return Err(ToolCallResult::err(
+                    "PATH_OUTSIDE_WORKSPACE",
+                    format!("job path '{job_id}' resolves outside workspace_root"),
+                ));
+            }
+            Ok(Some(canon_dir))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(ToolCallResult::err("FILE_READ_ERROR", err.to_string())),
+    }
+}
+
+fn is_regular_non_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
 fn load_scene(
     dxf_path: Option<&str>,
     scene_path: Option<&str>,
+    workspace_root: Option<&Path>,
 ) -> Result<GeometrySceneDto, ToolCallResult> {
     match (dxf_path, scene_path) {
         (Some(_), Some(_)) => Err(ToolCallResult::err(
@@ -308,15 +387,16 @@ fn load_scene(
             "provide either 'dxf_path' or 'scene_path', not both",
         )),
         (Some(dxf), None) => {
-            let path = Path::new(dxf);
-            let ingested = ingest_dxf_file(path, &IngestOptions::default())
+            let path = resolve_confined_path(workspace_root, dxf)?;
+            let ingested = ingest_dxf_file(&path, &IngestOptions::default())
                 .map_err(|err| ToolCallResult::err(err.code(), err.to_string()))?;
             CivKitDxfAnalyzer::default()
                 .analyze(&ingested)
                 .map_err(|err| ToolCallResult::err(err.code(), err.to_string()))
         }
         (None, Some(sc)) => {
-            let raw = fs::read_to_string(sc)
+            let path = resolve_confined_path(workspace_root, sc)?;
+            let raw = read_to_string_limited(&path, MAX_MCP_JSON_BYTES)
                 .map_err(|err| ToolCallResult::err("FILE_READ_ERROR", err.to_string()))?;
             GeometrySceneDto::from_json_str(&raw)
                 .map_err(|err| ToolCallResult::err(err.code(), err.to_string()))
@@ -328,10 +408,16 @@ fn load_scene(
     }
 }
 
-fn load_optional_kb(kb_path: Option<&str>) -> Result<KnowledgeBaseDto, ToolCallResult> {
+fn load_optional_kb(
+    kb_path: Option<&str>,
+    workspace_root: Option<&Path>,
+) -> Result<KnowledgeBaseDto, ToolCallResult> {
     match kb_path {
-        Some(p) => read_knowledge_base(Path::new(p))
-            .map_err(|err| ToolCallResult::err(err.code(), err.to_string())),
+        Some(p) => {
+            let path = resolve_confined_path(workspace_root, p)?;
+            read_knowledge_base(&path)
+                .map_err(|err| ToolCallResult::err(err.code(), err.to_string()))
+        }
         None => Ok(KnowledgeBaseDto::empty()),
     }
 }
@@ -349,12 +435,16 @@ struct InspectDrawingArgs {
     include_all: bool,
 }
 
-fn handle_inspect_drawing(args: Value) -> ToolCallResult {
+fn handle_inspect_drawing(args: Value, cfg: &McpRuntimeConfig) -> ToolCallResult {
     let req: InspectDrawingArgs = match parse_args(args) {
         Ok(v) => v,
         Err(e) => return e,
     };
-    let scene = match load_scene(req.dxf_path.as_deref(), req.scene_path.as_deref()) {
+    let scene = match load_scene(
+        req.dxf_path.as_deref(),
+        req.scene_path.as_deref(),
+        cfg.default_workspace_root.as_deref(),
+    ) {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -390,12 +480,16 @@ struct InspectKnowledgeArgs {
     include_dags: bool,
 }
 
-fn handle_inspect_knowledge(args: Value) -> ToolCallResult {
+fn handle_inspect_knowledge(args: Value, cfg: &McpRuntimeConfig) -> ToolCallResult {
     let req: InspectKnowledgeArgs = match parse_args(args) {
         Ok(v) => v,
         Err(e) => return e,
     };
-    let kb = match read_knowledge_base(Path::new(&req.kb_path)) {
+    let kb_path = match resolve_confined_path(cfg.default_workspace_root.as_deref(), &req.kb_path) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let kb = match read_knowledge_base(&kb_path) {
         Ok(k) => k,
         Err(err) => return ToolCallResult::err(err.code(), err.to_string()),
     };
@@ -454,11 +548,12 @@ struct InspectTraceArgs {
     at_seq: Option<u64>,
 }
 
-fn handle_inspect_trace(args: Value) -> ToolCallResult {
+fn handle_inspect_trace(args: Value, cfg: &McpRuntimeConfig) -> ToolCallResult {
     let req: InspectTraceArgs = match parse_args(args) {
         Ok(v) => v,
         Err(e) => return e,
     };
+    let root = cfg.default_workspace_root.as_deref();
     let events = match (req.trace_path.as_deref(), req.session_dir.as_deref()) {
         (Some(_), Some(_)) => {
             return ToolCallResult::err(
@@ -466,14 +561,26 @@ fn handle_inspect_trace(args: Value) -> ToolCallResult {
                 "provide either 'trace_path' or 'session_dir', not both",
             );
         }
-        (Some(tp), None) => match read_trace_jsonl(Path::new(tp)) {
-            Ok(ev) => ev,
-            Err(err) => return ToolCallResult::err(err.code(), err.to_string()),
-        },
-        (None, Some(sd)) => match LiveSessionReader.load_session(Path::new(sd)) {
-            Ok(loaded) => loaded.events,
-            Err(err) => return ToolCallResult::err(err.code(), err.to_string()),
-        },
+        (Some(tp), None) => {
+            let path = match resolve_confined_path(root, tp) {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            match read_trace_jsonl(&path) {
+                Ok(ev) => ev,
+                Err(err) => return ToolCallResult::err(err.code(), err.to_string()),
+            }
+        }
+        (None, Some(sd)) => {
+            let path = match resolve_confined_path(root, sd) {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            match LiveSessionReader.load_session(&path) {
+                Ok(loaded) => loaded.events,
+                Err(err) => return ToolCallResult::err(err.code(), err.to_string()),
+            }
+        }
         (None, None) => {
             return ToolCallResult::err(
                 "MISSING_ARGUMENT",
@@ -503,14 +610,34 @@ fn handle_execution_capabilities(args: Value, cfg: &McpRuntimeConfig) -> ToolCal
         Ok(v) => v,
         Err(e) => return e,
     };
-    let accore = req
-        .accore_path
-        .map(PathBuf::from)
-        .or_else(|| cfg.default_accore_path.clone());
-    let dll = req
-        .worker_dll_path
-        .map(PathBuf::from)
-        .or_else(|| cfg.default_worker_dll_path.clone());
+    if req.accore_path.is_some() || req.worker_dll_path.is_some() {
+        if cfg.execution_disabled {
+            return ToolCallResult::err(
+                "EXECUTION_DISABLED",
+                "cannot probe caller-supplied runtime paths while execution is disabled on this cadl-mcp server",
+            );
+        }
+        if cfg.default_accore_path.is_some() || cfg.default_worker_dll_path.is_some() {
+            return ToolCallResult::err(
+                "EXECUTION_PATH_OVERRIDE_FORBIDDEN",
+                "caller may not probe custom runtime paths when server-pinned paths are configured",
+            );
+        }
+    }
+    let accore = match req.accore_path.as_deref() {
+        Some(raw) => match resolve_confined_path(None, raw) {
+            Ok(p) => Some(p),
+            Err(e) => return e,
+        },
+        None => cfg.default_accore_path.clone(),
+    };
+    let dll = match req.worker_dll_path.as_deref() {
+        Some(raw) => match resolve_confined_path(None, raw) {
+            Ok(p) => Some(p),
+            Err(e) => return e,
+        },
+        None => cfg.default_worker_dll_path.clone(),
+    };
 
     let qualification = match (accore, dll) {
         (Some(a), Some(d)) => match AccoreSupervisor::qualify_runtime(&a, &d) {
@@ -543,16 +670,17 @@ struct PlanArgs {
     max_plans: Option<usize>,
 }
 
-fn handle_plan_construction(args: Value) -> ToolCallResult {
+fn handle_plan_construction(args: Value, cfg: &McpRuntimeConfig) -> ToolCallResult {
     let req: PlanArgs = match parse_args(args) {
         Ok(v) => v,
         Err(e) => return e,
     };
-    let scene = match load_scene(req.dxf_path.as_deref(), req.scene_path.as_deref()) {
+    let root = cfg.default_workspace_root.as_deref();
+    let scene = match load_scene(req.dxf_path.as_deref(), req.scene_path.as_deref(), root) {
         Ok(s) => s,
         Err(e) => return e,
     };
-    let kb = match load_optional_kb(req.kb_path.as_deref()) {
+    let kb = match load_optional_kb(req.kb_path.as_deref(), root) {
         Ok(k) => k,
         Err(e) => return e,
     };
@@ -581,16 +709,17 @@ struct AlternativesArgs {
     kb_path: Option<String>,
 }
 
-fn handle_list_plan_alternatives(args: Value) -> ToolCallResult {
+fn handle_list_plan_alternatives(args: Value, cfg: &McpRuntimeConfig) -> ToolCallResult {
     let req: AlternativesArgs = match parse_args(args) {
         Ok(v) => v,
         Err(e) => return e,
     };
-    let scene = match load_scene(req.dxf_path.as_deref(), req.scene_path.as_deref()) {
+    let root = cfg.default_workspace_root.as_deref();
+    let scene = match load_scene(req.dxf_path.as_deref(), req.scene_path.as_deref(), root) {
         Ok(s) => s,
         Err(e) => return e,
     };
-    let kb = match load_optional_kb(req.kb_path.as_deref()) {
+    let kb = match load_optional_kb(req.kb_path.as_deref(), root) {
         Ok(k) => k,
         Err(e) => return e,
     };
@@ -635,7 +764,7 @@ struct ExplainStepArgs {
     op_id: Option<String>,
 }
 
-fn handle_explain_plan_step(args: Value) -> ToolCallResult {
+fn handle_explain_plan_step(args: Value, cfg: &McpRuntimeConfig) -> ToolCallResult {
     let req: ExplainStepArgs = match parse_args(args) {
         Ok(v) => v,
         Err(e) => return e,
@@ -643,11 +772,12 @@ fn handle_explain_plan_step(args: Value) -> ToolCallResult {
     if req.op_index.is_none() && req.op_id.is_none() {
         return ToolCallResult::err("MISSING_ARGUMENT", "requires either 'op_index' or 'op_id'");
     }
-    let scene = match load_scene(req.dxf_path.as_deref(), req.scene_path.as_deref()) {
+    let root = cfg.default_workspace_root.as_deref();
+    let scene = match load_scene(req.dxf_path.as_deref(), req.scene_path.as_deref(), root) {
         Ok(s) => s,
         Err(e) => return e,
     };
-    let kb = match load_optional_kb(req.kb_path.as_deref()) {
+    let kb = match load_optional_kb(req.kb_path.as_deref(), root) {
         Ok(k) => k,
         Err(e) => return e,
     };
@@ -703,16 +833,17 @@ const fn default_true() -> bool {
     true
 }
 
-fn handle_generate_walkthrough(args: Value) -> ToolCallResult {
+fn handle_generate_walkthrough(args: Value, cfg: &McpRuntimeConfig) -> ToolCallResult {
     let req: WalkthroughArgs = match parse_args(args) {
         Ok(v) => v,
         Err(e) => return e,
     };
-    let scene = match load_scene(req.dxf_path.as_deref(), req.scene_path.as_deref()) {
+    let root = cfg.default_workspace_root.as_deref();
+    let scene = match load_scene(req.dxf_path.as_deref(), req.scene_path.as_deref(), root) {
         Ok(s) => s,
         Err(e) => return e,
     };
-    let kb = match load_optional_kb(req.kb_path.as_deref()) {
+    let kb = match load_optional_kb(req.kb_path.as_deref(), root) {
         Ok(k) => k,
         Err(e) => return e,
     };
@@ -725,18 +856,12 @@ fn handle_generate_walkthrough(args: Value) -> ToolCallResult {
         return ToolCallResult::err("PLAN_NOT_FOUND", format!("plan '{chosen_id}' not found"));
     }
     let process = plan_set.to_reconstructed_process(Some(chosen_id));
-    let default_title = scene
-        .source
-        .as_ref()
-        .map(|s| format!("Synthetic Construction Guide: {}", s.file_name));
+    let (title, subtitle) = default_guide_title_and_subtitle(&scene, req.title);
     let lesson = build_lesson(
         &process,
         &LessonBuildOptions {
-            title: req.title.or(default_title),
-            subtitle: Some(
-                "Deterministic reverse-construction guide grounded in geometry & cadl.knowledge.kb (not claimed historical)."
-                    .to_owned(),
-            ),
+            title: Some(title),
+            subtitle: Some(subtitle),
         },
     );
     let mut payload = json!({
@@ -778,20 +903,25 @@ struct LogLessonArgs {
     no_filter: bool,
 }
 
-fn handle_reconstruct_log_lesson(args: Value) -> ToolCallResult {
+fn handle_reconstruct_log_lesson(args: Value, cfg: &McpRuntimeConfig) -> ToolCallResult {
     let req: LogLessonArgs = match parse_args(args) {
         Ok(v) => v,
         Err(e) => return e,
     };
+    let root = cfg.default_workspace_root.as_deref();
     let scene = match (req.dxf_path.as_deref(), req.scene_path.as_deref()) {
         (None, None) => None,
-        (d, s) => match load_scene(d, s) {
+        (d, s) => match load_scene(d, s, root) {
             Ok(sc) => Some(sc),
             Err(e) => return e,
         },
     };
+    let log_path = match resolve_confined_path(root, &req.log_path) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
     let ingested = match ingest_log_file(
-        Path::new(&req.log_path),
+        &log_path,
         &IngestOptions {
             allow_windows_1252_log: req.allow_win1252,
             ..IngestOptions::default()
@@ -917,16 +1047,24 @@ fn handle_submit_execution_job(
         Err(e) => return e,
     };
 
-    // Idempotency / duplicate-execution guard prior to staging.
-    if workspace_root.join(&req.job_id).exists() {
-        return ToolCallResult::err(
-            "DUPLICATE_JOB_ID",
-            format!(
-                "job '{}' already exists under workspace_root; refusing duplicate execution",
-                req.job_id
-            ),
-        );
+    // Idempotency / duplicate-execution & symlink guard prior to staging.
+    match resolve_confined_job_dir(&workspace_root, &req.job_id) {
+        Ok(Some(_)) => {
+            return ToolCallResult::err(
+                "DUPLICATE_JOB_ID",
+                format!(
+                    "job '{}' already exists under workspace_root; refusing duplicate execution",
+                    req.job_id
+                ),
+            );
+        }
+        Ok(None) => {}
+        Err(e) => return e,
     }
+    let source_drawing = match resolve_confined_path(Some(&workspace_root), &req.source_drawing) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
 
     let accore = match resolve_pinned_path(
         cfg.default_accore_path.as_deref(),
@@ -965,7 +1103,7 @@ fn handle_submit_execution_job(
 
     let run_req = RunJobRequest {
         job_id: req.job_id.clone(),
-        source_drawing: PathBuf::from(&req.source_drawing),
+        source_drawing,
         operation: HeadlessOperation::ExecutePlanSteps,
         output_file_name,
         timeout_secs,
@@ -980,16 +1118,19 @@ fn handle_submit_execution_job(
     let step_deltas =
         read_optional_step_deltas(job_dir.path(), receipt.step_deltas_file.as_deref());
     let preserved_epistemic = req.plan_epistemic.unwrap_or_else(|| "unknown".to_owned());
+    let is_done = receipt.status == cadl_bridge::ReceiptStatus::Done;
 
-    ToolCallResult::ok_json(&json!({
-        "ok": receipt.status == cadl_bridge::ReceiptStatus::Done,
+    let mut res = ToolCallResult::ok_json(&json!({
+        "ok": is_done,
         "job_id": receipt.job_id,
         "job_dir": job_dir.path().display().to_string(),
         "receipt": receipt,
         "step_deltas": step_deltas,
         "plan_epistemic_preserved": preserved_epistemic,
         "epistemic_note": "Execution receipt proves headless command execution only; unverified plans are never automatically upgraded to verified_synthetic_plan.",
-    }))
+    }));
+    res.is_error = !is_done;
+    res
 }
 
 #[derive(Deserialize)]
@@ -1016,34 +1157,37 @@ fn handle_get_job_status(args: Value, cfg: &McpRuntimeConfig) -> ToolCallResult 
         Ok(p) => p,
         Err(e) => return e,
     };
-    let dir = workspace_root.join(&req.job_id);
-    if !dir.is_dir() {
-        return ToolCallResult::ok_json(&json!({
-            "job_id": req.job_id,
-            "state": "not_found",
-        }));
-    }
+    let dir = match resolve_confined_job_dir(&workspace_root, &req.job_id) {
+        Ok(Some(d)) if d.is_dir() => d,
+        Ok(_) => {
+            return ToolCallResult::ok_json(&json!({
+                "job_id": req.job_id,
+                "state": "not_found",
+            }));
+        }
+        Err(e) => return e,
+    };
 
-    let lock_present = dir.join("job.transition.lock").exists();
+    let lock_present = fs::symlink_metadata(dir.join("job.transition.lock")).is_ok();
     let receipt: Option<JobReceiptDto> = ["receipt.done.json", "receipt.failed.json"]
         .into_iter()
         .find_map(|name| {
             let p = dir.join(name);
-            p.is_file()
-                .then(|| fs::read_to_string(&p).ok())
+            is_regular_non_symlink(&p)
+                .then(|| read_to_string_limited(&p, MAX_MCP_JSON_BYTES).ok())
                 .flatten()
                 .and_then(|s| serde_json::from_str::<JobReceiptDto>(&s).ok())
         });
 
-    let state = if dir.join("receipt.done.json").is_file() {
+    let state = if is_regular_non_symlink(&dir.join("receipt.done.json")) {
         "done"
-    } else if dir.join("receipt.failed.json").is_file() {
+    } else if is_regular_non_symlink(&dir.join("receipt.failed.json")) {
         "failed"
-    } else if dir.join("job.cancelled.json").is_file() {
+    } else if is_regular_non_symlink(&dir.join("job.cancelled.json")) {
         "cancelled"
-    } else if dir.join("job.claimed.json").is_file() {
+    } else if is_regular_non_symlink(&dir.join("job.claimed.json")) {
         "claimed"
-    } else if dir.join("job.ready.json").is_file() {
+    } else if is_regular_non_symlink(&dir.join("job.ready.json")) {
         "ready"
     } else {
         "unknown"
@@ -1103,13 +1247,16 @@ fn handle_cancel_job(args: Value, cfg: &McpRuntimeConfig) -> ToolCallResult {
         Ok(p) => p,
         Err(e) => return e,
     };
-    let dir_path = workspace_root.join(&req.job_id);
-    if !dir_path.is_dir() {
-        return ToolCallResult::err(
-            "JOB_NOT_FOUND",
-            format!("job directory '{}' does not exist", req.job_id),
-        );
-    }
+    let dir_path = match resolve_confined_job_dir(&workspace_root, &req.job_id) {
+        Ok(Some(d)) if d.is_dir() => d,
+        Ok(_) => {
+            return ToolCallResult::err(
+                "JOB_NOT_FOUND",
+                format!("job directory '{}' does not exist", req.job_id),
+            );
+        }
+        Err(e) => return e,
+    };
 
     let job_dir = JobDirectory::open_existing(dir_path);
     match job_dir.cancel_unclaimed_job() {
@@ -1147,7 +1294,7 @@ fn resolve_pinned_path(
             ))
         }
         (Some(default_path), _) => Ok(default_path.to_path_buf()),
-        (None, Some(req_path)) => Ok(PathBuf::from(req_path)),
+        (None, Some(req_path)) => resolve_confined_path(None, req_path),
         (None, None) => Err(ToolCallResult::err(
             missing_code,
             format!("requires '{label}' or configured server default"),
@@ -1163,7 +1310,10 @@ fn read_optional_step_deltas(job_dir: &Path, rel_name: Option<&str>) -> Vec<Valu
         return Vec::new();
     }
     let path = job_dir.join(name);
-    let Ok(raw) = fs::read_to_string(path) else {
+    if !is_regular_non_symlink(&path) {
+        return Vec::new();
+    }
+    let Ok(raw) = read_to_string_limited(&path, MAX_MCP_JSON_BYTES) else {
         return Vec::new();
     };
     raw.lines()

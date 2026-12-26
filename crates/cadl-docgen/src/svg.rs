@@ -238,6 +238,20 @@ fn write_grid(
     }
 }
 
+/// Sanitizes a DXF entity type string into a safe lowercase CSS class slug.
+fn sanitize_css_class_slug(raw: &str) -> String {
+    let slug: String = raw
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    if slug.is_empty() {
+        "unknown".to_owned()
+    } else {
+        slug
+    }
+}
+
 fn write_entity(out: &mut String, entity: &EntitySummaryDto, proj: &Projection) {
     let handle_attr = entity
         .handle
@@ -247,9 +261,9 @@ fn write_entity(out: &mut String, entity: &EntitySummaryDto, proj: &Projection) 
     let etype_esc = escape_xml(&entity.entity_type);
     let layer_esc = escape_xml(&entity.layer);
     let tooltip = escape_xml(&entity_tooltip(entity));
+    let class_slug = sanitize_css_class_slug(&entity.entity_type);
     let common = format!(
-        "class=\"cad-entity cad-{}\"{handle_attr} data-entity-type=\"{etype_esc}\" data-layer=\"{layer_esc}\"",
-        entity.entity_type.to_ascii_lowercase()
+        "class=\"cad-entity cad-{class_slug}\"{handle_attr} data-entity-type=\"{etype_esc}\" data-layer=\"{layer_esc}\""
     );
 
     match entity.entity_type.as_str() {

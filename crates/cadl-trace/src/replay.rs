@@ -316,6 +316,13 @@ fn replay_internal(
 
     for (idx, event) in events.iter().enumerate() {
         let expected_seq = idx as u64;
+        if event.seq != expected_seq {
+            return Err(TraceError::SequenceGapOrRegression {
+                expected: expected_seq,
+                found: event.seq,
+                line: idx + 1,
+            });
+        }
         if let Some(limit) = target_seq
             && event.seq > limit
         {
@@ -330,14 +337,6 @@ fn replay_internal(
                 expected: session_id,
                 found: event.session_id.clone(),
                 seq: event.seq,
-            });
-        }
-
-        if event.seq != expected_seq {
-            return Err(TraceError::SequenceGapOrRegression {
-                expected: expected_seq,
-                found: event.seq,
-                line: event_count + 1,
             });
         }
         last_seq = Some(event.seq);
@@ -424,16 +423,21 @@ fn replay_internal(
                 active_ucs = Some(after.clone());
             }
             TraceEventPayloadDto::SceneKeyframe {
-                command_count,
                 state_sha256,
                 entities: kf_entities,
                 sysvars: kf_sysvars,
                 ..
             } => {
                 // Opening baseline keyframe on a pre-existing drawing seeds initial state only
-                // before any entity delta or command has executed, and only when its own digest
-                // matches (plus sysvars match SessionStart if already recorded).
-                if !saw_entity_delta && entities.is_empty() && *command_count == 0 {
+                // before any entity delta or command lifecycle has executed, and only when its
+                // own digest matches (plus sysvars match SessionStart if already recorded).
+                if !saw_entity_delta
+                    && entities.is_empty()
+                    && completed == 0
+                    && cancelled == 0
+                    && failed == 0
+                    && open_commands.is_empty()
+                {
                     let baseline_sha = compute_state_sha256(kf_entities, kf_sysvars)?;
                     let mut diff_sysvars = Vec::new();
                     if !sysvars.is_empty() {

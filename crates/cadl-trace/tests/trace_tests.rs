@@ -516,3 +516,220 @@ fn seeds_verified_opening_baseline_keyframe_and_rejects_tampered_baseline() {
     assert!(!bad_tl.keyframe_checks[1].matched);
     assert_eq!(bad_tl.keyframe_checks[1].missing_handles, vec!["2E0"]);
 }
+
+#[test]
+fn canonical_state_sha256_pins_float_formatting_vectors() {
+    let empty_entities = BTreeMap::new();
+    let mut sysvars = BTreeMap::new();
+    sysvars.insert("a_zero".to_owned(), SysVarValueDto::Float(0.0));
+    sysvars.insert("b_neg_zero".to_owned(), SysVarValueDto::Float(-0.0));
+    sysvars.insert("c_1e_5".to_owned(), SysVarValueDto::Float(1e-5));
+    sysvars.insert("d_1e_15".to_owned(), SysVarValueDto::Float(1e-15));
+    sysvars.insert("e_1e20".to_owned(), SysVarValueDto::Float(1e20));
+
+    let expected_json = r#"{"entities":{},"sysvars":{"a_zero":{"value":0,"var_type":"float"},"b_neg_zero":{"value":0,"var_type":"float"},"c_1e_5":{"value":0.00001,"var_type":"float"},"d_1e_15":{"value":0.000000000000001,"var_type":"float"},"e_1e20":{"value":100000000000000000000,"var_type":"float"}}}"#;
+    let actual_sha = compute_state_sha256(&empty_entities, &sysvars).expect("hash vectors");
+    assert_eq!(
+        actual_sha,
+        cadl_ingest::sha256_hex(expected_json.as_bytes())
+    );
+
+    let mut pos_zero = BTreeMap::new();
+    pos_zero.insert("z".to_owned(), SysVarValueDto::Float(0.0));
+    let mut neg_zero = BTreeMap::new();
+    neg_zero.insert("z".to_owned(), SysVarValueDto::Float(-0.0));
+    assert_eq!(
+        compute_state_sha256(&empty_entities, &pos_zero).expect("pos zero"),
+        compute_state_sha256(&empty_entities, &neg_zero).expect("neg zero")
+    );
+}
+
+#[test]
+fn replay_until_seq_rejects_gaps_and_untrusted_baseline_after_open_command() {
+    let sid = "s_gap";
+    let e0 = env_evt(
+        sid,
+        0,
+        None,
+        0,
+        None,
+        TraceEventPayloadDto::StageMarker {
+            label: "a".to_owned(),
+        },
+    );
+    let e2 = env_evt(
+        sid,
+        2,
+        None,
+        0,
+        None,
+        TraceEventPayloadDto::StageMarker {
+            label: "b".to_owned(),
+        },
+    );
+    let e1 = env_evt(
+        sid,
+        1,
+        None,
+        0,
+        None,
+        TraceEventPayloadDto::StageMarker {
+            label: "c".to_owned(),
+        },
+    );
+    assert_eq!(
+        TraceTimeline::replay_until_seq(&[e0, e2, e1], 1)
+            .expect_err("gap before target_seq cutoff rejected")
+            .code(),
+        "TRACE_SEQUENCE_ERROR"
+    );
+
+    // Untrusted command_count=0 must NOT allow baseline seeding once a command has opened.
+    let mut kf_entities = BTreeMap::new();
+    kf_entities.insert("H9".to_owned(), line_rec("H9", "0", 12.0));
+    let kf_sysvars = BTreeMap::new();
+    let kf_sha = compute_state_sha256(&kf_entities, &kf_sysvars).expect("hash");
+    let open_cmd = vec![
+        env_evt(
+            sid,
+            0,
+            Some(1),
+            1,
+            None,
+            TraceEventPayloadDto::CommandLifecycle {
+                phase: CommandPhase::WillStart,
+                global_name: "_LINE".to_owned(),
+                local_name: None,
+                status_note: None,
+            },
+        ),
+        env_evt(
+            sid,
+            1,
+            Some(1),
+            1,
+            None,
+            TraceEventPayloadDto::SceneKeyframe {
+                command_count: 0,
+                entity_count: 1,
+                state_sha256: kf_sha,
+                entities: kf_entities,
+                sysvars: kf_sysvars,
+            },
+        ),
+    ];
+    let tl = TraceTimeline::replay(&open_cmd).expect("replays without seeding");
+    assert!(tl.entities.is_empty());
+    assert!(!tl.keyframe_checks[0].matched);
+    assert_eq!(tl.keyframe_checks[0].extra_handles.len(), 0);
+    assert_eq!(tl.keyframe_checks[0].missing_handles, vec!["H9"]);
+}
+
+#[test]
+fn strips_utf8_bom_validates_prefix_on_from_seq_and_supports_byte_offset_tail() {
+    let dir = env::temp_dir().join(format!("cadl_trace_bom_tail_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let path = dir.join("events.jsonl");
+
+    let sid = "s_bom";
+    let e0 = env_evt(
+        sid,
+        0,
+        None,
+        0,
+        None,
+        TraceEventPayloadDto::StageMarker {
+            label: "zero".to_owned(),
+        },
+    );
+    let e1 = env_evt(
+        sid,
+        1,
+        None,
+        0,
+        None,
+        TraceEventPayloadDto::StageMarker {
+            label: "one".to_owned(),
+        },
+    );
+    let e2 = env_evt(
+        sid,
+        2,
+        None,
+        0,
+        None,
+        TraceEventPayloadDto::StageMarker {
+            label: "two".to_owned(),
+        },
+    );
+
+    let line0 = serde_json::to_string(&e0).expect("ser 0");
+    let line1 = serde_json::to_string(&e1).expect("ser 1");
+    let line2 = serde_json::to_string(&e2).expect("ser 2");
+    let bom_payload = format!("\u{FEFF}{line0}\n{line1}\n");
+    fs::write(&path, bom_payload.as_bytes()).expect("write bom trace");
+
+    let parsed = parse_trace_jsonl(&bom_payload, Some(sid), 0).expect("parse with BOM");
+    assert_eq!(parsed, vec![e0.clone(), e1.clone()]);
+
+    let loaded = read_trace_jsonl(&path).expect("read with BOM");
+    assert_eq!(loaded, vec![e0.clone(), e1.clone()]);
+
+    let (chunk1, offset1) =
+        cadl_trace::read_trace_jsonl_from_offset(&path, sid, 0, 0).expect("offset read 1");
+    assert_eq!(chunk1, vec![e0, e1]);
+    assert_eq!(offset1, bom_payload.len() as u64);
+
+    // Append partial line without trailing newline: offset reader holds offset steady.
+    let partial = format!("{line2}\n");
+    let split = partial.len() / 2;
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("open append");
+    std::io::Write::write_all(&mut file, &partial.as_bytes()[..split]).expect("write half");
+    drop(file);
+    let (empty, same_offset) =
+        cadl_trace::read_trace_jsonl_from_offset(&path, sid, offset1, 2).expect("partial ignored");
+    assert!(empty.is_empty());
+    assert_eq!(same_offset, offset1);
+
+    // Finish line 2 and tail incrementally.
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("open append 2");
+    std::io::Write::write_all(&mut file, &partial.as_bytes()[split..]).expect("write rest");
+    drop(file);
+    let (chunk2, offset2) =
+        cadl_trace::read_trace_jsonl_from_offset(&path, sid, offset1, 2).expect("offset read 2");
+    assert_eq!(chunk2, vec![e2]);
+    assert_eq!(offset2, offset1 + partial.len() as u64);
+
+    // read_trace_jsonl_from must reject corrupt session_id before from_seq.
+    let bad_path = dir.join("bad_prefix.jsonl");
+    let bad_e0 = env_evt(
+        "wrong_session",
+        0,
+        None,
+        0,
+        None,
+        TraceEventPayloadDto::StageMarker {
+            label: "bad".to_owned(),
+        },
+    );
+    let bad_content = format!(
+        "{}\n{line1}\n",
+        serde_json::to_string(&bad_e0).expect("ser")
+    );
+    fs::write(&bad_path, bad_content.as_bytes()).expect("write bad prefix");
+    assert_eq!(
+        read_trace_jsonl_from(&bad_path, sid, 1)
+            .expect_err("corrupt prefix rejected")
+            .code(),
+        "TRACE_SESSION_MISMATCH"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -32,7 +32,8 @@ impl fmt::Display for ExplainerError {
 
 impl std::error::Error for ExplainerError {}
 
-/// Trait implemented by offline mocks or runtime-configured OpenAI-compatible HTTP providers.
+/// Trait implemented by offline mocks or optional caller-supplied explanation providers.
+/// (No built-in HTTP or AI client exists in `cadl-explainer`.)
 pub trait ExplainerProvider {
     /// Short non-secret label describing this provider.
     fn provider_label(&self) -> &'static str;

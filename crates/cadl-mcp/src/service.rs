@@ -13,7 +13,7 @@ use crate::protocol::{
 use crate::tools::{dispatch_tool, tool_catalog};
 
 /// Optional server defaults for execution and status tools.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct McpRuntimeConfig {
     /// Default isolated job root directory (`workspace_root/<job_id>`).
     pub default_workspace_root: Option<PathBuf>,
@@ -21,8 +21,20 @@ pub struct McpRuntimeConfig {
     pub default_accore_path: Option<PathBuf>,
     /// Default path to `Cadl.Autocad.Core.dll`.
     pub default_worker_dll_path: Option<PathBuf>,
-    /// When `true`, `cadl_submit_execution_job` is refused before staging any job directory.
+    /// When `true` (the secure default), `cadl_submit_execution_job` and `cadl_cancel_job`
+    /// are refused before staging or mutating any job directory.
     pub execution_disabled: bool,
+}
+
+impl Default for McpRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            default_workspace_root: None,
+            default_accore_path: None,
+            default_worker_dll_path: None,
+            execution_disabled: true,
+        }
+    }
 }
 
 /// Transport-independent MCP service wrapping existing CADLearn library crates.

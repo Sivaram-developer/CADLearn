@@ -100,26 +100,47 @@ impl ParsedInput {
     }
 }
 
-/// Returns `true` when `trimmed` represents an explicit command cancellation echo.
+/// Returns `true` for explicit cancellation markers that cannot be ordinary free-form text.
 #[must_use]
-pub(crate) fn is_cancellation_line(trimmed: &str) -> bool {
+pub(crate) fn is_explicit_cancellation_line(trimmed: &str) -> bool {
     let lower = trimmed.to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "*cancel*" | "cancel" | "<esc>" | "*escape*" | "*cancelled*"
+        "*cancel*" | "<esc>" | "*escape*" | "*cancelled*"
     ) || lower.ends_with("*cancel*")
+}
+
+/// Returns `true` when `trimmed` represents an explicit command cancellation echo.
+#[must_use]
+pub(crate) fn is_cancellation_line(trimmed: &str) -> bool {
+    trimmed.eq_ignore_ascii_case("cancel") || is_explicit_cancellation_line(trimmed)
 }
 
 /// Parses a single response text against optional bracketed prompt options (`[Arc/Close/Undo]`).
 #[must_use]
 pub(crate) fn parse_input(raw: &str, prompt_options: &[String]) -> ParsedInput {
+    parse_input_with_mode(raw, prompt_options, true)
+}
+
+/// Parses a single response text, optionally treating bare `"cancel"` as free-form text.
+#[must_use]
+pub(crate) fn parse_input_with_mode(
+    raw: &str,
+    prompt_options: &[String],
+    allow_bare_cancel: bool,
+) -> ParsedInput {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return ParsedInput::EmptyEnter {
             raw: raw.to_owned(),
         };
     }
-    if is_cancellation_line(trimmed) {
+    let is_cancel = if allow_bare_cancel {
+        is_cancellation_line(trimmed)
+    } else {
+        is_explicit_cancellation_line(trimmed)
+    };
+    if is_cancel {
         return ParsedInput::Cancellation {
             raw: raw.to_owned(),
         };

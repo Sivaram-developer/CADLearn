@@ -15,11 +15,13 @@ public sealed class CoachEngineClient : IDisposable
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(5);
+
     private readonly Process _process;
     private readonly StreamWriter _stdin;
     private readonly StreamReader _stdout;
     private readonly object _sync = new();
-    private bool _disposed;
+    private int _disposed;
 
     public CoachEngineClient(string cadlExecutablePath, string planJsonPath)
     {
@@ -28,7 +30,6 @@ public sealed class CoachEngineClient : IDisposable
             FileName = cadlExecutablePath,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
-            RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
@@ -46,12 +47,19 @@ public sealed class CoachEngineClient : IDisposable
     {
         lock (_sync)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             var payload = JsonSerializer.Serialize(cadEvent, JsonOpts);
             _stdin.WriteLine(payload);
             _stdin.Flush();
 
-            var response = _stdout.ReadLine()
+            var readTask = _stdout.ReadLineAsync();
+            if (!readTask.Wait(ReadTimeout))
+            {
+                try { _process.Kill(entireProcessTree: true); } catch { /* ignore shutdown race */ }
+                throw new TimeoutException(
+                    $"Timed out waiting for cadl coach-stdio feedback after {ReadTimeout.TotalSeconds:0}s.");
+            }
+            var response = readTask.GetAwaiter().GetResult()
                 ?? throw new IOException("cadl coach-stdio exited unexpectedly before returning feedback.");
             return JsonSerializer.Deserialize<CoachFeedback>(response, JsonOpts)
                 ?? throw new InvalidDataException("Malformed CoachFeedback JSON from cadl coach-stdio.");
@@ -60,31 +68,24 @@ public sealed class CoachEngineClient : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+        // Kill the child process before taking _sync so any blocked ReadLineAsync unblocks immediately.
+        try
+        {
+            if (!_process.HasExited)
+            {
+                _process.Kill(entireProcessTree: true);
+            }
+        }
+        catch { /* ignore shutdown race */ }
         lock (_sync)
         {
-            if (_disposed)
-            {
-                return;
-            }
-            _disposed = true;
             try { _stdin.Dispose(); } catch { /* ignore shutdown race */ }
-            try
-            {
-                if (!_process.HasExited)
-                {
-                    _process.WaitForExit(1500);
-                }
-                if (!_process.HasExited)
-                {
-                    _process.Kill(entireProcessTree: true);
-                }
-            }
-            catch { /* ignore shutdown race */ }
-            finally
-            {
-                _stdout.Dispose();
-                _process.Dispose();
-            }
+            try { _stdout.Dispose(); } catch { /* ignore shutdown race */ }
+            try { _process.Dispose(); } catch { /* ignore shutdown race */ }
         }
     }
 }

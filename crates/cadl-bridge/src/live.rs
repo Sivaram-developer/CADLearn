@@ -3,7 +3,6 @@
 //! Strictly separated from headless `accoreconsole.exe` execution: never launches AutoCAD,
 //! never touches lock files, never writes to the session directory, and never steals focus.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use cadl_trace::{
@@ -129,11 +128,10 @@ fn verify_optional_paired_file(
         return Ok(None);
     }
     if let Some(expected) = expected_sha {
-        let bytes = fs::read(&path).map_err(|err| BridgeError::Io {
+        let actual = cadl_ingest::sha256_file(&path).map_err(|err| BridgeError::Io {
             path: path.display().to_string(),
             message: err.to_string(),
         })?;
-        let actual = cadl_ingest::sha256_hex(&bytes);
         if actual != expected {
             return Err(BridgeError::HashMismatch {
                 label: name.to_owned(),

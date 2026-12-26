@@ -1,11 +1,92 @@
 //! Isolated headless `accoreconsole.exe` supervisor with CLR checks, timeouts, and cleanup.
 
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Maximum accepted worker DLL size when hashing during runtime qualification: 64 MiB.
+const MAX_WORKER_DLL_BYTES: u64 = 64 * 1024 * 1024;
+
+struct ChildGuard {
+    child: Option<Child>,
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn spawn_and_wait_with_logs(
+    cmd: &mut Command,
+    stdout_path: &Path,
+    stderr_path: &Path,
+    timeout: Duration,
+    job_id: &str,
+    timeout_secs: u64,
+    exe_label: &Path,
+) -> Result<(), BridgeError> {
+    let stdout_file = File::create(stdout_path).map_err(|err| BridgeError::Io {
+        path: stdout_path.display().to_string(),
+        message: err.to_string(),
+    })?;
+    let stderr_file = File::create(stderr_path).map_err(|err| BridgeError::Io {
+        path: stderr_path.display().to_string(),
+        message: err.to_string(),
+    })?;
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
+        .spawn()
+        .map_err(|err| BridgeError::Io {
+            path: exe_label.display().to_string(),
+            message: err.to_string(),
+        })?;
+    let mut guard = ChildGuard { child: Some(child) };
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        let Some(ref mut proc_child) = guard.child else {
+            return Ok(());
+        };
+        match proc_child.try_wait() {
+            Ok(Some(status)) => {
+                guard.child = None;
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(BridgeError::ProcessFailed {
+                    exit_code: status.code(),
+                    message: format!(
+                        "accoreconsole.exe exited with status {status} for job '{job_id}'"
+                    ),
+                });
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    return Err(BridgeError::Timeout {
+                        job_id: job_id.to_owned(),
+                        timeout_secs,
+                    });
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(err) => {
+                return Err(BridgeError::Io {
+                    path: exe_label.display().to_string(),
+                    message: err.to_string(),
+                });
+            }
+        }
+    }
+}
 
 use cadl_trace::HostClrTarget;
 
@@ -70,8 +151,8 @@ impl JobExecutor for ProcessAccoreExecutor {
             message: err.to_string(),
         })?;
 
-        let mut child = Command::new(&self.accore_executable)
-            .current_dir(job_dir.path())
+        let mut cmd = Command::new(&self.accore_executable);
+        cmd.current_dir(job_dir.path())
             .arg("/i")
             .arg(&working_copy)
             .arg("/s")
@@ -81,52 +162,16 @@ impl JobExecutor for ProcessAccoreExecutor {
             .arg("/isolate")
             .arg(format!("CADL_{}", job.job_id))
             .arg(&isolate_dir)
-            .env("CADL_JOB_DIR", job_dir.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| BridgeError::Io {
-                path: self.accore_executable.display().to_string(),
-                message: err.to_string(),
-            })?;
-
-        let deadline = Instant::now() + timeout;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    if status.success() {
-                        return Ok(());
-                    }
-                    return Err(BridgeError::ProcessFailed {
-                        exit_code: status.code(),
-                        message: format!(
-                            "accoreconsole.exe exited with status {status} for job '{}'",
-                            job.job_id
-                        ),
-                    });
-                }
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(BridgeError::Timeout {
-                            job_id: job.job_id.clone(),
-                            timeout_secs: job.timeout_secs,
-                        });
-                    }
-                    thread::sleep(Duration::from_millis(50));
-                }
-                Err(err) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(BridgeError::Io {
-                        path: self.accore_executable.display().to_string(),
-                        message: err.to_string(),
-                    });
-                }
-            }
-        }
+            .env("CADL_JOB_DIR", job_dir.path());
+        spawn_and_wait_with_logs(
+            &mut cmd,
+            &job_dir.path().join("stdout.log"),
+            &job_dir.path().join("stderr.log"),
+            timeout,
+            &job.job_id,
+            job.timeout_secs,
+            &self.accore_executable,
+        )
     }
 }
 
@@ -175,10 +220,11 @@ impl AccoreSupervisor {
         let worker_rc = sibling_runtimeconfig_path(worker_dll_path);
         let host_clr = detect_clr_from_runtimeconfig(&host_rc)?;
         let worker_clr = detect_clr_from_runtimeconfig(&worker_rc)?;
-        let dll_bytes = fs::read(worker_dll_path).map_err(|err| BridgeError::Io {
-            path: worker_dll_path.display().to_string(),
-            message: err.to_string(),
-        })?;
+        let dll_bytes = cadl_ingest::read_bytes_limited(worker_dll_path, MAX_WORKER_DLL_BYTES)
+            .map_err(|err| BridgeError::Io {
+                path: worker_dll_path.display().to_string(),
+                message: err.to_string(),
+            })?;
         let worker_dll_sha256 = cadl_ingest::sha256_hex(&dll_bytes);
 
         let (qualified, reason) = match assert_clr_compatible(&host_clr, &worker_clr) {
@@ -252,7 +298,7 @@ impl AccoreSupervisor {
         };
         job_dir.stage_job(&job)?;
 
-        let script = generate_bootstrap_script(&self.qualification.worker_dll_path);
+        let script = try_generate_bootstrap_script(&self.qualification.worker_dll_path)?;
         write_synced_bytes(&job_dir.bootstrap_script_path(), script.as_bytes())?;
 
         executor.execute(&job_dir, &job, Duration::from_secs(req.timeout_secs))?;
@@ -261,14 +307,105 @@ impl AccoreSupervisor {
     }
 }
 
-/// Generates a minimal deterministic AutoCAD Core Console bootstrap script.
-#[must_use]
-pub fn generate_bootstrap_script(worker_dll_path: &str) -> String {
+/// Validates `worker_dll_path` and generates a deterministic AutoCAD Core Console bootstrap script.
+pub fn try_generate_bootstrap_script(worker_dll_path: &str) -> Result<String, BridgeError> {
+    crate::protocol::validate_worker_dll_path(worker_dll_path)?;
     let escaped = worker_dll_path.replace('\\', "/").replace('"', "\\\"");
     let mut s = String::new();
     let _ = writeln!(s, "(command \"_.NETLOAD\" \"{escaped}\")");
     let _ = writeln!(s, "CADL_RUN_JOB");
     let _ = writeln!(s, "_.QUIT");
     let _ = writeln!(s, "_Y");
-    s
+    Ok(s)
+}
+
+/// Generates a minimal deterministic AutoCAD Core Console bootstrap script.
+///
+/// # Panics
+/// Panics if `worker_dll_path` is empty or contains control characters (prefer
+/// [`try_generate_bootstrap_script`] when handling untrusted input).
+#[must_use]
+pub fn generate_bootstrap_script(worker_dll_path: &str) -> String {
+    match try_generate_bootstrap_script(worker_dll_path) {
+        Ok(script) => script,
+        Err(err) => panic!("{err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spawn_and_wait_with_logs;
+    use std::env;
+    use std::fs;
+    use std::process::Command;
+    use std::time::Duration;
+
+    #[test]
+    fn redirects_stdout_and_stderr_logs_and_kills_on_timeout() {
+        let dir = env::temp_dir().join(format!("cadl_bridge_logs_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let stdout_path = dir.join("stdout.log");
+        let stderr_path = dir.join("stderr.log");
+
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd.exe");
+            c.args(["/C", "echo hello_out & echo hello_err 1>&2"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "echo hello_out; echo hello_err 1>&2"]);
+            c
+        };
+
+        spawn_and_wait_with_logs(
+            &mut cmd,
+            &stdout_path,
+            &stderr_path,
+            Duration::from_secs(5),
+            "log_ok",
+            5,
+            std::path::Path::new("shell"),
+        )
+        .expect("echo succeeds");
+        assert!(
+            fs::read_to_string(&stdout_path)
+                .expect("read stdout")
+                .contains("hello_out")
+        );
+        assert!(
+            fs::read_to_string(&stderr_path)
+                .expect("read stderr")
+                .contains("hello_err")
+        );
+
+        #[cfg(windows)]
+        let mut slow = {
+            let mut c = Command::new("cmd.exe");
+            c.args(["/C", "ping -n 6 127.0.0.1 >nul 2>&1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut slow = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "sleep 5"]);
+            c
+        };
+
+        let err = spawn_and_wait_with_logs(
+            &mut slow,
+            &stdout_path,
+            &stderr_path,
+            Duration::from_millis(100),
+            "log_timeout",
+            1,
+            std::path::Path::new("shell"),
+        )
+        .expect_err("slow child times out");
+        assert_eq!(err.code(), "BRIDGE_TIMEOUT");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
