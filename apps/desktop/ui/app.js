@@ -221,6 +221,7 @@ const el = {
   chkTlFiltered: document.getElementById("chk-tl-filtered"),
   tlStatus: document.getElementById("tl-status"),
   tlNote: document.getElementById("tl-note"),
+  toastRegion: document.getElementById("toast-region"),
 };
 
 function baseName(path) {
@@ -228,9 +229,54 @@ function baseName(path) {
   return String(path).split(/[\\/]/).pop() || path;
 }
 
+function showToast(message, tone = "") {
+  if (!el.toastRegion || !message) return;
+  const maxToasts = 3;
+  while (el.toastRegion.children.length >= maxToasts) {
+    el.toastRegion.firstElementChild?.remove();
+  }
+  const toast = makeEl("div", tone ? `toast ${tone}` : "toast");
+  toast.setAttribute("role", tone === "error" ? "alert" : "status");
+  const msgEl = makeEl("span", "toast-msg", message);
+  const closeBtn = makeEl("button", "toast-dismiss", "×");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Dismiss notification");
+  toast.append(msgEl, closeBtn);
+  el.toastRegion.appendChild(toast);
+
+  let timer = null;
+  let closed = false;
+  const dismiss = () => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    toast.classList.remove("is-open");
+    toast.classList.add("is-closing");
+    setTimeout(() => toast.remove(), 220);
+  };
+  const autoMs = tone === "error" ? 6000 : 3200;
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(dismiss, autoMs);
+  };
+  toast.addEventListener("pointerenter", () => clearTimeout(timer));
+  toast.addEventListener("pointerleave", arm);
+  toast.addEventListener("click", dismiss);
+  closeBtn.addEventListener("click", (e) => { e.stopPropagation(); dismiss(); });
+
+  requestAnimationFrame(() => {
+    toast.classList.add("is-open");
+  });
+  arm();
+}
+
 function setStatus(message, tone = "") {
   el.statusBar.textContent = message;
+  el.statusBar.title = message;
   el.statusBar.className = tone ? `status-bar ${tone}` : "status-bar";
+  if (tone === "ok" || tone === "error") {
+    showToast(message, tone);
+  }
 }
 
 function syncDirtyBadge() {
@@ -737,7 +783,7 @@ function renderPlanView() {
       const track = makeEl("div", "score-track");
       const fill = makeEl("div", `score-fill ${fillCls}`.trim());
       const pct = val === 0 ? 0 : Math.max(2, Math.min(100, Math.round((Math.abs(val) / Math.max(1, commonMax)) * 100)));
-      fill.style.width = `${pct}%`;
+      fill.style.transform = `scaleX(${pct / 100})`;
       track.appendChild(fill);
       row.append(makeEl("span", "score-label", label), track, makeEl("span", "score-val", String(val)));
       el.planScoreBars.appendChild(row);
@@ -2386,18 +2432,18 @@ async function handlePickFile(kind) {
 
 function wireSplitter(handle, side) {
   let active = false, startX = 0, startW = 0;
-  const getCurrent = () => parseInt(
-    getComputedStyle(document.documentElement).getPropertyValue(side === "left" ? "--pane-left-w" : "--pane-right-w"),
+  const getPaneWidth = (which) => parseInt(
+    getComputedStyle(document.documentElement).getPropertyValue(which === "left" ? "--pane-left-w" : "--pane-right-w"),
     10
-  ) || (side === "left" ? 256 : 448);
+  ) || (which === "left" ? 256 : 448);
   handle.addEventListener("pointerdown", (e) => {
-    active = true; startX = e.clientX; startW = getCurrent();
+    active = true; startX = e.clientX; startW = getPaneWidth(side);
     handle.classList.add("dragging"); handle.setPointerCapture(e.pointerId);
   });
   handle.addEventListener("pointermove", (e) => {
     if (!active) return;
     const next = side === "left" ? startW + (e.clientX - startX) : startW - (e.clientX - startX);
-    applyPaneWidths(side === "left" ? next : (state.prefs?.pane_left_w ?? 256), side === "right" ? next : (state.prefs?.pane_right_w ?? 448));
+    applyPaneWidths(side === "left" ? next : getPaneWidth("left"), side === "right" ? next : getPaneWidth("right"));
   });
   const finish = () => { if (!active) return; active = false; handle.classList.remove("dragging"); persistPrefs(); };
   handle.addEventListener("pointerup", finish);
