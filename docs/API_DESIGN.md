@@ -25,7 +25,7 @@ Every layer boundary exposes versioned, self-describing JSON DTOs decoupled from
 | L5 | `cadl-explainer` | `cadl.explainer.step` | `1.0.0` | Implemented (offline-default trait + anti-fabrication verifier; no default HTTP deps) |
 | L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.2.0` | Implemented (per-version verification, match statuses, synthetic-plan provenance & v1.1 HTML/MD parity without bogus `lines 0–0`, optional explanation overlay, SVG) |
 | L6 (Template) | `cadl-docgen` | `cadl.docgen.template` | `1.0.0` | Implemented (reusable boilerplate & annotation snippets without session provenance) |
-| MCP | `cadl-mcp` | `tools/list` + `tools/call` (12 tools, JSON-RPC 2.0 stdio) | `1.0.0` | Slice E Implemented (replaceable transport, zero core logic) |
+| MCP | `cadl-mcp` | `tools/list` + `tools/call` (14 tools, JSON-RPC 2.0 stdio) | `1.0.0` | Slice E Implemented (replaceable transport, zero core logic; includes `cadl_extract_scene` & `cadl_convert_dwg_to_dxf`) |
 | Phase 3 (Coach) | `cadl-cli` | `cadl.coach.{plan,event,feedback}` | `1.0.0` | Implemented (pure-Rust replay engine + stdio NDJSON IPC + thin AutoCAD `.NET` plugin) |
 
 ## 2. Versioning Policy
@@ -65,6 +65,8 @@ pub trait DxfAnalyzer {
 - `cadl analyze-dxf --dxf <path> [--out <scene.json>]`
 - `cadl trace-replay --trace <events.jsonl> [--at-seq <N>] [--out <json>]`
 - `cadl bridge-qualify --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> [--out <json>]`
+- `cadl extract-scene --input <dwg|dxf> --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> --work-dir <dir> [--job-id <id>] [--timeout <secs>] [--out <scene.json>]`
+- `cadl convert-dwg --input <dwg|dxf> --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> --work-dir <dir> [--job-id <id>] [--timeout <secs>] [--out <out.dxf>]`
 - `cadl kb-build --exercises <dir> [--feedback <feedback.json>] [--out <kb.json>]`
 - `cadl feedback --kb <kb.json> --ledger <feedback.json> [--out <kb.json>]`
 - `cadl plan (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--out <plan.json>]`
@@ -82,4 +84,4 @@ pub trait DxfAnalyzer {
 - Speaks newline-delimited JSON-RPC 2.0 (MCP `2024-11-05` / `2025-03-26`) over stdin/stdout with zero duplicated core logic.
 - Without `--accore`, both execution submission and cancellation are disabled (`EXECUTION_DISABLED`) while read-only inspection/planning/teaching tools remain available.
 - When `--accore` is supplied, `--worker-dll` and `--workspace-root` are required at startup; all three paths are pinned and cannot be overridden by callers (`EXECUTION_PATH_OVERRIDE_FORBIDDEN`).
-- Headless execution allowlist (`cadl-mcp/src/safety.rs`) mirrors the 24 AutoCAD `2027`-qualified pure-`AcDbMgd` commands in `PlanStepExecutor.cs` (`ARC`, `ARRAYPOLAR`, `ARRAYRECT`, `CHAMFER`, `CIRCLE`, `COPY`, `DIMLINEAR`, `ERASE`, `EXTEND`, `FILLET`, `HATCH`, `INSERT`, `LAYER`, `LINE`, `MIRROR`, `MOVE`, `MTEXT`, `OFFSET`, `PLINE`, `RECTANG`, `ROTATE`, `TEXT`, `TRIM`, `UCS`); `ARRAY`, `ARRAYPATH`, and `MINSERT` remain explicitly unsupported.
+- Headless execution allowlist (`cadl-mcp/src/safety.rs`) mirrors all 27 AutoCAD `2027`-qualified pure-`AcDbMgd` commands in `PlanStepExecutor.cs` (`ARC`, `ARRAY`, `ARRAYPATH`, `ARRAYPOLAR`, `ARRAYRECT`, `CHAMFER`, `CIRCLE`, `COPY`, `DIMLINEAR`, `ERASE`, `EXTEND`, `FILLET`, `HATCH`, `INSERT`, `LAYER`, `LINE`, `MINSERT`, `MIRROR`, `MOVE`, `MTEXT`, `OFFSET`, `PLINE`, `RECTANG`, `ROTATE`, `TEXT`, `TRIM`, `UCS`); `EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS` is now empty.

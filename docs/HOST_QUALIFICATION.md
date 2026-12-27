@@ -250,3 +250,38 @@ Following fast-forward sync to `origin/main` commit `940afce` (`fix: remediate p
 4. **Committed scrubbed binary `.DWG` fixture** under `tests/fixtures/`.
 5. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent).
 6. **30-exercise human recording campaign (`0/30` `human_manual` recordings)** — Pilot 1 (`t1_01`–`t1_03`) staged for manual AutoCAD `2027` capture.
+
+---
+
+## 11. Closing Remaining Automatable Backend Gaps (Post-`55a9c8f`)
+
+After pushing `a27481a` (backend) and `55a9c8f` (parked UI WIP) to `origin/autocad_mcp_learning_engine`, the remaining automatable backend gaps were patched minimally and re-qualified against AutoCAD `2027` (`accoreconsole.exe 26.0.60.0.0`, `net10.0-windows`).
+
+### Rebuilt `Cadl.Autocad.Core.dll` SHA-256 Digests (`0 Warning(s), 0 Error(s)`)
+
+| Assembly | Target | SHA-256 |
+| --- | --- | --- |
+| `Cadl.Autocad.Core.dll` | `net10.0-windows` | `1c7e2acb74b587093cac6783060d3941adb5d9d3320eb2d4a3fcc53fe5a97bbc` |
+| `Cadl.Autocad.Core.dll` | `net8.0-windows` | `0b38abb71c80b9b996c86dba0888ac5e2bd460a19dc855bdd9faf3f7a8b569dc` |
+
+### Summary of Patches
+1. **All 27 headless commands qualified (`PlanStepExecutor.cs` + `cadl-mcp/src/safety.rs`):** Added `ARRAYPATH` (`Curve.GetPointAtDist` + optional tangent alignment), `MINSERT` (`MInsertBlock` with `BlockTable.Has` guard), and `ARRAY` (`mode=polar|rect|path` delegating to shared `ExecuteArray*` helpers). `EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS` is now `&[]`.
+2. **Headless `.DWG` ops exposed on `cadl-cli` & `cadl-mcp`:** Added `cadl extract-scene` / `cadl convert-dwg` (sharing `run_headless_job` in `crates/cadl-cli/src/main.rs`) and `cadl_extract_scene` (`ro_tool`) / `cadl_convert_dwg_to_dxf` (`rw_tool`, `explicit_user_intent: true`) sharing `run_bridge_job` in `crates/cadl-mcp/src/tools.rs` (`12 -> 14` MCP tools).
+3. **Root-cause fix in `cadl-bridge` (`crates/cadl-bridge/src/supervisor.rs`):** Live smoke of `cadl extract-scene` with a relative `--dll` path failed (`missing job.claimed.json`) because `accoreconsole.exe` executes with `cwd = job_dir`. Fixed once inside `AccoreSupervisor::qualify_runtime` using `std::path::absolute` (no `\\?\` prefix) for both `accore_executable` and `worker_dll_path`.
+
+### Verification Results
+- `headless_plan_qual` (`2/2` ignored tests, `32.80s`): **PASS**, including `EXT_27_OPS` (`status=Done circles_added=7 bolt_refs=3 civkit_entities=12 civkit_unsupported={} out_sha=74431589...`), `EXT_EXTRACT_SCENE`, `EXT_24_OPS`, `EXT_INSERT`, and Cases `1`–`5C` with `s01` (`16e4281e...`) and `s04` unchanged.
+- `cadl extract-scene` (relative `--dll`) on disposable `s01`: **PASS** (`entities=13 layers=2 blocks=4 units=millimeters`).
+- `cadl convert-dwg` (relative `--dll`) -> `cadl analyze`: **PASS** (`civkit_entities=11`).
+- `cadl-mcp` stdio smoke: `mcp_tools=14 supported=27 unsupported=0 extract_disabled_err=EXECUTION_DISABLED`.
+- `cadl bridge-qualify`: `net10_windows` `qualified: true` (`1c7e2acb...`), `net8_windows` `qualified: false` (`0b38abb7...`, expected CLR refusal).
+- `scripts/check_boundaries.py` (`15 manifests`), `scripts/check_fixture_privacy.py`: **PASS**.
+
+### Binary `.DWG` Fixture Check (Why Still OPEN)
+- Saving sanitized `s01` via AutoCAD `2027` `accoreconsole.exe` (`_.SAVEAS 2018`) produced a valid `34066`-byte `AC1032` `.DWG`, but redaction scan caught **2 UTF-16 `<USER>` occurrences** (`0x136` binary header `LastSavedBy` and `0x1032` `SummaryInfo` XML `<prop id="8">`). Overwriting those bytes in-place cleared PII but broke the DWG section CRC (`accoreconsole.exe` `AUDIT` exited `53`). It was **not** committed; generating a committable scrubbed `.DWG` requires saving under a neutral account/CI container or a CRC-aware DWG writer.
+
+### Items Still Explicitly OPEN (Cannot Be Completed Headlessly Here)
+1. **Committed scrubbed binary `.DWG` fixture** (see CRC/PII finding above).
+2. **M6 live GUI `NETLOAD` check** of `CADLearn.AutoCad.dll` (`b59b79ab...`, `CADLCOACH` palette in `acad.exe`).
+3. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent).
+4. **30-exercise human recording campaign (`0/30` `human_manual` recordings)** — Pilot 1 (`t1_01`–`t1_03`) staged for manual AutoCAD `2027` capture.

@@ -10,6 +10,8 @@ use cadl_bridge::PlanCommandStepDto;
 /// Exact command allowlist implemented and qualified in `Cadl.Autocad.Core/PlanStepExecutor.cs`.
 pub const SUPPORTED_HEADLESS_COMMANDS: &[&str] = &[
     "ARC",
+    "ARRAY",
+    "ARRAYPATH",
     "ARRAYPOLAR",
     "ARRAYRECT",
     "CHAMFER",
@@ -23,6 +25,7 @@ pub const SUPPORTED_HEADLESS_COMMANDS: &[&str] = &[
     "INSERT",
     "LAYER",
     "LINE",
+    "MINSERT",
     "MIRROR",
     "MOVE",
     "MTEXT",
@@ -37,7 +40,7 @@ pub const SUPPORTED_HEADLESS_COMMANDS: &[&str] = &[
 
 /// Commands that `cadl-planner` / `cadl-reconstruct` may model or simulate but `PlanStepExecutor.cs`
 /// does NOT currently execute — explicitly surfaced as unsupported rather than concealed.
-pub const EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS: &[&str] = &["ARRAY", "ARRAYPATH", "MINSERT"];
+pub const EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS: &[&str] = &[];
 
 /// Normalizes an AutoCAD command token (strips leading `_`, `.`, `-` and uppercases).
 #[must_use]
@@ -183,34 +186,29 @@ pub fn validate_execution_steps(steps: &[PlanCommandStepDto]) -> Result<(), (Str
                     ));
                 }
             }
-            "ARRAYPOLAR" => {
-                check_step_refs(&kv, "source", sid, &cmd, &seen_steps)?;
-                let cnt = parse_usize(&kv, "count", sid, &cmd)?;
-                if !(2..=1000).contains(&cnt) {
-                    return Err((
-                        "INVALID_STEP_INPUT".to_owned(),
-                        format!("ARRAYPOLAR count must be in 2..=1000 (got {cnt})"),
-                    ));
-                }
-            }
-            "ARRAYRECT" => {
-                check_step_refs(&kv, "source", sid, &cmd, &seen_steps)?;
-                let rows = parse_usize(&kv, "rows", sid, &cmd)?;
-                let cols = parse_usize(&kv, "cols", sid, &cmd)?;
-                if rows < 1
-                    || cols < 1
-                    || rows.saturating_mul(cols) < 2
-                    || rows.saturating_mul(cols) > 1000
-                {
+            "ARRAY" => match req_kv(&kv, "mode", sid, &cmd)?
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "polar" => validate_array_polar(&kv, sid, &cmd, &seen_steps)?,
+                "rect" => validate_array_grid(&kv, sid, &cmd, &seen_steps, true)?,
+                "path" => validate_array_path(&kv, sid, &cmd, &seen_steps)?,
+                other => {
                     return Err((
                         "INVALID_STEP_INPUT".to_owned(),
                         format!(
-                            "ARRAYRECT requires rows>=1, cols>=1, and 2 <= rows*cols <= 1000 (got {rows}x{cols})"
+                            "ARRAY step '{sid}' mode= must be 'polar', 'rect', or 'path' (got '{other}')"
                         ),
                     ));
                 }
-                parse_finite_f64(&kv, "row_spacing", sid, &cmd)?;
-                parse_finite_f64(&kv, "col_spacing", sid, &cmd)?;
+            },
+            "ARRAYPOLAR" => validate_array_polar(&kv, sid, &cmd, &seen_steps)?,
+            "ARRAYRECT" => validate_array_grid(&kv, sid, &cmd, &seen_steps, true)?,
+            "ARRAYPATH" => validate_array_path(&kv, sid, &cmd, &seen_steps)?,
+            "MINSERT" => {
+                req_kv(&kv, "block", sid, &cmd)?;
+                req_kv(&kv, "position", sid, &cmd)?;
+                validate_array_grid(&kv, sid, &cmd, &seen_steps, false)?;
             }
             "HATCH" => {
                 check_step_refs(&kv, "boundary", sid, &cmd, &seen_steps)?;
@@ -237,6 +235,66 @@ pub fn validate_execution_steps(steps: &[PlanCommandStepDto]) -> Result<(), (Str
         seen_steps.insert(sid.to_owned());
     }
 
+    Ok(())
+}
+
+fn validate_array_polar(
+    kv: &BTreeMap<String, String>,
+    sid: &str,
+    cmd: &str,
+    seen: &BTreeSet<String>,
+) -> Result<(), (String, String)> {
+    check_step_refs(kv, "source", sid, cmd, seen)?;
+    let cnt = parse_usize(kv, "count", sid, cmd)?;
+    if !(2..=1000).contains(&cnt) {
+        return Err((
+            "INVALID_STEP_INPUT".to_owned(),
+            format!("{cmd} count must be in 2..=1000 (got {cnt})"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_array_grid(
+    kv: &BTreeMap<String, String>,
+    sid: &str,
+    cmd: &str,
+    seen: &BTreeSet<String>,
+    needs_source: bool,
+) -> Result<(), (String, String)> {
+    if needs_source {
+        check_step_refs(kv, "source", sid, cmd, seen)?;
+    }
+    let rows = parse_usize(kv, "rows", sid, cmd)?;
+    let cols = parse_usize(kv, "cols", sid, cmd)?;
+    if rows < 1 || cols < 1 || rows.saturating_mul(cols) < 2 || rows.saturating_mul(cols) > 1000 {
+        return Err((
+            "INVALID_STEP_INPUT".to_owned(),
+            format!(
+                "{cmd} requires rows>=1, cols>=1, and 2 <= rows*cols <= 1000 (got {rows}x{cols})"
+            ),
+        ));
+    }
+    parse_finite_f64(kv, "row_spacing", sid, cmd)?;
+    parse_finite_f64(kv, "col_spacing", sid, cmd)?;
+    Ok(())
+}
+
+fn validate_array_path(
+    kv: &BTreeMap<String, String>,
+    sid: &str,
+    cmd: &str,
+    seen: &BTreeSet<String>,
+) -> Result<(), (String, String)> {
+    check_step_refs(kv, "source", sid, cmd, seen)?;
+    check_step_refs(kv, "path", sid, cmd, seen)?;
+    let cnt = parse_usize(kv, "count", sid, cmd)?;
+    if !(2..=1000).contains(&cnt) {
+        return Err((
+            "INVALID_STEP_INPUT".to_owned(),
+            format!("{cmd} count must be in 2..=1000 (got {cnt})"),
+        ));
+    }
     Ok(())
 }
 

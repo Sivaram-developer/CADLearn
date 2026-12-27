@@ -1268,6 +1268,120 @@ fn qualify_extended_24_commands_and_enriched_extract_scene() {
     assert_eq!(ins_bad_rcpt.status, ReceiptStatus::Failed);
     println!("EXT_INSERT ok_bolt_count={bolt_inserts} missing_block_failed=true");
 
+    // 4. Remaining 3 ops: ARRAYPATH, ARRAY (mode=rect), and MINSERT.
+    let (arr_dir, arr_rcpt) = sup
+        .run_job(
+            &RunJobRequest {
+                job_id: "ext_27_ops".to_owned(),
+                source_drawing: s04_path.clone(),
+                operation: HeadlessOperation::ExecutePlanSteps,
+                output_file_name: "ext27.dxf".to_owned(),
+                timeout_secs: 60,
+                steps: vec![
+                    step("path1", "_LINE", &["start=0,0", "end=100,0"]),
+                    step("seed1", "_CIRCLE", &["center=0,0", "radius=3"]),
+                    step(
+                        "ap1",
+                        "_ARRAYPATH",
+                        &["source=seed1", "path=path1", "count=4", "align=true"],
+                    ),
+                    step(
+                        "ar1",
+                        "_ARRAY",
+                        &[
+                            "mode=rect",
+                            "source=seed1",
+                            "rows=2",
+                            "cols=2",
+                            "row_spacing=20",
+                            "col_spacing=20",
+                        ],
+                    ),
+                    step(
+                        "mi1",
+                        "_MINSERT",
+                        &[
+                            "block=BOLT",
+                            "position=200,50",
+                            "rows=2",
+                            "cols=3",
+                            "row_spacing=15",
+                            "col_spacing=25",
+                        ],
+                    ),
+                ],
+            },
+            &exec,
+        )
+        .expect("ext 27 ops");
+    assert_eq!(arr_rcpt.status, ReceiptStatus::Done, "{:?}", arr_rcpt.error);
+    let arr_deltas = fs::read_to_string(arr_dir.path().join("step_deltas.jsonl")).expect("deltas");
+    assert_eq!(arr_deltas.lines().count(), 5);
+    assert!(arr_deltas.contains("\"global_command\":\"ARRAYPATH\""));
+    assert!(arr_deltas.contains("\"global_command\":\"ARRAY\""));
+    assert!(arr_deltas.contains("\"global_command\":\"MINSERT\""));
+    let ext27_dxf = arr_dir.path().join("ext27.dxf");
+    let (_, ext27_sc_rcpt) = sup
+        .run_job(
+            &RunJobRequest {
+                job_id: "ext_27_scene".to_owned(),
+                source_drawing: ext27_dxf.clone(),
+                operation: HeadlessOperation::ExtractScene,
+                output_file_name: "ext27_scene.json".to_owned(),
+                timeout_secs: 60,
+                steps: Vec::new(),
+            },
+            &exec,
+        )
+        .expect("extract ext27 scene");
+    assert_eq!(ext27_sc_rcpt.status, ReceiptStatus::Done);
+    let ext27_scene_dir = arr_dir
+        .path()
+        .parent()
+        .expect("parent")
+        .join("ext_27_scene");
+    let ext27_scene_txt =
+        fs::read_to_string(ext27_scene_dir.join("ext27_scene.json")).expect("ext27 scene");
+    let ext27_scene: serde_json::Value =
+        serde_json::from_str(&ext27_scene_txt).expect("parse ext27 scene");
+    let ext27_circles = ext27_scene["entities"]
+        .as_array()
+        .expect("entities")
+        .iter()
+        .filter(|e| e["entity_type"] == "CIRCLE")
+        .count();
+    let s04_ing = ingest_dxf_file(&s04_path, &IngestOptions::default()).expect("ingest s04");
+    let s04_scene = CivKitDxfAnalyzer::default()
+        .analyze(&s04_ing)
+        .expect("analyze s04");
+    let s04_circles = s04_scene
+        .entities
+        .iter()
+        .filter(|e| e.entity_type == "CIRCLE")
+        .count();
+    assert_eq!(ext27_circles, s04_circles + 7);
+    let ext27_bolts = ext27_scene["entities"]
+        .as_array()
+        .expect("entities")
+        .iter()
+        .filter(|e| e["block_name"] == "BOLT")
+        .count();
+    assert_eq!(
+        ext27_bolts, 3,
+        "expected 2 existing INSERTs + 1 MINSERT of BOLT"
+    );
+    let ext27_ing = ingest_dxf_file(&ext27_dxf, &IngestOptions::default()).expect("ingest ext27");
+    let ext27_civ = CivKitDxfAnalyzer::default()
+        .analyze(&ext27_ing)
+        .expect("civkit ext27");
+    println!(
+        "EXT_27_OPS status=Done circles_added={} bolt_refs={ext27_bolts} civkit_entities={} civkit_unsupported={:?} out_sha={}",
+        ext27_circles - s04_circles,
+        ext27_civ.entities.len(),
+        ext27_civ.unsupported_entities,
+        arr_rcpt.output_sha256.as_deref().unwrap_or("")
+    );
+
     // Originals untouched!
     assert_eq!(
         s01_sha_before,

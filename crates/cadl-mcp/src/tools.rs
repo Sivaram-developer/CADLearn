@@ -228,6 +228,43 @@ pub fn tool_catalog() -> Vec<ToolDescriptor> {
                 "additionalProperties": false
             }),
         ),
+        ro_tool(
+            "cadl_extract_scene",
+            "Extracts a canonical GeometryScene JSON from a .DWG or .DXF on a disposable working copy via headless AccoreSupervisor without mutating the source drawing.",
+            json!({
+                "type": "object",
+                "required": ["job_id", "source_drawing"],
+                "properties": {
+                    "job_id": { "type": "string" },
+                    "source_drawing": { "type": "string" },
+                    "workspace_root": { "type": "string" },
+                    "accore_path": { "type": "string" },
+                    "worker_dll_path": { "type": "string" },
+                    "output_file_name": { "type": "string" },
+                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 600 }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        rw_tool(
+            "cadl_convert_dwg_to_dxf",
+            "Exports a .DWG or .DXF drawing to AC1032 ASCII DXF inside an isolated job directory via headless AccoreSupervisor. Requires explicit_user_intent=true.",
+            json!({
+                "type": "object",
+                "required": ["explicit_user_intent", "job_id", "source_drawing"],
+                "properties": {
+                    "explicit_user_intent": { "type": "boolean" },
+                    "job_id": { "type": "string" },
+                    "source_drawing": { "type": "string" },
+                    "workspace_root": { "type": "string" },
+                    "accore_path": { "type": "string" },
+                    "worker_dll_path": { "type": "string" },
+                    "output_file_name": { "type": "string" },
+                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 600 }
+                },
+                "additionalProperties": false
+            }),
+        ),
         rw_tool(
             "cadl_cancel_job",
             "Cancels an unclaimed staged job using existing atomic JobDirectory lifecycle rules. Requires explicit_user_intent=true.",
@@ -289,6 +326,8 @@ pub fn dispatch_tool(
         "cadl_generate_walkthrough" => handle_generate_walkthrough(args, cfg),
         "cadl_reconstruct_log_lesson" => handle_reconstruct_log_lesson(args, cfg),
         "cadl_submit_execution_job" => handle_submit_execution_job(args, cfg, executor),
+        "cadl_extract_scene" => handle_extract_scene(args, cfg, executor),
+        "cadl_convert_dwg_to_dxf" => handle_convert_dwg_to_dxf(args, cfg, executor),
         "cadl_get_job_status" => handle_get_job_status(args, cfg),
         "cadl_cancel_job" => handle_cancel_job(args, cfg),
         other => ToolCallResult::err("UNKNOWN_TOOL", format!("unknown MCP tool '{other}'")),
@@ -987,6 +1026,220 @@ struct SubmitJobArgs {
     plan_steps: Vec<SubmitStepArg>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BridgeJobArgs {
+    job_id: String,
+    source_drawing: String,
+    workspace_root: Option<String>,
+    accore_path: Option<String>,
+    worker_dll_path: Option<String>,
+    output_file_name: Option<String>,
+    timeout_secs: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConvertDwgArgs {
+    explicit_user_intent: bool,
+    job_id: String,
+    source_drawing: String,
+    workspace_root: Option<String>,
+    accore_path: Option<String>,
+    worker_dll_path: Option<String>,
+    output_file_name: Option<String>,
+    timeout_secs: Option<u64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_bridge_job(
+    cfg: &McpRuntimeConfig,
+    executor: &dyn JobExecutor,
+    job_id: &str,
+    source_drawing: &str,
+    workspace_root_arg: Option<&str>,
+    accore_arg: Option<&str>,
+    dll_arg: Option<&str>,
+    output_file_name: &str,
+    timeout_secs: u64,
+    operation: HeadlessOperation,
+    steps: Vec<PlanCommandStepDto>,
+) -> Result<(JobDirectory, JobReceiptDto), ToolCallResult> {
+    if cfg.execution_disabled {
+        return Err(ToolCallResult::err(
+            "EXECUTION_DISABLED",
+            "headless execution is disabled on this cadl-mcp server (start with --accore to enable)",
+        ));
+    }
+    if let Err(err) = validate_safe_segment(job_id, "job_id") {
+        return Err(ToolCallResult::err(err.code(), err.to_string()));
+    }
+    if let Err(err) = validate_safe_segment(output_file_name, "output_file_name") {
+        return Err(ToolCallResult::err(err.code(), err.to_string()));
+    }
+    if !(1..=600).contains(&timeout_secs) {
+        return Err(ToolCallResult::err(
+            "INVALID_TIMEOUT",
+            format!("timeout_secs must be in 1..=600 (got {timeout_secs})"),
+        ));
+    }
+    let workspace_root = resolve_pinned_path(
+        cfg.default_workspace_root.as_deref(),
+        workspace_root_arg,
+        "workspace_root",
+        "MISSING_WORKSPACE_ROOT",
+    )?;
+    // Idempotency / duplicate-execution & symlink guard prior to staging.
+    match resolve_confined_job_dir(&workspace_root, job_id) {
+        Ok(Some(_)) => {
+            return Err(ToolCallResult::err(
+                "DUPLICATE_JOB_ID",
+                format!(
+                    "job '{job_id}' already exists under workspace_root; refusing duplicate execution"
+                ),
+            ));
+        }
+        Ok(None) => {}
+        Err(e) => return Err(e),
+    }
+    let source_path = resolve_confined_path(Some(&workspace_root), source_drawing)?;
+    let accore = resolve_pinned_path(
+        cfg.default_accore_path.as_deref(),
+        accore_arg,
+        "accoreconsole.exe path",
+        "MISSING_ACCORE_PATH",
+    )?;
+    let dll = resolve_pinned_path(
+        cfg.default_worker_dll_path.as_deref(),
+        dll_arg,
+        "worker_dll_path",
+        "MISSING_WORKER_DLL_PATH",
+    )?;
+    let qual = AccoreSupervisor::qualify_runtime(&accore, &dll)
+        .map_err(|err| ToolCallResult::err(err.code(), err.to_string()))?;
+    if !qual.qualified {
+        return Err(ToolCallResult::err(
+            "RUNTIME_NOT_QUALIFIED",
+            qual.reason
+                .unwrap_or_else(|| "runtime qualification failed".to_owned()),
+        ));
+    }
+    let supervisor = AccoreSupervisor::from_qualification(workspace_root, qual)
+        .map_err(|err| ToolCallResult::err(err.code(), err.to_string()))?;
+    let run_req = RunJobRequest {
+        job_id: job_id.to_owned(),
+        source_drawing: source_path,
+        operation,
+        output_file_name: output_file_name.to_owned(),
+        timeout_secs,
+        steps,
+    };
+    supervisor
+        .run_job(&run_req, executor)
+        .map_err(|err| ToolCallResult::err(err.code(), err.to_string()))
+}
+
+fn handle_extract_scene(
+    args: Value,
+    cfg: &McpRuntimeConfig,
+    executor: &dyn JobExecutor,
+) -> ToolCallResult {
+    let req: BridgeJobArgs = match parse_args(args) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let output_file_name = req
+        .output_file_name
+        .unwrap_or_else(|| "output_scene.json".to_owned());
+    let (job_dir, receipt) = match run_bridge_job(
+        cfg,
+        executor,
+        &req.job_id,
+        &req.source_drawing,
+        req.workspace_root.as_deref(),
+        req.accore_path.as_deref(),
+        req.worker_dll_path.as_deref(),
+        &output_file_name,
+        req.timeout_secs.unwrap_or(60),
+        HeadlessOperation::ExtractScene,
+        Vec::new(),
+    ) {
+        Ok(pair) => pair,
+        Err(e) => return e,
+    };
+    let is_done = receipt.status == cadl_bridge::ReceiptStatus::Done;
+    let scene = if is_done {
+        let out_name = receipt
+            .output_file_name
+            .as_deref()
+            .unwrap_or(&output_file_name);
+        read_to_string_limited(&job_dir.path().join(out_name), MAX_MCP_JSON_BYTES)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    } else {
+        None
+    };
+    let mut res = ToolCallResult::ok_json(&json!({
+        "ok": is_done,
+        "job_id": receipt.job_id,
+        "job_dir": job_dir.path().display().to_string(),
+        "receipt": receipt,
+        "scene": scene,
+    }));
+    res.is_error = !is_done;
+    res
+}
+
+fn handle_convert_dwg_to_dxf(
+    args: Value,
+    cfg: &McpRuntimeConfig,
+    executor: &dyn JobExecutor,
+) -> ToolCallResult {
+    let req: ConvertDwgArgs = match parse_args(args) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    if !req.explicit_user_intent {
+        return ToolCallResult::err(
+            "USER_INTENT_REQUIRED",
+            "headless DXF export requires explicit_user_intent: true",
+        );
+    }
+    let output_file_name = req
+        .output_file_name
+        .unwrap_or_else(|| "exported.dxf".to_owned());
+    let (job_dir, receipt) = match run_bridge_job(
+        cfg,
+        executor,
+        &req.job_id,
+        &req.source_drawing,
+        req.workspace_root.as_deref(),
+        req.accore_path.as_deref(),
+        req.worker_dll_path.as_deref(),
+        &output_file_name,
+        req.timeout_secs.unwrap_or(60),
+        HeadlessOperation::ConvertDwgToDxf,
+        Vec::new(),
+    ) {
+        Ok(pair) => pair,
+        Err(e) => return e,
+    };
+    let is_done = receipt.status == cadl_bridge::ReceiptStatus::Done;
+    let output_path = receipt
+        .output_file_name
+        .as_deref()
+        .map(|f| job_dir.path().join(f).display().to_string());
+    let mut res = ToolCallResult::ok_json(&json!({
+        "ok": is_done,
+        "job_id": receipt.job_id,
+        "job_dir": job_dir.path().display().to_string(),
+        "output_path": output_path,
+        "receipt": receipt,
+    }));
+    res.is_error = !is_done;
+    res
+}
+
 fn handle_submit_execution_job(
     args: Value,
     cfg: &McpRuntimeConfig,
@@ -1002,28 +1255,6 @@ fn handle_submit_execution_job(
             "headless drawing execution requires explicit_user_intent: true",
         );
     }
-    if cfg.execution_disabled {
-        return ToolCallResult::err(
-            "EXECUTION_DISABLED",
-            "headless execution is disabled on this cadl-mcp server (start with --accore to enable)",
-        );
-    }
-    if let Err(err) = validate_safe_segment(&req.job_id, "job_id") {
-        return ToolCallResult::err(err.code(), err.to_string());
-    }
-    let output_file_name = req
-        .output_file_name
-        .unwrap_or_else(|| "executed.dxf".to_owned());
-    if let Err(err) = validate_safe_segment(&output_file_name, "output_file_name") {
-        return ToolCallResult::err(err.code(), err.to_string());
-    }
-    let timeout_secs = req.timeout_secs.unwrap_or(60);
-    if !(1..=600).contains(&timeout_secs) {
-        return ToolCallResult::err(
-            "INVALID_TIMEOUT",
-            format!("timeout_secs must be in 1..=600 (got {timeout_secs})"),
-        );
-    }
     let plan_steps: Vec<PlanCommandStepDto> = req
         .plan_steps
         .into_iter()
@@ -1036,83 +1267,24 @@ fn handle_submit_execution_job(
     if let Err((code, msg)) = validate_execution_steps(&plan_steps) {
         return ToolCallResult::err(&code, msg);
     }
-
-    let workspace_root = match resolve_pinned_path(
-        cfg.default_workspace_root.as_deref(),
+    let output_file_name = req
+        .output_file_name
+        .unwrap_or_else(|| "executed.dxf".to_owned());
+    let (job_dir, receipt) = match run_bridge_job(
+        cfg,
+        executor,
+        &req.job_id,
+        &req.source_drawing,
         req.workspace_root.as_deref(),
-        "workspace_root",
-        "MISSING_WORKSPACE_ROOT",
-    ) {
-        Ok(p) => p,
-        Err(e) => return e,
-    };
-
-    // Idempotency / duplicate-execution & symlink guard prior to staging.
-    match resolve_confined_job_dir(&workspace_root, &req.job_id) {
-        Ok(Some(_)) => {
-            return ToolCallResult::err(
-                "DUPLICATE_JOB_ID",
-                format!(
-                    "job '{}' already exists under workspace_root; refusing duplicate execution",
-                    req.job_id
-                ),
-            );
-        }
-        Ok(None) => {}
-        Err(e) => return e,
-    }
-    let source_drawing = match resolve_confined_path(Some(&workspace_root), &req.source_drawing) {
-        Ok(p) => p,
-        Err(e) => return e,
-    };
-
-    let accore = match resolve_pinned_path(
-        cfg.default_accore_path.as_deref(),
         req.accore_path.as_deref(),
-        "accoreconsole.exe path",
-        "MISSING_ACCORE_PATH",
-    ) {
-        Ok(p) => p,
-        Err(e) => return e,
-    };
-    let dll = match resolve_pinned_path(
-        cfg.default_worker_dll_path.as_deref(),
         req.worker_dll_path.as_deref(),
-        "worker_dll_path",
-        "MISSING_WORKER_DLL_PATH",
+        &output_file_name,
+        req.timeout_secs.unwrap_or(60),
+        HeadlessOperation::ExecutePlanSteps,
+        plan_steps,
     ) {
-        Ok(p) => p,
-        Err(e) => return e,
-    };
-
-    let qual = match AccoreSupervisor::qualify_runtime(&accore, &dll) {
-        Ok(q) => q,
-        Err(err) => return ToolCallResult::err(err.code(), err.to_string()),
-    };
-    if !qual.qualified {
-        return ToolCallResult::err(
-            "RUNTIME_NOT_QUALIFIED",
-            qual.reason
-                .unwrap_or_else(|| "runtime qualification failed".to_owned()),
-        );
-    }
-    let supervisor = match AccoreSupervisor::from_qualification(workspace_root, qual) {
-        Ok(s) => s,
-        Err(err) => return ToolCallResult::err(err.code(), err.to_string()),
-    };
-
-    let run_req = RunJobRequest {
-        job_id: req.job_id.clone(),
-        source_drawing,
-        operation: HeadlessOperation::ExecutePlanSteps,
-        output_file_name,
-        timeout_secs,
-        steps: plan_steps,
-    };
-
-    let (job_dir, receipt) = match supervisor.run_job(&run_req, executor) {
         Ok(pair) => pair,
-        Err(err) => return ToolCallResult::err(err.code(), err.to_string()),
+        Err(e) => return e,
     };
 
     let step_deltas =

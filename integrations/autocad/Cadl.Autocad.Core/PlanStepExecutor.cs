@@ -636,78 +636,37 @@ public static class PlanStepExecutor
                         break;
                     }
 
-                    case "ARRAYPOLAR":
+                    case "ARRAY":
                     {
-                        List<ObjectId> seeds = ResolveStepRefs(stepHandles, GetReq(kv, "source", step.StepId), step.StepId, "ARRAYPOLAR");
-                        Point2d center = ParsePt2(GetReq(kv, "center", step.StepId));
-                        int count = int.Parse(GetReq(kv, "count", step.StepId), CultureInfo.InvariantCulture);
-                        double stepDeg = ParseDouble(GetReq(kv, "step_deg", step.StepId));
-                        if (count < 2 || count > MaxArrayItems)
+                        string mode = GetReq(kv, "mode", step.StepId).ToLowerInvariant();
+                        switch (mode)
                         {
-                            throw new InvalidOperationException($"ARRAYPOLAR count must be between 2 and {MaxArrayItems} (got {count}).");
+                            case "polar":
+                                ExecuteArrayPolar(db, step.StepId, kv, stepHandles, activeUcs, createdIds, created);
+                                break;
+                            case "rect":
+                                ExecuteArrayRect(db, step.StepId, kv, stepHandles, activeUcsAngleDeg, createdIds, created);
+                                break;
+                            case "path":
+                                ExecuteArrayPath(db, step.StepId, kv, stepHandles, createdIds, created);
+                                break;
+                            default:
+                                throw new InvalidOperationException($"ARRAY mode must be 'polar', 'rect', or 'path' (got '{mode}' on step '{step.StepId}').");
                         }
-                        Point3d wcsCenter = ToWcs(center, activeUcs);
-                        using Transaction tr = db.TransactionManager.StartTransaction();
-                        var ms = OpenModelSpace(tr, db);
-                        createdIds.AddRange(seeds);
-                        for (int k = 1; k < count; k++)
-                        {
-                            double rad = (stepDeg * k) * Math.PI / 180.0;
-                            Matrix3d rot = Matrix3d.Rotation(rad, Vector3d.ZAxis, wcsCenter);
-                            foreach (ObjectId sid in seeds)
-                            {
-                                var seedEnt = (Entity)tr.GetObject(sid, OpenMode.ForRead);
-                                var clone = (Entity)seedEnt.Clone();
-                                clone.TransformBy(rot);
-                                ObjectId cid = ms.AppendEntity(clone);
-                                tr.AddNewlyCreatedDBObject(clone, true);
-                                createdIds.Add(cid);
-                                created.Add(HandleHex(cid));
-                            }
-                        }
-                        tr.Commit();
-                        stepHandles[step.StepId] = createdIds;
                         break;
                     }
 
-                    case "ARRAYRECT":
-                    {
-                        List<ObjectId> seeds = ResolveStepRefs(stepHandles, GetReq(kv, "source", step.StepId), step.StepId, "ARRAYRECT");
-                        int rows = int.Parse(GetReq(kv, "rows", step.StepId), CultureInfo.InvariantCulture);
-                        int cols = int.Parse(GetReq(kv, "cols", step.StepId), CultureInfo.InvariantCulture);
-                        double rowSpacing = ParseDouble(GetReq(kv, "row_spacing", step.StepId));
-                        double colSpacing = ParseDouble(GetReq(kv, "col_spacing", step.StepId));
-                        if (rows < 1 || cols < 1 || rows * cols < 2 || rows * cols > MaxArrayItems)
-                        {
-                            throw new InvalidOperationException($"ARRAYRECT requires rows>=1, cols>=1, and 2 <= rows*cols <= {MaxArrayItems} (got {rows}x{cols}).");
-                        }
-                        Matrix3d rotUcs = Matrix3d.Rotation(activeUcsAngleDeg * Math.PI / 180.0, Vector3d.ZAxis, Point3d.Origin);
-                        using Transaction tr = db.TransactionManager.StartTransaction();
-                        var ms = OpenModelSpace(tr, db);
-                        createdIds.AddRange(seeds);
-                        for (int r = 0; r < rows; r++)
-                        {
-                            for (int c = 0; c < cols; c++)
-                            {
-                                if (r == 0 && c == 0) continue;
-                                Vector3d disp = new Vector3d(c * colSpacing, r * rowSpacing, 0.0).TransformBy(rotUcs);
-                                Matrix3d xform = Matrix3d.Displacement(disp);
-                                foreach (ObjectId sid in seeds)
-                                {
-                                    var seedEnt = (Entity)tr.GetObject(sid, OpenMode.ForRead);
-                                    var clone = (Entity)seedEnt.Clone();
-                                    clone.TransformBy(xform);
-                                    ObjectId cid = ms.AppendEntity(clone);
-                                    tr.AddNewlyCreatedDBObject(clone, true);
-                                    createdIds.Add(cid);
-                                    created.Add(HandleHex(cid));
-                                }
-                            }
-                        }
-                        tr.Commit();
-                        stepHandles[step.StepId] = createdIds;
+                    case "ARRAYPOLAR":
+                        ExecuteArrayPolar(db, step.StepId, kv, stepHandles, activeUcs, createdIds, created);
                         break;
-                    }
+
+                    case "ARRAYRECT":
+                        ExecuteArrayRect(db, step.StepId, kv, stepHandles, activeUcsAngleDeg, createdIds, created);
+                        break;
+
+                    case "ARRAYPATH":
+                        ExecuteArrayPath(db, step.StepId, kv, stepHandles, createdIds, created);
+                        break;
 
                     case "HATCH":
                     {
@@ -872,6 +831,45 @@ public static class PlanStepExecutor
                         break;
                     }
 
+                    case "MINSERT":
+                    {
+                        string blockName = GetReq(kv, "block", step.StepId);
+                        Point2d pos = ParsePt2(GetReq(kv, "position", step.StepId));
+                        int rows = int.Parse(GetReq(kv, "rows", step.StepId), CultureInfo.InvariantCulture);
+                        int cols = int.Parse(GetReq(kv, "cols", step.StepId), CultureInfo.InvariantCulture);
+                        double rowSpacing = ParseDouble(GetReq(kv, "row_spacing", step.StepId));
+                        double colSpacing = ParseDouble(GetReq(kv, "col_spacing", step.StepId));
+                        if (rows < 1 || cols < 1 || rows * cols < 2 || rows * cols > MaxArrayItems)
+                        {
+                            throw new InvalidOperationException($"MINSERT requires rows>=1, cols>=1, and 2 <= rows*cols <= {MaxArrayItems} (got {rows}x{cols}).");
+                        }
+                        double scale = ParseDouble(GetOr(kv, "scale", "1"));
+                        if (Math.Abs(scale) <= 1e-9) throw new InvalidOperationException($"MINSERT scale must be non-zero (got {scale}).");
+                        double rotDeg = ParseDouble(GetOr(kv, "rotation_deg", "0")) + activeUcsAngleDeg;
+                        string layer = GetOr(kv, "layer", "0");
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                        if (!bt.Has(blockName))
+                        {
+                            throw new InvalidOperationException($"MINSERT block '{blockName}' does not exist in BlockTable (step '{step.StepId}').");
+                        }
+                        EnsureLayer(tr, db, layer);
+                        var ms = OpenModelSpace(tr, db);
+                        var mi = new MInsertBlock(ToWcs(pos, activeUcs), bt[blockName], (short)cols, (short)rows, colSpacing, rowSpacing)
+                        {
+                            ScaleFactors = new Scale3d(scale, scale, scale),
+                            Rotation = rotDeg * Math.PI / 180.0,
+                            Layer = layer,
+                        };
+                        ObjectId mid = ms.AppendEntity(mi);
+                        tr.AddNewlyCreatedDBObject(mi, true);
+                        createdIds.Add(mid);
+                        created.Add(HandleHex(mid));
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
                     default:
                         throw new NotSupportedException(
                             $"Unsupported execute_plan_steps command '{cmd}' in step '{step.StepId}'.");
@@ -914,6 +912,154 @@ public static class PlanStepExecutor
             StepDeltasFile = deltasFile,
             Diagnostics = diagnostics,
         };
+    }
+
+    private static void ExecuteArrayPolar(
+        Database db,
+        string stepId,
+        Dictionary<string, string> kv,
+        Dictionary<string, List<ObjectId>> stepHandles,
+        Matrix3d activeUcs,
+        List<ObjectId> createdIds,
+        List<string> created)
+    {
+        List<ObjectId> seeds = ResolveStepRefs(stepHandles, GetReq(kv, "source", stepId), stepId, "ARRAYPOLAR");
+        Point2d center = ParsePt2(GetReq(kv, "center", stepId));
+        int count = int.Parse(GetReq(kv, "count", stepId), CultureInfo.InvariantCulture);
+        double stepDeg = ParseDouble(GetReq(kv, "step_deg", stepId));
+        if (count < 2 || count > MaxArrayItems)
+        {
+            throw new InvalidOperationException($"ARRAYPOLAR count must be between 2 and {MaxArrayItems} (got {count}).");
+        }
+        Point3d wcsCenter = ToWcs(center, activeUcs);
+        using Transaction tr = db.TransactionManager.StartTransaction();
+        var ms = OpenModelSpace(tr, db);
+        createdIds.AddRange(seeds);
+        for (int k = 1; k < count; k++)
+        {
+            double rad = (stepDeg * k) * Math.PI / 180.0;
+            Matrix3d rot = Matrix3d.Rotation(rad, Vector3d.ZAxis, wcsCenter);
+            foreach (ObjectId sid in seeds)
+            {
+                var seedEnt = (Entity)tr.GetObject(sid, OpenMode.ForRead);
+                var clone = (Entity)seedEnt.Clone();
+                clone.TransformBy(rot);
+                ObjectId cid = ms.AppendEntity(clone);
+                tr.AddNewlyCreatedDBObject(clone, true);
+                createdIds.Add(cid);
+                created.Add(HandleHex(cid));
+            }
+        }
+        tr.Commit();
+        stepHandles[stepId] = createdIds;
+    }
+
+    private static void ExecuteArrayRect(
+        Database db,
+        string stepId,
+        Dictionary<string, string> kv,
+        Dictionary<string, List<ObjectId>> stepHandles,
+        double activeUcsAngleDeg,
+        List<ObjectId> createdIds,
+        List<string> created)
+    {
+        List<ObjectId> seeds = ResolveStepRefs(stepHandles, GetReq(kv, "source", stepId), stepId, "ARRAYRECT");
+        int rows = int.Parse(GetReq(kv, "rows", stepId), CultureInfo.InvariantCulture);
+        int cols = int.Parse(GetReq(kv, "cols", stepId), CultureInfo.InvariantCulture);
+        double rowSpacing = ParseDouble(GetReq(kv, "row_spacing", stepId));
+        double colSpacing = ParseDouble(GetReq(kv, "col_spacing", stepId));
+        if (rows < 1 || cols < 1 || rows * cols < 2 || rows * cols > MaxArrayItems)
+        {
+            throw new InvalidOperationException($"ARRAYRECT requires rows>=1, cols>=1, and 2 <= rows*cols <= {MaxArrayItems} (got {rows}x{cols}).");
+        }
+        Matrix3d rotUcs = Matrix3d.Rotation(activeUcsAngleDeg * Math.PI / 180.0, Vector3d.ZAxis, Point3d.Origin);
+        using Transaction tr = db.TransactionManager.StartTransaction();
+        var ms = OpenModelSpace(tr, db);
+        createdIds.AddRange(seeds);
+        for (int r = 0; r < rows; r++)
+        {
+            for (int c = 0; c < cols; c++)
+            {
+                if (r == 0 && c == 0) continue;
+                Vector3d disp = new Vector3d(c * colSpacing, r * rowSpacing, 0.0).TransformBy(rotUcs);
+                Matrix3d xform = Matrix3d.Displacement(disp);
+                foreach (ObjectId sid in seeds)
+                {
+                    var seedEnt = (Entity)tr.GetObject(sid, OpenMode.ForRead);
+                    var clone = (Entity)seedEnt.Clone();
+                    clone.TransformBy(xform);
+                    ObjectId cid = ms.AppendEntity(clone);
+                    tr.AddNewlyCreatedDBObject(clone, true);
+                    createdIds.Add(cid);
+                    created.Add(HandleHex(cid));
+                }
+            }
+        }
+        tr.Commit();
+        stepHandles[stepId] = createdIds;
+    }
+
+    private static void ExecuteArrayPath(
+        Database db,
+        string stepId,
+        Dictionary<string, string> kv,
+        Dictionary<string, List<ObjectId>> stepHandles,
+        List<ObjectId> createdIds,
+        List<string> created)
+    {
+        List<ObjectId> seeds = ResolveStepRefs(stepHandles, GetReq(kv, "source", stepId), stepId, "ARRAYPATH");
+        List<ObjectId> pathIds = ResolveStepRefs(stepHandles, GetReq(kv, "path", stepId), stepId, "ARRAYPATH");
+        if (pathIds.Count != 1)
+        {
+            throw new InvalidOperationException($"ARRAYPATH requires exactly 1 path curve (got {pathIds.Count} on step '{stepId}').");
+        }
+        int count = int.Parse(GetReq(kv, "count", stepId), CultureInfo.InvariantCulture);
+        if (count < 2 || count > MaxArrayItems)
+        {
+            throw new InvalidOperationException($"ARRAYPATH count must be between 2 and {MaxArrayItems} (got {count}).");
+        }
+        bool align = bool.Parse(GetOr(kv, "align", "true"));
+        using Transaction tr = db.TransactionManager.StartTransaction();
+        if (tr.GetObject(pathIds[0], OpenMode.ForRead) is not Curve pathCurve)
+        {
+            throw new InvalidOperationException($"ARRAYPATH path on step '{stepId}' must be a Curve.");
+        }
+        double totalLen = pathCurve.GetDistanceAtParameter(pathCurve.EndParam);
+        if (totalLen <= 1e-9)
+        {
+            throw new InvalidOperationException($"ARRAYPATH path curve has zero length on step '{stepId}'.");
+        }
+        double stepDist = pathCurve.Closed ? totalLen / count : totalLen / (count - 1);
+        Point3d p0 = pathCurve.GetPointAtDist(0.0);
+        Vector3d t0 = pathCurve.GetFirstDerivative(pathCurve.StartParam);
+        double ang0 = Math.Atan2(t0.Y, t0.X);
+        var ms = OpenModelSpace(tr, db);
+        createdIds.AddRange(seeds);
+        for (int k = 1; k < count; k++)
+        {
+            double dist = Math.Min(stepDist * k, totalLen);
+            Point3d pk = pathCurve.GetPointAtDist(dist);
+            double paramK = pathCurve.GetParameterAtDistance(dist);
+            Vector3d tk = pathCurve.GetFirstDerivative(paramK);
+            double angK = Math.Atan2(tk.Y, tk.X);
+            Matrix3d xform = align
+                ? Matrix3d.Displacement(pk - Point3d.Origin)
+                    * Matrix3d.Rotation(angK - ang0, Vector3d.ZAxis, Point3d.Origin)
+                    * Matrix3d.Displacement(Point3d.Origin - p0)
+                : Matrix3d.Displacement(pk - p0);
+            foreach (ObjectId sid in seeds)
+            {
+                var seedEnt = (Entity)tr.GetObject(sid, OpenMode.ForRead);
+                var clone = (Entity)seedEnt.Clone();
+                clone.TransformBy(xform);
+                ObjectId cid = ms.AppendEntity(clone);
+                tr.AddNewlyCreatedDBObject(clone, true);
+                createdIds.Add(cid);
+                created.Add(HandleHex(cid));
+            }
+        }
+        tr.Commit();
+        stepHandles[stepId] = createdIds;
     }
 
     private static DBObjectCollection PickClosestOffset(Curve curve, double absDist, Point3d sidePt)

@@ -14,7 +14,10 @@ mod coach;
 use cadl_analysis::{
     CivKitDxfAnalyzer, DefectDetector, DxfAnalyzer, FeatureGraphExtractor, GeometrySceneDto,
 };
-use cadl_bridge::AccoreSupervisor;
+use cadl_bridge::{
+    AccoreSupervisor, HeadlessOperation, JobDirectory, JobReceiptDto, ProcessAccoreExecutor,
+    ReceiptStatus, RunJobRequest,
+};
 use cadl_docgen::{
     HtmlOptions, LessonBuildOptions, MarkdownOptions, build_lesson, render_html, render_markdown,
 };
@@ -44,6 +47,8 @@ USAGE:
   cadl analyze-dxf --dxf <path> [--out <scene.json>]
   cadl trace-replay --trace <events.jsonl> [--at-seq <N>] [--out <json>]
   cadl bridge-qualify --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> [--out <json>]
+  cadl extract-scene --input <dwg|dxf> --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> --work-dir <dir> [--job-id <id>] [--timeout <secs>] [--out <scene.json>]
+  cadl convert-dwg --input <dwg|dxf> --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> --work-dir <dir> [--job-id <id>] [--timeout <secs>] [--out <out.dxf>]
   cadl kb-build --exercises <dir> [--feedback <feedback.json>] [--out <kb.json>]
   cadl feedback --kb <kb.json> --ledger <feedback.json> [--out <kb.json>]
   cadl plan (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--out <plan.json>]
@@ -89,6 +94,8 @@ fn run(args: &[String]) -> Result<(), String> {
         "analyze-dxf" => cmd_analyze_dxf(&args[1..]),
         "trace-replay" => cmd_trace_replay(&args[1..]),
         "bridge-qualify" => cmd_bridge_qualify(&args[1..]),
+        "extract-scene" => cmd_extract_scene(&args[1..]),
+        "convert-dwg" => cmd_convert_dwg(&args[1..]),
         "kb-build" => cmd_kb_build(&args[1..]),
         "feedback" => cmd_feedback(&args[1..]),
         "plan" => cmd_plan(&args[1..]),
@@ -113,6 +120,10 @@ struct ParsedArgs {
     trace: Option<PathBuf>,
     accore: Option<PathBuf>,
     dll: Option<PathBuf>,
+    input: Option<PathBuf>,
+    work_dir: Option<PathBuf>,
+    job_id: Option<String>,
+    timeout: Option<u64>,
     exercises: Option<PathBuf>,
     feedback: Option<PathBuf>,
     kb: Option<PathBuf>,
@@ -152,6 +163,22 @@ fn parse_flags(args: &[String]) -> Result<ParsedArgs, String> {
             }
             "--dll" => {
                 parsed.dll = Some(PathBuf::from(next_value(args, &mut i, "--dll")?));
+            }
+            "--input" => {
+                parsed.input = Some(PathBuf::from(next_value(args, &mut i, "--input")?));
+            }
+            "--work-dir" => {
+                parsed.work_dir = Some(PathBuf::from(next_value(args, &mut i, "--work-dir")?));
+            }
+            "--job-id" => {
+                parsed.job_id = Some(next_value(args, &mut i, "--job-id")?);
+            }
+            "--timeout" => {
+                let raw = next_value(args, &mut i, "--timeout")?;
+                let secs = raw
+                    .parse::<u64>()
+                    .map_err(|err| format!("invalid --timeout value '{raw}': {err}"))?;
+                parsed.timeout = Some(secs);
             }
             "--exercises" => {
                 parsed.exercises = Some(PathBuf::from(next_value(args, &mut i, "--exercises")?));
@@ -216,6 +243,7 @@ impl ParsedArgs {
             self.trace.as_deref(),
             self.accore.as_deref(),
             self.dll.as_deref(),
+            self.input.as_deref(),
             self.exercises.as_deref(),
             self.feedback.as_deref(),
             self.kb.as_deref(),
@@ -407,6 +435,110 @@ fn cmd_bridge_qualify(args: &[String]) -> Result<(), String> {
     let json = serde_json::to_string_pretty(&qual)
         .map_err(|err| format!("qualification serialization failed: {err}"))?;
     write_output(opts.out.as_ref(), &format!("{json}\n"), &opts.input_paths())
+}
+
+fn run_headless_job(
+    opts: &ParsedArgs,
+    cmd: &str,
+    operation: HeadlessOperation,
+    default_job_id: &str,
+    output_file_name: &str,
+) -> Result<(JobDirectory, JobReceiptDto), String> {
+    let input = opts
+        .input
+        .as_deref()
+        .ok_or_else(|| format!("`cadl {cmd}` requires --input <dwg|dxf>"))?;
+    let accore = opts
+        .accore
+        .as_deref()
+        .ok_or_else(|| format!("`cadl {cmd}` requires --accore <accoreconsole.exe>"))?;
+    let dll = opts
+        .dll
+        .as_deref()
+        .ok_or_else(|| format!("`cadl {cmd}` requires --dll <Cadl.Autocad.Core.dll>"))?;
+    let work_dir = opts
+        .work_dir
+        .as_deref()
+        .ok_or_else(|| format!("`cadl {cmd}` requires --work-dir <dir>"))?;
+    let timeout_secs = opts.timeout.unwrap_or(60);
+    if !(1..=600).contains(&timeout_secs) {
+        return Err(format!("--timeout must be in 1..=600 (got {timeout_secs})"));
+    }
+    let qual = AccoreSupervisor::qualify_runtime(accore, dll).map_err(|err| err.to_string())?;
+    if !qual.qualified {
+        return Err(qual
+            .reason
+            .unwrap_or_else(|| "runtime qualification failed".to_owned()));
+    }
+    let supervisor = AccoreSupervisor::from_qualification(work_dir.to_path_buf(), qual)
+        .map_err(|err| err.to_string())?;
+    let req = RunJobRequest {
+        job_id: opts
+            .job_id
+            .clone()
+            .unwrap_or_else(|| default_job_id.to_owned()),
+        source_drawing: input.to_path_buf(),
+        operation,
+        output_file_name: output_file_name.to_owned(),
+        timeout_secs,
+        steps: Vec::new(),
+    };
+    let (job_dir, receipt) = supervisor
+        .run_job(
+            &req,
+            &ProcessAccoreExecutor {
+                accore_executable: accore.to_path_buf(),
+            },
+        )
+        .map_err(|err| err.to_string())?;
+    if receipt.status != ReceiptStatus::Done {
+        let detail = receipt
+            .error
+            .as_ref()
+            .map(|e| format!("{}: {}", e.code, e.message))
+            .unwrap_or_else(|| format!("{:?}", receipt.status));
+        return Err(format!(
+            "headless job '{}' failed: {detail}",
+            receipt.job_id
+        ));
+    }
+    Ok((job_dir, receipt))
+}
+
+fn cmd_extract_scene(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let (job_dir, receipt) = run_headless_job(
+        &opts,
+        "extract-scene",
+        HeadlessOperation::ExtractScene,
+        "cli_extract_scene",
+        "output_scene.json",
+    )?;
+    let out_file = receipt
+        .output_file_name
+        .as_deref()
+        .unwrap_or("output_scene.json");
+    let text = fs::read_to_string(job_dir.path().join(out_file))
+        .map_err(|err| format!("failed to read extracted scene '{out_file}': {err}"))?;
+    write_output(opts.out.as_ref(), &text, &opts.input_paths())
+}
+
+fn cmd_convert_dwg(args: &[String]) -> Result<(), String> {
+    let opts = parse_flags(args)?;
+    let (job_dir, receipt) = run_headless_job(
+        &opts,
+        "convert-dwg",
+        HeadlessOperation::ConvertDwgToDxf,
+        "cli_convert_dwg",
+        "exported.dxf",
+    )?;
+    let out_file = receipt
+        .output_file_name
+        .as_deref()
+        .unwrap_or("exported.dxf");
+    let text = fs::read_to_string(job_dir.path().join(out_file))
+        .map_err(|err| format!("failed to read converted DXF '{out_file}': {err}"))?;
+    write_output(opts.out.as_ref(), &text, &opts.input_paths())
 }
 
 fn cmd_kb_build(args: &[String]) -> Result<(), String> {

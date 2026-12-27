@@ -227,16 +227,16 @@ fn stdio_protocol_lists_all_tools_and_rejects_malformed_requests() {
     assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(lines[1]["id"], 2);
     let tools = lines[2]["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 14);
     assert_eq!(lines[3]["error"]["code"], -32601);
     assert_eq!(lines[4]["error"]["code"], -32700);
 
-    // Commands not yet implemented in PlanStepExecutor MUST stay explicitly unsupported.
-    for cmd in ["ARRAY", "ARRAYPATH", "MINSERT"] {
-        assert!(!SUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
-        assert!(EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
-    }
+    // All 27 PlanStepExecutor commands are now supported; none stay explicitly unsupported.
+    assert!(EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS.is_empty());
     for cmd in [
+        "ARRAY",
+        "ARRAYPATH",
+        "MINSERT",
         "OFFSET",
         "TRIM",
         "EXTEND",
@@ -519,13 +519,41 @@ fn execution_tools_enforce_intent_allowlist_idempotency_cancel_timeout_and_epist
             "explicit_user_intent": true,
             "job_id": "j_bad_cmd",
             "source_drawing": src_dxf,
-            "plan_steps": [{ "step_id": "step-001", "global_command": "_MINSERT", "inputs": ["block=A"] }]
+            "plan_steps": [{ "step_id": "step-001", "global_command": "_UNKNOWNCMD", "inputs": ["x=1"] }]
         }),
     );
     assert!(bad_cmd.is_error);
     assert_eq!(
         parse_tool_json(&bad_cmd)["error"]["code"],
         "UNSUPPORTED_HEADLESS_COMMAND"
+    );
+    let bad_array_mode = svc.call_tool(
+        "cadl_submit_execution_job",
+        json!({
+            "explicit_user_intent": true,
+            "job_id": "j_bad_arr",
+            "source_drawing": src_dxf,
+            "plan_steps": [{ "step_id": "step-001", "global_command": "_ARRAY", "inputs": ["mode=bogus"] }]
+        }),
+    );
+    assert!(bad_array_mode.is_error);
+    assert_eq!(
+        parse_tool_json(&bad_array_mode)["error"]["code"],
+        "INVALID_STEP_INPUT"
+    );
+    let bad_minsert = svc.call_tool(
+        "cadl_submit_execution_job",
+        json!({
+            "explicit_user_intent": true,
+            "job_id": "j_bad_minsert",
+            "source_drawing": src_dxf,
+            "plan_steps": [{ "step_id": "step-001", "global_command": "_MINSERT", "inputs": ["block=A", "position=0,0", "rows=1", "cols=1", "row_spacing=10", "col_spacing=10"] }]
+        }),
+    );
+    assert!(bad_minsert.is_error);
+    assert_eq!(
+        parse_tool_json(&bad_minsert)["error"]["code"],
+        "INVALID_STEP_INPUT"
     );
     let bad_offset = svc.call_tool(
         "cadl_submit_execution_job",
@@ -968,6 +996,78 @@ fn default_config_disables_execution_and_blocks_capability_probing_and_workspace
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[0]["error"]["code"], -32600);
     assert_eq!(lines[1]["id"], 7);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_extract_scene_and_convert_dwg_enforce_gates_and_delegate_to_bridge() {
+    let dir = env::temp_dir().join(format!("cadl_mcp_dwg_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let ws = dir.join("ws");
+    fs::create_dir_all(&ws).expect("create ws");
+    let (accore, dll) = setup_fake_runtime(&dir);
+    let src_dxf = ws.join("plate.dxf");
+    let s01_dxf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/sessions/s01_autocad2027_2d_plate/drawing.dxf");
+    fs::copy(s01_dxf, &src_dxf).expect("copy s01");
+
+    let disabled_svc = McpService::new(
+        McpRuntimeConfig::default(),
+        MockExecutor::new(MockBehavior::CompleteJob),
+    );
+    let ex_disabled = disabled_svc.call_tool(
+        "cadl_extract_scene",
+        json!({ "job_id": "ex_dis", "source_drawing": src_dxf }),
+    );
+    assert!(ex_disabled.is_error);
+    assert_eq!(
+        parse_tool_json(&ex_disabled)["error"]["code"],
+        "EXECUTION_DISABLED"
+    );
+
+    let svc = McpService::new(
+        McpRuntimeConfig {
+            default_workspace_root: Some(ws.clone()),
+            default_accore_path: Some(accore),
+            default_worker_dll_path: Some(dll),
+            execution_disabled: false,
+        },
+        MockExecutor::new(MockBehavior::CompleteJob),
+    );
+    let ex_ok = svc.call_tool(
+        "cadl_extract_scene",
+        json!({ "job_id": "ex_ok", "source_drawing": src_dxf }),
+    );
+    assert!(!ex_ok.is_error, "{ex_ok:?}");
+    let ex_body = parse_tool_json(&ex_ok);
+    assert_eq!(ex_body["ok"], true);
+    assert_eq!(ex_body["receipt"]["output_file_name"], "output_scene.json");
+
+    let cv_no_intent = svc.call_tool(
+        "cadl_convert_dwg_to_dxf",
+        json!({ "explicit_user_intent": false, "job_id": "cv_no", "source_drawing": src_dxf }),
+    );
+    assert!(cv_no_intent.is_error);
+    assert_eq!(
+        parse_tool_json(&cv_no_intent)["error"]["code"],
+        "USER_INTENT_REQUIRED"
+    );
+
+    let cv_ok = svc.call_tool(
+        "cadl_convert_dwg_to_dxf",
+        json!({ "explicit_user_intent": true, "job_id": "cv_ok", "source_drawing": src_dxf }),
+    );
+    assert!(!cv_ok.is_error, "{cv_ok:?}");
+    let cv_body = parse_tool_json(&cv_ok);
+    assert_eq!(cv_body["ok"], true);
+    assert_eq!(cv_body["receipt"]["output_file_name"], "exported.dxf");
+    assert!(
+        cv_body["output_path"]
+            .as_str()
+            .expect("output_path string")
+            .ends_with("exported.dxf")
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
