@@ -231,18 +231,28 @@ fn stdio_protocol_lists_all_tools_and_rejects_malformed_requests() {
     assert_eq!(lines[3]["error"]["code"], -32601);
     assert_eq!(lines[4]["error"]["code"], -32700);
 
-    // Unsupported sim2d commands MUST NOT appear in supported headless list.
+    // Commands not yet implemented in PlanStepExecutor MUST stay explicitly unsupported.
+    for cmd in ["ARRAY", "ARRAYPATH", "MINSERT"] {
+        assert!(!SUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
+        assert!(EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
+    }
     for cmd in [
         "OFFSET",
         "TRIM",
+        "EXTEND",
         "MIRROR",
+        "MOVE",
+        "COPY",
+        "ROTATE",
+        "ERASE",
         "ARRAYRECT",
         "CHAMFER",
         "INSERT",
         "TEXT",
+        "MTEXT",
     ] {
-        assert!(!SUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
-        assert!(EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
+        assert!(SUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
+        assert!(!EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
     }
 
     // Notifications produce None directly on service.
@@ -509,13 +519,41 @@ fn execution_tools_enforce_intent_allowlist_idempotency_cancel_timeout_and_epist
             "explicit_user_intent": true,
             "job_id": "j_bad_cmd",
             "source_drawing": src_dxf,
-            "plan_steps": [{ "step_id": "step-001", "global_command": "_OFFSET", "inputs": ["distance=5"] }]
+            "plan_steps": [{ "step_id": "step-001", "global_command": "_MINSERT", "inputs": ["block=A"] }]
         }),
     );
     assert!(bad_cmd.is_error);
     assert_eq!(
         parse_tool_json(&bad_cmd)["error"]["code"],
         "UNSUPPORTED_HEADLESS_COMMAND"
+    );
+    let bad_offset = svc.call_tool(
+        "cadl_submit_execution_job",
+        json!({
+            "explicit_user_intent": true,
+            "job_id": "j_bad_off",
+            "source_drawing": src_dxf,
+            "plan_steps": [{ "step_id": "step-001", "global_command": "_OFFSET", "inputs": ["source=step-999", "distance=5"] }]
+        }),
+    );
+    assert!(bad_offset.is_error);
+    assert_eq!(
+        parse_tool_json(&bad_offset)["error"]["code"],
+        "INVALID_STEP_DEPENDENCY"
+    );
+    let bad_trim = svc.call_tool(
+        "cadl_submit_execution_job",
+        json!({
+            "explicit_user_intent": true,
+            "job_id": "j_bad_trim",
+            "source_drawing": src_dxf,
+            "plan_steps": [{ "step_id": "step-001", "global_command": "_TRIM", "inputs": ["target=step-000", "boundary=step-002", "keep_point=1,1"] }]
+        }),
+    );
+    assert!(bad_trim.is_error);
+    assert_eq!(
+        parse_tool_json(&bad_trim)["error"]["code"],
+        "INVALID_STEP_DEPENDENCY"
     );
 
     let raw_tok = svc.call_tool(

@@ -82,3 +82,4 @@ pub trait DxfAnalyzer {
 - Speaks newline-delimited JSON-RPC 2.0 (MCP `2024-11-05` / `2025-03-26`) over stdin/stdout with zero duplicated core logic.
 - Without `--accore`, both execution submission and cancellation are disabled (`EXECUTION_DISABLED`) while read-only inspection/planning/teaching tools remain available.
 - When `--accore` is supplied, `--worker-dll` and `--workspace-root` are required at startup; all three paths are pinned and cannot be overridden by callers (`EXECUTION_PATH_OVERRIDE_FORBIDDEN`).
+- Headless execution allowlist (`cadl-mcp/src/safety.rs`) mirrors the 24 AutoCAD `2027`-qualified pure-`AcDbMgd` commands in `PlanStepExecutor.cs` (`ARC`, `ARRAYPOLAR`, `ARRAYRECT`, `CHAMFER`, `CIRCLE`, `COPY`, `DIMLINEAR`, `ERASE`, `EXTEND`, `FILLET`, `HATCH`, `INSERT`, `LAYER`, `LINE`, `MIRROR`, `MOVE`, `MTEXT`, `OFFSET`, `PLINE`, `RECTANG`, `ROTATE`, `TEXT`, `TRIM`, `UCS`); `ARRAY`, `ARRAYPATH`, and `MINSERT` remain explicitly unsupported.

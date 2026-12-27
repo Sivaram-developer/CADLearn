@@ -982,3 +982,301 @@ fn qualify_autocad_2027_headless_plan_execution() {
 
     let _ = fs::remove_dir_all(&work_root);
 }
+
+#[test]
+#[ignore = "requires local AutoCAD 2027 accoreconsole.exe"]
+fn qualify_extended_24_commands_and_enriched_extract_scene() {
+    let accore = PathBuf::from(ACCORE_DEFAULT);
+    assert!(accore.is_file(), "AutoCAD 2027 accoreconsole.exe missing");
+    let dll = worker_dll_path();
+    assert!(dll.is_file(), "Cadl.Autocad.Core.dll missing: {dll:?}");
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let s01_path = repo_root.join("tests/fixtures/sessions/s01_autocad2027_2d_plate/drawing.dxf");
+    let s04_path = repo_root.join("tests/fixtures/sessions/s04_blocks_and_gui_gaps/drawing.dxf");
+    let s01_sha_before = sha256_hex(&fs::read(&s01_path).expect("read s01"));
+    let s04_sha_before = sha256_hex(&fs::read(&s04_path).expect("read s04"));
+
+    let work_root = env::temp_dir().join(format!("cadl_ext_qual_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&work_root);
+    fs::create_dir_all(&work_root).expect("create work root");
+    let blank_path = work_root.join("blank_metric.dxf");
+    fs::write(
+        &blank_path,
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$INSUNITS\n70\n4\n9\n$MEASUREMENT\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n",
+    )
+    .expect("write blank metric dxf");
+
+    let qual = AccoreSupervisor::qualify_runtime(&accore, &dll).expect("qualify");
+    assert!(qual.qualified, "runtime not qualified: {:?}", qual.reason);
+    let sup = AccoreSupervisor::from_qualification(work_root.clone(), qual).expect("supervisor");
+    let exec = ProcessAccoreExecutor {
+        accore_executable: accore,
+    };
+
+    // 1. Enriched extract_scene on real s01 DXF (layers, blocks, bbox_2d, length, area, units, dimlfac).
+    let (ext_dir, ext_rcpt) = sup
+        .run_job(
+            &RunJobRequest {
+                job_id: "ext_scene_s01".to_owned(),
+                source_drawing: s01_path.clone(),
+                operation: HeadlessOperation::ExtractScene,
+                output_file_name: "scene.json".to_owned(),
+                timeout_secs: 60,
+                steps: Vec::new(),
+            },
+            &exec,
+        )
+        .expect("extract_scene s01");
+    assert_eq!(ext_rcpt.status, ReceiptStatus::Done);
+    assert_eq!(ext_rcpt.dbmod, 0);
+    let scene_raw = fs::read_to_string(ext_dir.path().join("scene.json")).expect("read scene");
+    let scene =
+        GeometrySceneDto::from_json_str(&scene_raw).expect("parse enriched GeometrySceneDto");
+    assert!(!scene.layers.is_empty(), "layers table must be populated");
+    assert!(
+        scene.blocks.iter().any(|b| b.name == "*Model_Space"),
+        "blocks table must include *Model_Space"
+    );
+    assert!(
+        scene
+            .entities
+            .iter()
+            .any(|e| e.bbox_2d.is_some() && e.length.is_some() && e.area.is_some()),
+        "closed entities must carry bbox_2d, length, and area"
+    );
+    assert!(
+        matches!(scene.units, UnitsStatusDto::Known { insunits_code: 4, ref unit_name } if unit_name == "millimeters"),
+        "expected known millimeters units, got {:?}",
+        scene.units
+    );
+    assert!(scene.dimlfac.is_some(), "dimlfac header must be populated");
+    assert!(
+        scene
+            .entities
+            .iter()
+            .any(|e| e.entity_type == "HATCH" && e.detail.is_some())
+            && scene
+                .entities
+                .iter()
+                .any(|e| e.entity_type == "DIMENSION" && e.detail.is_some()),
+        "HATCH and DIMENSION must include rich detail"
+    );
+    println!(
+        "EXT_EXTRACT_SCENE layers={} blocks={} entities={} units={:?}",
+        scene.layers.len(),
+        scene.blocks.len(),
+        scene.entities.len(),
+        scene.units
+    );
+
+    // 2. All newly added 2D editing, array, and annotation commands + 2-LINE FILLET.
+    let step = |id: &str, cmd: &str, inputs: &[&str]| PlanCommandStepDto {
+        step_id: id.to_owned(),
+        global_command: cmd.to_owned(),
+        inputs: inputs.iter().map(|s| (*s).to_owned()).collect(),
+    };
+    let steps = vec![
+        step("s01_layer", "_LAYER", &["name=GEOM", "color_aci=3"]),
+        step("s02_l1", "_LINE", &["start=0,0", "end=60,0", "layer=GEOM"]),
+        step("s03_l2", "_LINE", &["start=0,0", "end=0,60", "layer=GEOM"]),
+        step(
+            "s04_fillet2",
+            "_FILLET",
+            &["target=s02_l1,s03_l2", "radius=10"],
+        ),
+        step("s05_c1", "_LINE", &["start=100,0", "end=150,0"]),
+        step("s06_c2", "_LINE", &["start=100,0", "end=100,50"]),
+        step(
+            "s07_chamfer2",
+            "_CHAMFER",
+            &["target=s05_c1,s06_c2", "dist_a=5", "dist_b=8"],
+        ),
+        step("s08_rect", "_RECTANG", &["corner0=200,0", "corner1=260,40"]),
+        step(
+            "s09_chamfer_rect",
+            "_CHAMFER",
+            &["target=s08_rect", "dist_a=4", "dist_b=4"],
+        ),
+        step(
+            "s10_offset",
+            "_OFFSET",
+            &["source=s08_rect", "distance=5", "side_point=230,20"],
+        ),
+        step("s11_seed", "_CIRCLE", &["center=0,100", "radius=4"]),
+        step(
+            "s12_arr",
+            "_ARRAYRECT",
+            &[
+                "source=s11_seed",
+                "rows=2",
+                "cols=3",
+                "row_spacing=15",
+                "col_spacing=15",
+            ],
+        ),
+        step("s13_copy", "_COPY", &["source=s11_seed", "dx=100", "dy=0"]),
+        step("s14_move", "_MOVE", &["source=s13_copy", "dx=10", "dy=5"]),
+        step(
+            "s15_mirror",
+            "_MIRROR",
+            &["source=s14_move", "axis_p1=0,0", "axis_p2=0,200"],
+        ),
+        step(
+            "s16_rot",
+            "_ROTATE",
+            &["source=s14_move", "center=100,100", "angle_deg=90"],
+        ),
+        step("s17_tmp", "_CIRCLE", &["center=300,300", "radius=2"]),
+        step("s18_erase", "_ERASE", &["target=s17_tmp"]),
+        step("s19_cutter", "_LINE", &["start=320,0", "end=320,40"]),
+        step("s20_over", "_LINE", &["start=300,20", "end=350,20"]),
+        step(
+            "s21_trim",
+            "_TRIM",
+            &[
+                "target=s20_over",
+                "boundary=s19_cutter",
+                "keep_point=305,20",
+            ],
+        ),
+        step("s22_short", "_LINE", &["start=300,30", "end=310,30"]),
+        step(
+            "s23_extend",
+            "_EXTEND",
+            &["target=s22_short", "boundary=s19_cutter", "end=end"],
+        ),
+        step(
+            "s24_text",
+            "_TEXT",
+            &["text=CADL QUAL", "position=0,-20", "height=5"],
+        ),
+        step(
+            "s25_mtext",
+            "_MTEXT",
+            &[
+                "text=Extended 24-op kernel",
+                "position=0,-35",
+                "height=3",
+                "width=80",
+            ],
+        ),
+    ];
+    let (ops_dir, ops_rcpt) = sup
+        .run_job(
+            &RunJobRequest {
+                job_id: "ext_24_ops".to_owned(),
+                source_drawing: blank_path,
+                operation: HeadlessOperation::ExecutePlanSteps,
+                output_file_name: "executed.dxf".to_owned(),
+                timeout_secs: 60,
+                steps,
+            },
+            &exec,
+        )
+        .expect("execute extended ops");
+    assert_eq!(ops_rcpt.status, ReceiptStatus::Done, "{:?}", ops_rcpt.error);
+    let out_dxf = ops_dir.path().join("executed.dxf");
+    let ing = ingest_dxf_file(&out_dxf, &IngestOptions::default()).expect("ingest out");
+    let parsed = CivKitDxfAnalyzer::default()
+        .analyze(&ing)
+        .expect("analyze out");
+    let types: BTreeSet<String> = parsed
+        .entities
+        .iter()
+        .map(|e| e.entity_type.clone())
+        .collect();
+    for expected in ["LINE", "ARC", "LWPOLYLINE", "CIRCLE", "TEXT", "MTEXT"] {
+        assert!(
+            types.contains(expected),
+            "missing entity type {expected} in {types:?}"
+        );
+    }
+    let deltas_txt = fs::read_to_string(ops_dir.path().join("step_deltas.jsonl")).expect("deltas");
+    assert_eq!(deltas_txt.lines().count(), 25);
+    assert!(
+        deltas_txt.contains("\"global_command\":\"ERASE\""),
+        "ERASE delta missing"
+    );
+    println!(
+        "EXT_24_OPS status=Done types={types:?} entity_count={} out_sha={}",
+        parsed.entities.len(),
+        ops_rcpt.output_sha256.as_deref().unwrap_or("")
+    );
+
+    // 3. INSERT positive case on real s04 drawing containing block BOLT + negative case for missing block.
+    let (ins_ok_dir, ins_ok_rcpt) = sup
+        .run_job(
+            &RunJobRequest {
+                job_id: "ext_insert_ok".to_owned(),
+                source_drawing: s04_path.clone(),
+                operation: HeadlessOperation::ExecutePlanSteps,
+                output_file_name: "with_bolt.dxf".to_owned(),
+                timeout_secs: 60,
+                steps: vec![step(
+                    "ins1",
+                    "_INSERT",
+                    &[
+                        "block=BOLT",
+                        "position=160,50",
+                        "scale=1.5",
+                        "rotation_deg=45",
+                    ],
+                )],
+            },
+            &exec,
+        )
+        .expect("insert BOLT");
+    assert_eq!(
+        ins_ok_rcpt.status,
+        ReceiptStatus::Done,
+        "{:?}",
+        ins_ok_rcpt.error
+    );
+    let ins_ing = ingest_dxf_file(
+        ins_ok_dir.path().join("with_bolt.dxf"),
+        &IngestOptions::default(),
+    )
+    .expect("ingest with_bolt");
+    let ins_scene = CivKitDxfAnalyzer::default()
+        .analyze(&ins_ing)
+        .expect("analyze with_bolt");
+    let bolt_inserts = ins_scene
+        .entities
+        .iter()
+        .filter(|e| e.entity_type == "INSERT" && e.block_name.as_deref() == Some("BOLT"))
+        .count();
+    assert_eq!(bolt_inserts, 3, "expected 2 existing + 1 new BOLT insert");
+
+    let (_, ins_bad_rcpt) = sup
+        .run_job(
+            &RunJobRequest {
+                job_id: "ext_insert_missing".to_owned(),
+                source_drawing: s04_path.clone(),
+                operation: HeadlessOperation::ExecutePlanSteps,
+                output_file_name: "unused.dxf".to_owned(),
+                timeout_secs: 60,
+                steps: vec![step(
+                    "ins_bad",
+                    "_INSERT",
+                    &["block=NO_SUCH_BLOCK", "position=0,0"],
+                )],
+            },
+            &exec,
+        )
+        .expect("missing block receipt");
+    assert_eq!(ins_bad_rcpt.status, ReceiptStatus::Failed);
+    println!("EXT_INSERT ok_bolt_count={bolt_inserts} missing_block_failed=true");
+
+    // Originals untouched!
+    assert_eq!(
+        s01_sha_before,
+        sha256_hex(&fs::read(&s01_path).expect("re-read s01"))
+    );
+    assert_eq!(
+        s04_sha_before,
+        sha256_hex(&fs::read(&s04_path).expect("re-read s04"))
+    );
+    println!("EXT_ISOLATION s01_unchanged=true s04_unchanged=true");
+    let _ = fs::remove_dir_all(&work_root);
+}

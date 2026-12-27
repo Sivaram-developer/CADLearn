@@ -10,6 +10,12 @@
     <AutoCadDir Condition="'$(AutoCadDir)' == ''"></AutoCadDir>
   </PropertyGroup>
 
+  <ItemGroup>
+    <Compile Remove="Cadl.Autocad.Core\**;Cadl.Autocad.Live\**" />
+    <EmbeddedResource Remove="Cadl.Autocad.Core\**;Cadl.Autocad.Live\**" />
+    <None Remove="Cadl.Autocad.Core\**;Cadl.Autocad.Live\**" />
+  </ItemGroup>
+
   <!--
     When AutoCadDir points at an AutoCAD 2024-2027 installation containing acmgd.dll,
     acdbmgd.dll, and accoremgd.dll, enable the live PaletteSet + event-hook adapter.

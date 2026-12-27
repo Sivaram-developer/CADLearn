@@ -1,12 +1,11 @@
 // Licensed under the Apache License, Version 2.0.
-// Pure AcDbMgd/AcCoreMgd deterministic plan-step executor for headless accoreconsole.exe qualification.
+// Pure AcDbMgd/AcCoreMgd deterministic plan-step executor for headless accoreconsole.exe execution.
 // Contains ZERO planning, motif mining, coaching, or AI logic.
 
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using Autodesk.AutoCAD.Colors;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
@@ -21,6 +20,8 @@ public sealed class PlanStepExecutionResult
 
 public static class PlanStepExecutor
 {
+    private const int MaxArrayItems = 1000;
+
     public static PlanStepExecutionResult Execute(
         Database db,
         string jobDir,
@@ -76,8 +77,11 @@ public static class PlanStepExecutor
                     case "LAYER":
                     {
                         string layerName = GetReq(kv, "name", step.StepId);
+                        short? colorAci = kv.TryGetValue("color_aci", out string? cRaw)
+                            ? short.Parse(cRaw, CultureInfo.InvariantCulture)
+                            : null;
                         using Transaction tr = db.TransactionManager.StartTransaction();
-                        EnsureLayer(tr, db, layerName);
+                        EnsureLayer(tr, db, layerName, colorAci);
                         tr.Commit();
                         stepHandles[step.StepId] = createdIds;
                         break;
@@ -95,7 +99,7 @@ public static class PlanStepExecutor
                         ObjectId id = ms.AppendEntity(line);
                         tr.AddNewlyCreatedDBObject(line, true);
                         createdIds.Add(id);
-                        created.Add(id.Handle.ToString().ToUpperInvariant());
+                        created.Add(HandleHex(id));
                         tr.Commit();
                         stepHandles[step.StepId] = createdIds;
                         break;
@@ -123,7 +127,7 @@ public static class PlanStepExecutor
                         ObjectId id = ms.AppendEntity(pl);
                         tr.AddNewlyCreatedDBObject(pl, true);
                         createdIds.Add(id);
-                        created.Add(id.Handle.ToString().ToUpperInvariant());
+                        created.Add(HandleHex(id));
                         tr.Commit();
                         stepHandles[step.StepId] = createdIds;
                         break;
@@ -159,7 +163,7 @@ public static class PlanStepExecutor
                         ObjectId id = ms.AppendEntity(pl);
                         tr.AddNewlyCreatedDBObject(pl, true);
                         createdIds.Add(id);
-                        created.Add(id.Handle.ToString().ToUpperInvariant());
+                        created.Add(HandleHex(id));
                         tr.Commit();
                         stepHandles[step.StepId] = createdIds;
                         break;
@@ -181,7 +185,7 @@ public static class PlanStepExecutor
                         ObjectId id = ms.AppendEntity(c);
                         tr.AddNewlyCreatedDBObject(c, true);
                         createdIds.Add(id);
-                        created.Add(id.Handle.ToString().ToUpperInvariant());
+                        created.Add(HandleHex(id));
                         tr.Commit();
                         stepHandles[step.StepId] = createdIds;
                         break;
@@ -213,7 +217,179 @@ public static class PlanStepExecutor
                         ObjectId id = ms.AppendEntity(arc);
                         tr.AddNewlyCreatedDBObject(arc, true);
                         createdIds.Add(id);
-                        created.Add(id.Handle.ToString().ToUpperInvariant());
+                        created.Add(HandleHex(id));
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "OFFSET":
+                    {
+                        List<ObjectId> sources = ResolveStepRefs(stepHandles, GetReq(kv, "source", step.StepId), step.StepId, "OFFSET");
+                        double distance = ParseDouble(GetReq(kv, "distance", step.StepId));
+                        if (Math.Abs(distance) <= 1e-9 || !double.IsFinite(distance))
+                        {
+                            throw new InvalidOperationException($"OFFSET distance must be finite and non-zero (got {distance}).");
+                        }
+                        Point3d? sidePt = kv.TryGetValue("side_point", out string? spRaw)
+                            ? ToWcs(ParsePt2(spRaw), activeUcs)
+                            : null;
+                        string? layerOverride = kv.GetValueOrDefault("layer");
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        if (!string.IsNullOrWhiteSpace(layerOverride))
+                        {
+                            EnsureLayer(tr, db, layerOverride);
+                        }
+                        var ms = OpenModelSpace(tr, db);
+                        foreach (ObjectId sid in sources)
+                        {
+                            if (tr.GetObject(sid, OpenMode.ForRead) is not Curve curve)
+                            {
+                                throw new InvalidOperationException($"OFFSET source handle '{HandleHex(sid)}' is not a Curve.");
+                            }
+                            DBObjectCollection? chosen = sidePt is null
+                                ? curve.GetOffsetCurves(distance)
+                                : PickClosestOffset(curve, Math.Abs(distance), sidePt.Value);
+                            if (chosen is null || chosen.Count == 0)
+                            {
+                                throw new InvalidOperationException($"OFFSET produced no geometry for step '{step.StepId}'.");
+                            }
+                            foreach (DBObject obj in chosen)
+                            {
+                                if (obj is Entity ent)
+                                {
+                                    ent.Layer = !string.IsNullOrWhiteSpace(layerOverride) ? layerOverride : curve.Layer;
+                                    ObjectId oid = ms.AppendEntity(ent);
+                                    tr.AddNewlyCreatedDBObject(ent, true);
+                                    createdIds.Add(oid);
+                                    created.Add(HandleHex(oid));
+                                }
+                                else
+                                {
+                                    obj.Dispose();
+                                }
+                            }
+                        }
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "MIRROR":
+                    {
+                        List<ObjectId> sources = ResolveStepRefs(stepHandles, GetReq(kv, "source", step.StepId), step.StepId, "MIRROR");
+                        Point3d p1 = ToWcs(ParsePt2(GetReq(kv, "axis_p1", step.StepId)), activeUcs);
+                        Point3d p2 = ToWcs(ParsePt2(GetReq(kv, "axis_p2", step.StepId)), activeUcs);
+                        if (p1.DistanceTo(p2) <= 1e-9)
+                        {
+                            throw new InvalidOperationException($"MIRROR axis points must be distinct in step '{step.StepId}'.");
+                        }
+                        bool eraseSource = bool.Parse(GetOr(kv, "erase_source", "false"));
+                        Matrix3d mirror = Matrix3d.Mirroring(new Line3d(p1, p2));
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        var ms = OpenModelSpace(tr, db);
+                        foreach (ObjectId sid in sources)
+                        {
+                            var srcEnt = (Entity)tr.GetObject(sid, eraseSource ? OpenMode.ForWrite : OpenMode.ForRead);
+                            if (eraseSource)
+                            {
+                                srcEnt.TransformBy(mirror);
+                                modified.Add(HandleHex(sid));
+                                createdIds.Add(sid);
+                            }
+                            else
+                            {
+                                var clone = (Entity)srcEnt.Clone();
+                                clone.TransformBy(mirror);
+                                ObjectId cid = ms.AppendEntity(clone);
+                                tr.AddNewlyCreatedDBObject(clone, true);
+                                createdIds.Add(cid);
+                                created.Add(HandleHex(cid));
+                            }
+                        }
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "MOVE":
+                    {
+                        List<ObjectId> sources = ResolveStepRefs(stepHandles, GetReq(kv, "source", step.StepId), step.StepId, "MOVE");
+                        double dx = ParseDouble(GetReq(kv, "dx", step.StepId));
+                        double dy = ParseDouble(GetReq(kv, "dy", step.StepId));
+                        Vector3d disp = new Vector3d(dx, dy, 0.0).TransformBy(Matrix3d.Rotation(activeUcsAngleDeg * Math.PI / 180.0, Vector3d.ZAxis, Point3d.Origin));
+                        Matrix3d xform = Matrix3d.Displacement(disp);
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        foreach (ObjectId sid in sources)
+                        {
+                            var ent = (Entity)tr.GetObject(sid, OpenMode.ForWrite);
+                            ent.TransformBy(xform);
+                            modified.Add(HandleHex(sid));
+                            createdIds.Add(sid);
+                        }
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "COPY":
+                    {
+                        List<ObjectId> sources = ResolveStepRefs(stepHandles, GetReq(kv, "source", step.StepId), step.StepId, "COPY");
+                        double dx = ParseDouble(GetReq(kv, "dx", step.StepId));
+                        double dy = ParseDouble(GetReq(kv, "dy", step.StepId));
+                        Vector3d disp = new Vector3d(dx, dy, 0.0).TransformBy(Matrix3d.Rotation(activeUcsAngleDeg * Math.PI / 180.0, Vector3d.ZAxis, Point3d.Origin));
+                        Matrix3d xform = Matrix3d.Displacement(disp);
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        var ms = OpenModelSpace(tr, db);
+                        foreach (ObjectId sid in sources)
+                        {
+                            var srcEnt = (Entity)tr.GetObject(sid, OpenMode.ForRead);
+                            var clone = (Entity)srcEnt.Clone();
+                            clone.TransformBy(xform);
+                            ObjectId cid = ms.AppendEntity(clone);
+                            tr.AddNewlyCreatedDBObject(clone, true);
+                            createdIds.Add(cid);
+                            created.Add(HandleHex(cid));
+                        }
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "ROTATE":
+                    {
+                        List<ObjectId> sources = ResolveStepRefs(stepHandles, GetReq(kv, "source", step.StepId), step.StepId, "ROTATE");
+                        Point3d center = ToWcs(ParsePt2(GetReq(kv, "center", step.StepId)), activeUcs);
+                        double angleDeg = ParseDouble(GetReq(kv, "angle_deg", step.StepId));
+                        Matrix3d rot = Matrix3d.Rotation(angleDeg * Math.PI / 180.0, Vector3d.ZAxis, center);
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        foreach (ObjectId sid in sources)
+                        {
+                            var ent = (Entity)tr.GetObject(sid, OpenMode.ForWrite);
+                            ent.TransformBy(rot);
+                            modified.Add(HandleHex(sid));
+                            createdIds.Add(sid);
+                        }
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "ERASE":
+                    {
+                        List<ObjectId> targets = ResolveStepRefs(stepHandles, GetReq(kv, "target", step.StepId), step.StepId, "ERASE");
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        foreach (ObjectId tid in targets)
+                        {
+                            if (tid.IsErased)
+                            {
+                                continue;
+                            }
+                            var ent = (Entity)tr.GetObject(tid, OpenMode.ForWrite);
+                            string h = HandleHex(tid);
+                            ent.Erase(true);
+                            erased.Add(h);
+                        }
                         tr.Commit();
                         stepHandles[step.StepId] = createdIds;
                         break;
@@ -222,37 +398,239 @@ public static class PlanStepExecutor
                     case "FILLET":
                     {
                         double radius = ParseDouble(GetReq(kv, "radius", step.StepId));
-                        string targetRef = GetReq(kv, "target", step.StepId);
-                        if (!stepHandles.TryGetValue(targetRef, out List<ObjectId>? targets) || targets.Count == 0)
-                        {
-                            throw new InvalidOperationException(
-                                $"FILLET step '{step.StepId}' references missing/unexecuted target step '{targetRef}'.");
-                        }
                         if (radius <= 0.0 || !double.IsFinite(radius))
                         {
                             throw new InvalidOperationException($"FILLET radius must be > 0 (got {radius}).");
                         }
+                        List<ObjectId> targets = ResolveStepRefs(stepHandles, GetReq(kv, "target", step.StepId), step.StepId, "FILLET");
                         using Transaction tr = db.TransactionManager.StartTransaction();
-                        if (tr.GetObject(targets[0], OpenMode.ForWrite) is not Polyline pl
-                            || !pl.Closed
-                            || pl.NumberOfVertices != 4)
+                        if (targets.Count == 1)
                         {
-                            throw new InvalidOperationException(
-                                $"FILLET polyline mode requires a closed 4-vertex polyline target ('{targetRef}').");
+                            if (tr.GetObject(targets[0], OpenMode.ForWrite) is not Polyline pl
+                                || !pl.Closed
+                                || pl.NumberOfVertices != 4)
+                            {
+                                throw new InvalidOperationException(
+                                    $"FILLET single-target mode requires a closed 4-vertex polyline ('{GetReq(kv, "target", step.StepId)}').");
+                            }
+                            List<(Point2d Pt, double Bulge)> rounded = ComputeFilletedRect(pl, radius);
+                            int origCount = pl.NumberOfVertices;
+                            for (int i = 0; i < rounded.Count; i++)
+                            {
+                                pl.AddVertexAt(origCount + i, rounded[i].Pt, rounded[i].Bulge, 0.0, 0.0);
+                            }
+                            for (int i = 0; i < origCount; i++)
+                            {
+                                pl.RemoveVertexAt(0);
+                            }
+                            pl.Closed = true;
+                            modified.Add(HandleHex(pl.ObjectId));
+                            createdIds.Add(pl.ObjectId);
                         }
-                        List<(Point2d Pt, double Bulge)> rounded = ComputeFilletedRect(pl, radius);
-                        int origCount = pl.NumberOfVertices;
-                        for (int i = 0; i < rounded.Count; i++)
+                        else if (targets.Count == 2)
                         {
-                            pl.AddVertexAt(origCount + i, rounded[i].Pt, rounded[i].Bulge, 0.0, 0.0);
+                            if (tr.GetObject(targets[0], OpenMode.ForWrite) is not Line l1
+                                || tr.GetObject(targets[1], OpenMode.ForWrite) is not Line l2)
+                            {
+                                throw new InvalidOperationException($"FILLET 2-target mode requires two LINE entities on step '{step.StepId}'.");
+                            }
+                            Arc filletArc = FilletTwoLines(l1, l2, radius, step.StepId);
+                            var ms = OpenModelSpace(tr, db);
+                            ObjectId aid = ms.AppendEntity(filletArc);
+                            tr.AddNewlyCreatedDBObject(filletArc, true);
+                            modified.Add(HandleHex(l1.ObjectId));
+                            modified.Add(HandleHex(l2.ObjectId));
+                            created.Add(HandleHex(aid));
+                            createdIds.Add(aid);
                         }
-                        for (int i = 0; i < origCount; i++)
+                        else
                         {
-                            pl.RemoveVertexAt(0);
+                            throw new InvalidOperationException($"FILLET expects 1 polyline or 2 line targets on step '{step.StepId}'.");
                         }
-                        pl.Closed = true;
-                        modified.Add(pl.Handle.ToString().ToUpperInvariant());
-                        createdIds.Add(pl.ObjectId);
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "CHAMFER":
+                    {
+                        double distA = ParseDouble(GetReq(kv, "dist_a", step.StepId));
+                        double distB = kv.TryGetValue("dist_b", out string? dbRaw) ? ParseDouble(dbRaw) : distA;
+                        if (distA <= 0.0 || distB <= 0.0 || !double.IsFinite(distA) || !double.IsFinite(distB))
+                        {
+                            throw new InvalidOperationException($"CHAMFER distances must be finite and > 0 ({distA}, {distB}).");
+                        }
+                        List<ObjectId> targets = ResolveStepRefs(stepHandles, GetReq(kv, "target", step.StepId), step.StepId, "CHAMFER");
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        if (targets.Count == 1)
+                        {
+                            if (tr.GetObject(targets[0], OpenMode.ForWrite) is not Polyline pl
+                                || !pl.Closed
+                                || pl.NumberOfVertices != 4)
+                            {
+                                throw new InvalidOperationException($"CHAMFER single-target mode requires a closed 4-vertex polyline on step '{step.StepId}'.");
+                            }
+                            List<Point2d> chamfered = ComputeChamferedRect(pl, distA, distB);
+                            int origCount = pl.NumberOfVertices;
+                            for (int i = 0; i < chamfered.Count; i++)
+                            {
+                                pl.AddVertexAt(origCount + i, chamfered[i], 0.0, 0.0, 0.0);
+                            }
+                            for (int i = 0; i < origCount; i++)
+                            {
+                                pl.RemoveVertexAt(0);
+                            }
+                            pl.Closed = true;
+                            modified.Add(HandleHex(pl.ObjectId));
+                            createdIds.Add(pl.ObjectId);
+                        }
+                        else if (targets.Count == 2)
+                        {
+                            if (tr.GetObject(targets[0], OpenMode.ForWrite) is not Line l1
+                                || tr.GetObject(targets[1], OpenMode.ForWrite) is not Line l2)
+                            {
+                                throw new InvalidOperationException($"CHAMFER 2-target mode requires two LINE entities on step '{step.StepId}'.");
+                            }
+                            Line bevel = ChamferTwoLines(l1, l2, distA, distB, step.StepId);
+                            var ms = OpenModelSpace(tr, db);
+                            ObjectId bid = ms.AppendEntity(bevel);
+                            tr.AddNewlyCreatedDBObject(bevel, true);
+                            modified.Add(HandleHex(l1.ObjectId));
+                            modified.Add(HandleHex(l2.ObjectId));
+                            created.Add(HandleHex(bid));
+                            createdIds.Add(bid);
+                        }
+                        else
+                        {
+                            throw new InvalidOperationException($"CHAMFER expects 1 polyline or 2 line targets on step '{step.StepId}'.");
+                        }
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "TRIM":
+                    {
+                        List<ObjectId> targets = ResolveStepRefs(stepHandles, GetReq(kv, "target", step.StepId), step.StepId, "TRIM");
+                        List<ObjectId> cutters = ResolveStepRefs(stepHandles, GetReq(kv, "boundary", step.StepId), step.StepId, "TRIM");
+                        Point3d keepPt = ToWcs(ParsePt2(GetReq(kv, "keep_point", step.StepId)), activeUcs);
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        if (tr.GetObject(targets[0], OpenMode.ForWrite) is not Line line)
+                        {
+                            throw new InvalidOperationException($"TRIM currently requires a LINE target on step '{step.StepId}'.");
+                        }
+                        var cuts = new List<double>();
+                        Vector3d dir = line.EndPoint - line.StartPoint;
+                        double len = dir.Length;
+                        if (len <= 1e-9)
+                        {
+                            throw new InvalidOperationException($"TRIM target line has zero length on step '{step.StepId}'.");
+                        }
+                        foreach (ObjectId cid in cutters)
+                        {
+                            var cutter = (Entity)tr.GetObject(cid, OpenMode.ForRead);
+                            var pts = new Point3dCollection();
+                            line.IntersectWith(cutter, Intersect.OnBothOperands, pts, IntPtr.Zero, IntPtr.Zero);
+                            foreach (Point3d ip in pts)
+                            {
+                                double t = ((ip - line.StartPoint).DotProduct(dir)) / (len * len);
+                                if (t > 1e-6 && t < 1.0 - 1e-6)
+                                {
+                                    cuts.Add(t);
+                                }
+                            }
+                        }
+                        if (cuts.Count == 0)
+                        {
+                            throw new InvalidOperationException($"TRIM found no interior intersection with boundary on step '{step.StepId}'.");
+                        }
+                        cuts.Add(0.0);
+                        cuts.Add(1.0);
+                        cuts.Sort();
+                        double tKeep = Math.Clamp(((keepPt - line.StartPoint).DotProduct(dir)) / (len * len), 0.0, 1.0);
+                        int keepIdx = 0;
+                        double bestDist = double.PositiveInfinity;
+                        for (int i = 0; i < cuts.Count - 1; i++)
+                        {
+                            double mid = 0.5 * (cuts[i] + cuts[i + 1]);
+                            double d = Math.Abs(tKeep - mid);
+                            if (tKeep >= cuts[i] && tKeep <= cuts[i + 1])
+                            {
+                                keepIdx = i;
+                                break;
+                            }
+                            if (d < bestDist)
+                            {
+                                bestDist = d;
+                                keepIdx = i;
+                            }
+                        }
+                        Point3d origStart = line.StartPoint;
+                        line.StartPoint = origStart + dir * cuts[keepIdx];
+                        line.EndPoint = origStart + dir * cuts[keepIdx + 1];
+                        modified.Add(HandleHex(line.ObjectId));
+                        createdIds.Add(line.ObjectId);
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "EXTEND":
+                    {
+                        List<ObjectId> targets = ResolveStepRefs(stepHandles, GetReq(kv, "target", step.StepId), step.StepId, "EXTEND");
+                        List<ObjectId> bounds = ResolveStepRefs(stepHandles, GetReq(kv, "boundary", step.StepId), step.StepId, "EXTEND");
+                        string endMode = GetOr(kv, "end", "end").ToLowerInvariant();
+                        if (endMode != "start" && endMode != "end")
+                        {
+                            throw new InvalidOperationException($"EXTEND 'end=' must be 'start' or 'end' on step '{step.StepId}'.");
+                        }
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        if (tr.GetObject(targets[0], OpenMode.ForWrite) is not Line line)
+                        {
+                            throw new InvalidOperationException($"EXTEND currently requires a LINE target on step '{step.StepId}'.");
+                        }
+                        Vector3d dir = line.EndPoint - line.StartPoint;
+                        double len = dir.Length;
+                        if (len <= 1e-9)
+                        {
+                            throw new InvalidOperationException($"EXTEND target line has zero length on step '{step.StepId}'.");
+                        }
+                        Point3d? bestPt = null;
+                        double bestGap = double.PositiveInfinity;
+                        foreach (ObjectId bid in bounds)
+                        {
+                            var boundary = (Entity)tr.GetObject(bid, OpenMode.ForRead);
+                            var pts = new Point3dCollection();
+                            line.IntersectWith(boundary, Intersect.ExtendThis, pts, IntPtr.Zero, IntPtr.Zero);
+                            foreach (Point3d ip in pts)
+                            {
+                                double t = ((ip - line.StartPoint).DotProduct(dir)) / (len * len);
+                                if (endMode == "end" && t > 1.0 + 1e-6)
+                                {
+                                    double gap = (t - 1.0) * len;
+                                    if (gap < bestGap) { bestGap = gap; bestPt = ip; }
+                                }
+                                else if (endMode == "start" && t < -1e-6)
+                                {
+                                    double gap = (-t) * len;
+                                    if (gap < bestGap) { bestGap = gap; bestPt = ip; }
+                                }
+                            }
+                        }
+                        if (bestPt is null)
+                        {
+                            throw new InvalidOperationException($"EXTEND found no forward boundary intersection on step '{step.StepId}'.");
+                        }
+                        if (endMode == "end")
+                        {
+                            line.EndPoint = bestPt.Value;
+                        }
+                        else
+                        {
+                            line.StartPoint = bestPt.Value;
+                        }
+                        modified.Add(HandleHex(line.ObjectId));
+                        createdIds.Add(line.ObjectId);
                         tr.Commit();
                         stepHandles[step.StepId] = createdIds;
                         break;
@@ -260,18 +638,13 @@ public static class PlanStepExecutor
 
                     case "ARRAYPOLAR":
                     {
-                        string srcRef = GetReq(kv, "source", step.StepId);
-                        if (!stepHandles.TryGetValue(srcRef, out List<ObjectId>? seeds) || seeds.Count == 0)
-                        {
-                            throw new InvalidOperationException(
-                                $"ARRAYPOLAR step '{step.StepId}' references missing source step '{srcRef}'.");
-                        }
+                        List<ObjectId> seeds = ResolveStepRefs(stepHandles, GetReq(kv, "source", step.StepId), step.StepId, "ARRAYPOLAR");
                         Point2d center = ParsePt2(GetReq(kv, "center", step.StepId));
                         int count = int.Parse(GetReq(kv, "count", step.StepId), CultureInfo.InvariantCulture);
                         double stepDeg = ParseDouble(GetReq(kv, "step_deg", step.StepId));
-                        if (count < 2 || count > 1000)
+                        if (count < 2 || count > MaxArrayItems)
                         {
-                            throw new InvalidOperationException($"ARRAYPOLAR count must be between 2 and 1000 (got {count}).");
+                            throw new InvalidOperationException($"ARRAYPOLAR count must be between 2 and {MaxArrayItems} (got {count}).");
                         }
                         Point3d wcsCenter = ToWcs(center, activeUcs);
                         using Transaction tr = db.TransactionManager.StartTransaction();
@@ -289,7 +662,46 @@ public static class PlanStepExecutor
                                 ObjectId cid = ms.AppendEntity(clone);
                                 tr.AddNewlyCreatedDBObject(clone, true);
                                 createdIds.Add(cid);
-                                created.Add(cid.Handle.ToString().ToUpperInvariant());
+                                created.Add(HandleHex(cid));
+                            }
+                        }
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "ARRAYRECT":
+                    {
+                        List<ObjectId> seeds = ResolveStepRefs(stepHandles, GetReq(kv, "source", step.StepId), step.StepId, "ARRAYRECT");
+                        int rows = int.Parse(GetReq(kv, "rows", step.StepId), CultureInfo.InvariantCulture);
+                        int cols = int.Parse(GetReq(kv, "cols", step.StepId), CultureInfo.InvariantCulture);
+                        double rowSpacing = ParseDouble(GetReq(kv, "row_spacing", step.StepId));
+                        double colSpacing = ParseDouble(GetReq(kv, "col_spacing", step.StepId));
+                        if (rows < 1 || cols < 1 || rows * cols < 2 || rows * cols > MaxArrayItems)
+                        {
+                            throw new InvalidOperationException($"ARRAYRECT requires rows>=1, cols>=1, and 2 <= rows*cols <= {MaxArrayItems} (got {rows}x{cols}).");
+                        }
+                        Matrix3d rotUcs = Matrix3d.Rotation(activeUcsAngleDeg * Math.PI / 180.0, Vector3d.ZAxis, Point3d.Origin);
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        var ms = OpenModelSpace(tr, db);
+                        createdIds.AddRange(seeds);
+                        for (int r = 0; r < rows; r++)
+                        {
+                            for (int c = 0; c < cols; c++)
+                            {
+                                if (r == 0 && c == 0) continue;
+                                Vector3d disp = new Vector3d(c * colSpacing, r * rowSpacing, 0.0).TransformBy(rotUcs);
+                                Matrix3d xform = Matrix3d.Displacement(disp);
+                                foreach (ObjectId sid in seeds)
+                                {
+                                    var seedEnt = (Entity)tr.GetObject(sid, OpenMode.ForRead);
+                                    var clone = (Entity)seedEnt.Clone();
+                                    clone.TransformBy(xform);
+                                    ObjectId cid = ms.AppendEntity(clone);
+                                    tr.AddNewlyCreatedDBObject(clone, true);
+                                    createdIds.Add(cid);
+                                    created.Add(HandleHex(cid));
+                                }
                             }
                         }
                         tr.Commit();
@@ -299,12 +711,7 @@ public static class PlanStepExecutor
 
                     case "HATCH":
                     {
-                        string boundaryRef = GetReq(kv, "boundary", step.StepId);
-                        if (!stepHandles.TryGetValue(boundaryRef, out List<ObjectId>? boundaryIds) || boundaryIds.Count == 0)
-                        {
-                            throw new InvalidOperationException(
-                                $"HATCH step '{step.StepId}' depends on missing/unexecuted boundary step '{boundaryRef}'.");
-                        }
+                        List<ObjectId> boundaryIds = ResolveStepRefs(stepHandles, GetReq(kv, "boundary", step.StepId), step.StepId, "HATCH");
                         string pattern = GetOr(kv, "pattern", "ANSI31");
                         string layer = GetOr(kv, "layer", "0");
                         using Transaction tr = db.TransactionManager.StartTransaction();
@@ -314,6 +721,16 @@ public static class PlanStepExecutor
                         ObjectId hid = ms.AppendEntity(hatch);
                         tr.AddNewlyCreatedDBObject(hatch, true);
                         hatch.SetHatchPattern(HatchPatternType.PreDefined, pattern);
+                        if (kv.TryGetValue("scale", out string? scRaw))
+                        {
+                            double sc = ParseDouble(scRaw);
+                            if (sc <= 0.0) throw new InvalidOperationException($"HATCH scale must be > 0 (got {sc}).");
+                            hatch.PatternScale = sc;
+                        }
+                        if (kv.TryGetValue("angle_deg", out string? angRaw))
+                        {
+                            hatch.PatternAngle = ParseDouble(angRaw) * Math.PI / 180.0;
+                        }
                         hatch.Associative = false;
                         var ids = new ObjectIdCollection();
                         foreach (ObjectId bid in boundaryIds)
@@ -323,7 +740,7 @@ public static class PlanStepExecutor
                         hatch.AppendLoop(HatchLoopTypes.Default, ids);
                         hatch.EvaluateHatch(true);
                         createdIds.Add(hid);
-                        created.Add(hid.Handle.ToString().ToUpperInvariant());
+                        created.Add(HandleHex(hid));
                         tr.Commit();
                         stepHandles[step.StepId] = createdIds;
                         break;
@@ -359,7 +776,97 @@ public static class PlanStepExecutor
                         ObjectId did = ms.AppendEntity(dim);
                         tr.AddNewlyCreatedDBObject(dim, true);
                         createdIds.Add(did);
-                        created.Add(did.Handle.ToString().ToUpperInvariant());
+                        created.Add(HandleHex(did));
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "TEXT":
+                    {
+                        string textVal = GetReq(kv, "text", step.StepId);
+                        Point2d pos = ParsePt2(GetReq(kv, "position", step.StepId));
+                        double height = ParseDouble(GetOr(kv, "height", "2.5"));
+                        if (height <= 0.0) throw new InvalidOperationException($"TEXT height must be > 0 (got {height}).");
+                        double rotDeg = ParseDouble(GetOr(kv, "rotation_deg", "0")) + activeUcsAngleDeg;
+                        string layer = GetOr(kv, "layer", "0");
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        EnsureLayer(tr, db, layer);
+                        var ms = OpenModelSpace(tr, db);
+                        var txt = new DBText
+                        {
+                            TextString = textVal,
+                            Position = ToWcs(pos, activeUcs),
+                            Height = height,
+                            Rotation = rotDeg * Math.PI / 180.0,
+                            Layer = layer,
+                        };
+                        ObjectId tid = ms.AppendEntity(txt);
+                        tr.AddNewlyCreatedDBObject(txt, true);
+                        createdIds.Add(tid);
+                        created.Add(HandleHex(tid));
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "MTEXT":
+                    {
+                        string textVal = GetReq(kv, "text", step.StepId);
+                        Point2d pos = ParsePt2(GetReq(kv, "position", step.StepId));
+                        double height = ParseDouble(GetOr(kv, "height", "2.5"));
+                        if (height <= 0.0) throw new InvalidOperationException($"MTEXT height must be > 0 (got {height}).");
+                        double width = ParseDouble(GetOr(kv, "width", "0"));
+                        if (width < 0.0) throw new InvalidOperationException($"MTEXT width must be >= 0 (got {width}).");
+                        double rotDeg = ParseDouble(GetOr(kv, "rotation_deg", "0")) + activeUcsAngleDeg;
+                        string layer = GetOr(kv, "layer", "0");
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        EnsureLayer(tr, db, layer);
+                        var ms = OpenModelSpace(tr, db);
+                        var mt = new MText
+                        {
+                            Contents = textVal,
+                            Location = ToWcs(pos, activeUcs),
+                            TextHeight = height,
+                            Width = width,
+                            Rotation = rotDeg * Math.PI / 180.0,
+                            Layer = layer,
+                        };
+                        ObjectId mid = ms.AppendEntity(mt);
+                        tr.AddNewlyCreatedDBObject(mt, true);
+                        createdIds.Add(mid);
+                        created.Add(HandleHex(mid));
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "INSERT":
+                    {
+                        string blockName = GetReq(kv, "block", step.StepId);
+                        Point2d pos = ParsePt2(GetReq(kv, "position", step.StepId));
+                        double scale = ParseDouble(GetOr(kv, "scale", "1"));
+                        if (Math.Abs(scale) <= 1e-9) throw new InvalidOperationException($"INSERT scale must be non-zero (got {scale}).");
+                        double rotDeg = ParseDouble(GetOr(kv, "rotation_deg", "0")) + activeUcsAngleDeg;
+                        string layer = GetOr(kv, "layer", "0");
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                        if (!bt.Has(blockName))
+                        {
+                            throw new InvalidOperationException($"INSERT block '{blockName}' does not exist in BlockTable (step '{step.StepId}').");
+                        }
+                        EnsureLayer(tr, db, layer);
+                        var ms = OpenModelSpace(tr, db);
+                        var br = new BlockReference(ToWcs(pos, activeUcs), bt[blockName])
+                        {
+                            ScaleFactors = new Scale3d(scale, scale, scale),
+                            Rotation = rotDeg * Math.PI / 180.0,
+                            Layer = layer,
+                        };
+                        ObjectId bid = ms.AppendEntity(br);
+                        tr.AddNewlyCreatedDBObject(br, true);
+                        createdIds.Add(bid);
+                        created.Add(HandleHex(bid));
                         tr.Commit();
                         stepHandles[step.StepId] = createdIds;
                         break;
@@ -409,13 +916,124 @@ public static class PlanStepExecutor
         };
     }
 
+    private static DBObjectCollection PickClosestOffset(Curve curve, double absDist, Point3d sidePt)
+    {
+        DBObjectCollection pos = curve.GetOffsetCurves(absDist);
+        DBObjectCollection neg = curve.GetOffsetCurves(-absDist);
+        double dPos = MinDistToCurveSet(pos, sidePt);
+        double dNeg = MinDistToCurveSet(neg, sidePt);
+        if (dPos <= dNeg)
+        {
+            DisposeCollection(neg);
+            return pos;
+        }
+        DisposeCollection(pos);
+        return neg;
+    }
+
+    private static double MinDistToCurveSet(DBObjectCollection objs, Point3d pt)
+    {
+        double best = double.PositiveInfinity;
+        foreach (DBObject obj in objs)
+        {
+            if (obj is Curve c)
+            {
+                double d = c.GetClosestPointTo(pt, false).DistanceTo(pt);
+                if (d < best) best = d;
+            }
+        }
+        return best;
+    }
+
+    private static void DisposeCollection(DBObjectCollection objs)
+    {
+        foreach (DBObject o in objs) o.Dispose();
+    }
+
+    private static Arc FilletTwoLines(Line l1, Line l2, double r, string stepId)
+    {
+        Point2d ip = IntersectLines2d(l1, l2, stepId, "FILLET");
+        (Point2d far1, Vector2d u1, bool startIsFar1) = AwayFromCorner(l1, ip);
+        (Point2d far2, Vector2d u2, bool startIsFar2) = AwayFromCorner(l2, ip);
+        double dot = Math.Clamp(u1.DotProduct(u2), -1.0, 1.0);
+        double angle = Math.Acos(dot);
+        if (angle <= 1e-4 || Math.PI - angle <= 1e-4)
+        {
+            throw new InvalidOperationException($"FILLET lines are nearly parallel on step '{stepId}'.");
+        }
+        double setback = r / Math.Tan(angle * 0.5);
+        if (setback >= far1.GetDistanceTo(ip) - 1e-9 || setback >= far2.GetDistanceTo(ip) - 1e-9)
+        {
+            throw new InvalidOperationException($"FILLET radius {r} exceeds line lengths on step '{stepId}'.");
+        }
+        Point2d t1 = ip + u1 * setback;
+        Point2d t2 = ip + u2 * setback;
+        Vector2d bisector = (u1 + u2).GetNormal();
+        Point2d center = ip + bisector * (r / Math.Sin(angle * 0.5));
+        if (startIsFar1) l1.EndPoint = new Point3d(t1.X, t1.Y, 0.0); else l1.StartPoint = new Point3d(t1.X, t1.Y, 0.0);
+        if (startIsFar2) l2.EndPoint = new Point3d(t2.X, t2.Y, 0.0); else l2.StartPoint = new Point3d(t2.X, t2.Y, 0.0);
+        double a1 = Math.Atan2(t1.Y - center.Y, t1.X - center.X);
+        double a2 = Math.Atan2(t2.Y - center.Y, t2.X - center.X);
+        double ccw12 = NormalizeAngle(a2 - a1);
+        (double sAng, double eAng) = ccw12 <= Math.PI ? (a1, a2) : (a2, a1);
+        return new Arc(new Point3d(center.X, center.Y, 0.0), Vector3d.ZAxis, r, sAng, eAng) { Layer = l1.Layer };
+    }
+
+    private static Line ChamferTwoLines(Line l1, Line l2, double d1, double d2, string stepId)
+    {
+        Point2d ip = IntersectLines2d(l1, l2, stepId, "CHAMFER");
+        (Point2d far1, Vector2d u1, bool startIsFar1) = AwayFromCorner(l1, ip);
+        (Point2d far2, Vector2d u2, bool startIsFar2) = AwayFromCorner(l2, ip);
+        if (d1 >= far1.GetDistanceTo(ip) - 1e-9 || d2 >= far2.GetDistanceTo(ip) - 1e-9)
+        {
+            throw new InvalidOperationException($"CHAMFER setbacks ({d1}, {d2}) exceed line lengths on step '{stepId}'.");
+        }
+        Point2d c1 = ip + u1 * d1;
+        Point2d c2 = ip + u2 * d2;
+        if (startIsFar1) l1.EndPoint = new Point3d(c1.X, c1.Y, 0.0); else l1.StartPoint = new Point3d(c1.X, c1.Y, 0.0);
+        if (startIsFar2) l2.EndPoint = new Point3d(c2.X, c2.Y, 0.0); else l2.StartPoint = new Point3d(c2.X, c2.Y, 0.0);
+        return new Line(new Point3d(c1.X, c1.Y, 0.0), new Point3d(c2.X, c2.Y, 0.0)) { Layer = l1.Layer };
+    }
+
+    private static Point2d IntersectLines2d(Line l1, Line l2, string stepId, string op)
+    {
+        var p1 = new Point2d(l1.StartPoint.X, l1.StartPoint.Y);
+        var p2 = new Point2d(l1.EndPoint.X, l1.EndPoint.Y);
+        var p3 = new Point2d(l2.StartPoint.X, l2.StartPoint.Y);
+        var p4 = new Point2d(l2.EndPoint.X, l2.EndPoint.Y);
+        Vector2d r = p2 - p1;
+        Vector2d s = p4 - p3;
+        double denom = r.X * s.Y - r.Y * s.X;
+        if (Math.Abs(denom) <= 1e-9)
+        {
+            throw new InvalidOperationException($"{op} lines are parallel or collinear on step '{stepId}'.");
+        }
+        Vector2d qp = p3 - p1;
+        double t = (qp.X * s.Y - qp.Y * s.X) / denom;
+        return p1 + r * t;
+    }
+
+    private static (Point2d Far, Vector2d UnitAway, bool StartIsFar) AwayFromCorner(Line line, Point2d ip)
+    {
+        var s = new Point2d(line.StartPoint.X, line.StartPoint.Y);
+        var e = new Point2d(line.EndPoint.X, line.EndPoint.Y);
+        bool startIsFar = s.GetDistanceTo(ip) >= e.GetDistanceTo(ip);
+        Point2d far = startIsFar ? s : e;
+        Vector2d vec = far - ip;
+        return (far, vec.GetNormal(), startIsFar);
+    }
+
+    private static double NormalizeAngle(double a)
+    {
+        const double TwoPi = Math.PI * 2.0;
+        double r = a % TwoPi;
+        return r < 0.0 ? r + TwoPi : r;
+    }
+
     private static List<(Point2d Pt, double Bulge)> ComputeFilletedRect(Polyline pl, double r)
     {
         var verts = new Point2d[4];
-        for (int i = 0; i < 4; i++)
-        {
-            verts[i] = pl.GetPoint2dAt(i);
-        }
+        for (int i = 0; i < 4; i++) verts[i] = pl.GetPoint2dAt(i);
         var result = new List<(Point2d Pt, double Bulge)>(8);
         for (int i = 0; i < 4; i++)
         {
@@ -447,13 +1065,64 @@ public static class PlanStepExecutor
         return result;
     }
 
+    private static List<Point2d> ComputeChamferedRect(Polyline pl, double dA, double dB)
+    {
+        var verts = new Point2d[4];
+        for (int i = 0; i < 4; i++) verts[i] = pl.GetPoint2dAt(i);
+        var result = new List<Point2d>(8);
+        for (int i = 0; i < 4; i++)
+        {
+            Point2d prev = verts[(i + 3) % 4];
+            Point2d curr = verts[i];
+            Point2d next = verts[(i + 1) % 4];
+            Vector2d vIn = curr - prev;
+            Vector2d vOut = next - curr;
+            double lenIn = vIn.Length;
+            double lenOut = vOut.Length;
+            if (lenIn <= dA + dB + 1e-9 || lenOut <= dA + dB + 1e-9)
+            {
+                throw new InvalidOperationException(
+                    $"CHAMFER distances ({dA}, {dB}) too large for rectangle edge lengths ({lenIn:F2}, {lenOut:F2}).");
+            }
+            result.Add(curr - vIn.GetNormal() * dA);
+            result.Add(curr + vOut.GetNormal() * dB);
+        }
+        return result;
+    }
+
+    private static List<ObjectId> ResolveStepRefs(
+        Dictionary<string, List<ObjectId>> map,
+        string rawRefs,
+        string stepId,
+        string op)
+    {
+        var outIds = new List<ObjectId>();
+        string[] parts = rawRefs.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+        {
+            throw new InvalidOperationException($"{op} step '{stepId}' requires at least one prior step reference.");
+        }
+        foreach (string r in parts)
+        {
+            if (!map.TryGetValue(r, out List<ObjectId>? ids) || ids.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    $"{op} step '{stepId}' depends on missing/unexecuted step '{r}'.");
+            }
+            outIds.AddRange(ids);
+        }
+        return outIds;
+    }
+
+    private static string HandleHex(ObjectId id) => id.Handle.ToString().ToUpperInvariant();
+
     private static BlockTableRecord OpenModelSpace(Transaction tr, Database db)
     {
         var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
         return (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
     }
 
-    private static void EnsureLayer(Transaction tr, Database db, string layerName)
+    private static void EnsureLayer(Transaction tr, Database db, string layerName, short? colorAci = null)
     {
         if (string.IsNullOrWhiteSpace(layerName) || string.Equals(layerName, "0", StringComparison.OrdinalIgnoreCase))
         {
@@ -468,7 +1137,7 @@ public static class PlanStepExecutor
         var rec = new LayerTableRecord
         {
             Name = layerName,
-            Color = Color.FromColorIndex(ColorMethod.ByAci, 7),
+            Color = Color.FromColorIndex(ColorMethod.ByAci, colorAci ?? 7),
         };
         lt.Add(rec);
         tr.AddNewlyCreatedDBObject(rec, true);
