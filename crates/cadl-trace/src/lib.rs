@@ -165,3 +165,40 @@ impl fmt::Display for TraceError {
 }
 
 impl std::error::Error for TraceError {}
+
+/// Deterministic command summary extracted from a live trace event stream.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TraceCommandSummary {
+    /// Map of normalized uppercase command name -> `Ended` count.
+    pub command_counts: std::collections::BTreeMap<String, usize>,
+    /// Count of `CommandPhase::Cancelled` events.
+    pub cancelled_count: usize,
+    /// Count of `U`, `UNDO`, or `OOPS` completions.
+    pub undo_count: usize,
+}
+
+/// Summarizes active command counts, cancellations, and undo completions from trace events.
+#[must_use]
+pub fn summarize_trace_commands(events: &[TraceEventEnvelopeDto]) -> TraceCommandSummary {
+    let mut summary = TraceCommandSummary::default();
+    for ev in events {
+        if let TraceEventPayloadDto::CommandLifecycle {
+            phase, global_name, ..
+        } = &ev.payload
+        {
+            match phase {
+                CommandPhase::Ended => {
+                    let cmd = cadl_ingest::normalize_cad_command(global_name);
+                    if matches!(cmd.as_str(), "U" | "UNDO" | "OOPS") {
+                        summary.undo_count += 1;
+                    } else if !cadl_ingest::is_housekeeping_command(&cmd) {
+                        *summary.command_counts.entry(cmd).or_insert(0) += 1;
+                    }
+                }
+                CommandPhase::Cancelled => summary.cancelled_count += 1,
+                CommandPhase::WillStart | CommandPhase::Failed => {}
+            }
+        }
+    }
+    summary
+}

@@ -283,7 +283,7 @@ public static class AtomicProtocol
     {
         recoveredJobId = null;
         string lockPath = Path.Combine(jobDir, TransitionLockFile);
-        FileStream? lockStream = new(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        FileStream? lockStream = AcquireTransitionLock(lockPath);
         try
         {
             string claimed = Path.Combine(jobDir, JobClaimedFile);
@@ -333,6 +333,25 @@ public static class AtomicProtocol
         }
     }
 
+    private static FileStream AcquireTransitionLock(string lockPath)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(500);
+        int backoffMs = 5;
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            }
+            catch (IOException) when (File.Exists(lockPath) && DateTime.UtcNow < deadline)
+            {
+                int remainingMs = Math.Max(1, (int)(deadline - DateTime.UtcNow).TotalMilliseconds);
+                System.Threading.Thread.Sleep(Math.Min(backoffMs, remainingMs));
+                backoffMs = Math.Min(backoffMs * 2, 50);
+            }
+        }
+    }
+
     private static string? TryExtractJobId(string json)
     {
         Match m = JobIdRegex.Match(json);
@@ -347,7 +366,7 @@ public static class AtomicProtocol
     public static void WriteReceipt(string jobDir, JobReceiptDto receipt)
     {
         string lockPath = Path.Combine(jobDir, TransitionLockFile);
-        FileStream? lockStream = new(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        FileStream? lockStream = AcquireTransitionLock(lockPath);
         try
         {
             if (!File.Exists(Path.Combine(jobDir, JobClaimedFile)))

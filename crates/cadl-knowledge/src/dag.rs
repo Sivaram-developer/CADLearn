@@ -548,9 +548,7 @@ pub fn extract_normalized_dag(
 /// Normalizes an AutoCAD global command token (`"_LINE"`, `"._FILLET"` -> `"LINE"`, `"FILLET"`).
 #[must_use]
 pub fn normalize_command_name(raw: &str) -> String {
-    raw.trim()
-        .trim_start_matches(['_', '.', '-'])
-        .to_ascii_uppercase()
+    cadl_ingest::normalize_cad_command(raw)
 }
 
 /// Classifies a canonical AutoCAD command name into its abstract DAG [`OperationRole`].

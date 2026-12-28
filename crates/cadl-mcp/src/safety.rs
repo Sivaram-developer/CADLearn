@@ -3,65 +3,58 @@
 //! Never reports an operation as supported merely because `cadl-planner`'s `sim2d` can simulate it,
 //! and never exposes arbitrary AutoCAD command or script execution.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadl_bridge::PlanCommandStepDto;
 
 /// Exact command allowlist implemented and qualified in `Cadl.Autocad.Core/PlanStepExecutor.cs`.
 pub const SUPPORTED_HEADLESS_COMMANDS: &[&str] = &[
     "ARC",
-    "ARRAYPOLAR",
-    "CIRCLE",
-    "DIMLINEAR",
-    "FILLET",
-    "HATCH",
-    "LAYER",
-    "LINE",
-    "PLINE",
-    "RECTANG",
-    "UCS",
-];
-
-/// Commands that `cadl-planner` / `cadl-reconstruct` may model or simulate but `PlanStepExecutor.cs`
-/// does NOT currently execute — explicitly surfaced as unsupported rather than concealed.
-pub const EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS: &[&str] = &[
     "ARRAY",
     "ARRAYPATH",
+    "ARRAYPOLAR",
     "ARRAYRECT",
     "CHAMFER",
+    "CIRCLE",
     "COPY",
+    "DIMALIGNED",
+    "DIMLINEAR",
+    "DIMRADIUS",
     "ERASE",
     "EXTEND",
+    "FILLET",
+    "HATCH",
     "INSERT",
+    "LAYER",
+    "LINE",
     "MINSERT",
     "MIRROR",
     "MOVE",
     "MTEXT",
     "OFFSET",
+    "PLINE",
+    "RECTANG",
     "ROTATE",
     "TEXT",
     "TRIM",
+    "UCS",
 ];
+
+/// Commands that `cadl-planner` / `cadl-reconstruct` may model or simulate but `PlanStepExecutor.cs`
+/// does NOT currently execute — explicitly surfaced as unsupported rather than concealed.
+pub const EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS: &[&str] = &[];
 
 /// Normalizes an AutoCAD command token (strips leading `_`, `.`, `-` and uppercases).
 #[must_use]
 pub fn normalize_command(raw: &str) -> String {
-    raw.trim()
-        .trim_start_matches(['_', '.', '-'])
-        .to_ascii_uppercase()
+    cadl_ingest::normalize_cad_command(raw)
 }
 
 /// Validates structured `PlanCommandStepDto` inputs prior to staging a headless bridge job.
 ///
-/// Rejects:
-/// - Empty step lists
-/// - Empty or unsafe `step_id`s
-/// - Duplicate `step_id`s
-/// - Commands outside [`SUPPORTED_HEADLESS_COMMANDS`] (including arbitrary scripts/commands)
-/// - Raw non-`key=value` input tokens
-/// - `FILLET` steps missing valid positive finite `radius=` or referencing an unexecuted `target=`
-/// - `HATCH` / `DIMLINEAR` steps referencing missing/forward `boundary=` or `anchor=` step IDs
-/// - `ARRAYPOLAR` steps referencing missing/forward `source=` step IDs
+/// Rejects empty lists, unsafe/duplicate `step_id`s, commands outside
+/// [`SUPPORTED_HEADLESS_COMMANDS`], raw non-`key=value` tokens, control characters,
+/// forward/missing step references, and non-positive/non-finite numeric dimensions.
 pub fn validate_execution_steps(steps: &[PlanCommandStepDto]) -> Result<(), (String, String)> {
     if steps.is_empty() {
         return Err((
@@ -103,7 +96,7 @@ pub fn validate_execution_steps(steps: &[PlanCommandStepDto]) -> Result<(), (Str
             ));
         }
 
-        let mut kv = std::collections::BTreeMap::new();
+        let mut kv: BTreeMap<String, String> = BTreeMap::new();
         for token in &step.inputs {
             if token.chars().any(char::is_control) {
                 return Err((
@@ -132,84 +125,119 @@ pub fn validate_execution_steps(steps: &[PlanCommandStepDto]) -> Result<(), (Str
 
         match cmd.as_str() {
             "FILLET" => {
-                let target = kv.get("target").ok_or_else(|| {
-                    (
-                        "INVALID_STEP_INPUT".to_owned(),
-                        format!("FILLET step '{sid}' requires 'target=<prior_step_id>'"),
-                    )
-                })?;
-                if !seen_steps.contains(target) {
-                    return Err((
-                        "INVALID_STEP_DEPENDENCY".to_owned(),
-                        format!(
-                            "FILLET step '{sid}' references missing or forward target '{target}'"
-                        ),
-                    ));
+                check_step_refs(&kv, "target", sid, &cmd, &seen_steps)?;
+                parse_positive_f64(&kv, "radius", sid, &cmd)?;
+            }
+            "CHAMFER" => {
+                check_step_refs(&kv, "target", sid, &cmd, &seen_steps)?;
+                parse_positive_f64(&kv, "dist_a", sid, &cmd)?;
+                if kv.contains_key("dist_b") {
+                    parse_positive_f64(&kv, "dist_b", sid, &cmd)?;
                 }
-                let raw_r = kv.get("radius").ok_or_else(|| {
+            }
+            "OFFSET" => {
+                check_step_refs(&kv, "source", sid, &cmd, &seen_steps)?;
+                let raw_d = req_kv(&kv, "distance", sid, &cmd)?;
+                let d = raw_d.parse::<f64>().map_err(|_| {
                     (
                         "INVALID_STEP_INPUT".to_owned(),
-                        format!("FILLET step '{sid}' requires positive 'radius=<number>'"),
+                        format!("OFFSET step '{sid}' has invalid distance '{raw_d}'"),
                     )
                 })?;
-                let r = raw_r.parse::<f64>().map_err(|_| {
-                    (
-                        "INVALID_STEP_INPUT".to_owned(),
-                        format!("FILLET step '{sid}' has invalid radius '{raw_r}'"),
-                    )
-                })?;
-                if !r.is_finite() || r <= 0.0 {
+                if !d.is_finite() || d.abs() <= 1e-9 {
                     return Err((
                         "INVALID_STEP_INPUT".to_owned(),
-                        format!(
-                            "FILLET step '{sid}' radius must be finite and > 0 (got '{raw_r}')"
-                        ),
+                        format!("OFFSET step '{sid}' distance must be finite and non-zero"),
                     ));
                 }
             }
-            "ARRAYPOLAR" => {
-                let src = kv.get("source").ok_or_else(|| {
-                    (
-                        "INVALID_STEP_INPUT".to_owned(),
-                        format!("ARRAYPOLAR step '{sid}' requires 'source=<prior_step_id>'"),
-                    )
-                })?;
-                if !seen_steps.contains(src) {
-                    return Err((
-                        "INVALID_STEP_DEPENDENCY".to_owned(),
-                        format!(
-                            "ARRAYPOLAR step '{sid}' references missing or forward source '{src}'"
-                        ),
-                    ));
-                }
+            "MIRROR" => {
+                check_step_refs(&kv, "source", sid, &cmd, &seen_steps)?;
+                req_kv(&kv, "axis_p1", sid, &cmd)?;
+                req_kv(&kv, "axis_p2", sid, &cmd)?;
             }
-            "HATCH" => {
-                let boundary = kv.get("boundary").ok_or_else(|| {
-                    (
-                        "INVALID_STEP_INPUT".to_owned(),
-                        format!("HATCH step '{sid}' requires 'boundary=<prior_step_id>'"),
-                    )
-                })?;
-                if !seen_steps.contains(boundary) {
-                    return Err((
-                        "INVALID_STEP_DEPENDENCY".to_owned(),
-                        format!(
-                            "HATCH step '{sid}' references missing or forward boundary '{boundary}'"
-                        ),
-                    ));
-                }
+            "MOVE" | "COPY" => {
+                check_step_refs(&kv, "source", sid, &cmd, &seen_steps)?;
+                parse_finite_f64(&kv, "dx", sid, &cmd)?;
+                parse_finite_f64(&kv, "dy", sid, &cmd)?;
             }
-            "DIMLINEAR" => {
-                if let Some(anchor) = kv.get("anchor")
-                    && !seen_steps.contains(anchor)
+            "ROTATE" => {
+                check_step_refs(&kv, "source", sid, &cmd, &seen_steps)?;
+                req_kv(&kv, "center", sid, &cmd)?;
+                parse_finite_f64(&kv, "angle_deg", sid, &cmd)?;
+            }
+            "ERASE" => {
+                check_step_refs(&kv, "target", sid, &cmd, &seen_steps)?;
+            }
+            "TRIM" => {
+                check_step_refs(&kv, "target", sid, &cmd, &seen_steps)?;
+                check_step_refs(&kv, "boundary", sid, &cmd, &seen_steps)?;
+                req_kv(&kv, "keep_point", sid, &cmd)?;
+            }
+            "EXTEND" => {
+                check_step_refs(&kv, "target", sid, &cmd, &seen_steps)?;
+                check_step_refs(&kv, "boundary", sid, &cmd, &seen_steps)?;
+                if let Some(end) = kv.get("end")
+                    && !matches!(end.to_ascii_lowercase().as_str(), "start" | "end")
                 {
                     return Err((
-                        "INVALID_STEP_DEPENDENCY".to_owned(),
+                        "INVALID_STEP_INPUT".to_owned(),
+                        format!("EXTEND step '{sid}' end= must be 'start' or 'end' (got '{end}')"),
+                    ));
+                }
+            }
+            "ARRAY" => match req_kv(&kv, "mode", sid, &cmd)?
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "polar" => validate_array_polar(&kv, sid, &cmd, &seen_steps)?,
+                "rect" => validate_array_grid(&kv, sid, &cmd, &seen_steps, true)?,
+                "path" => validate_array_path(&kv, sid, &cmd, &seen_steps)?,
+                other => {
+                    return Err((
+                        "INVALID_STEP_INPUT".to_owned(),
                         format!(
-                            "DIMLINEAR step '{sid}' references missing or forward anchor '{anchor}'"
+                            "ARRAY step '{sid}' mode= must be 'polar', 'rect', or 'path' (got '{other}')"
                         ),
                     ));
                 }
+            },
+            "ARRAYPOLAR" => validate_array_polar(&kv, sid, &cmd, &seen_steps)?,
+            "ARRAYRECT" => validate_array_grid(&kv, sid, &cmd, &seen_steps, true)?,
+            "ARRAYPATH" => validate_array_path(&kv, sid, &cmd, &seen_steps)?,
+            "MINSERT" => {
+                req_kv(&kv, "block", sid, &cmd)?;
+                req_kv(&kv, "position", sid, &cmd)?;
+                validate_array_grid(&kv, sid, &cmd, &seen_steps, false)?;
+            }
+            "HATCH" => {
+                check_step_refs(&kv, "boundary", sid, &cmd, &seen_steps)?;
+            }
+            "DIMLINEAR" | "DIMALIGNED" => {
+                if kv.contains_key("anchor") {
+                    check_step_refs(&kv, "anchor", sid, &cmd, &seen_steps)?;
+                }
+            }
+            "DIMRADIUS" => {
+                req_kv(&kv, "center", sid, &cmd)?;
+                req_kv(&kv, "chord_point", sid, &cmd)?;
+                if kv.contains_key("leader_length") {
+                    parse_positive_f64(&kv, "leader_length", sid, &cmd)?;
+                }
+                if kv.contains_key("anchor") {
+                    check_step_refs(&kv, "anchor", sid, &cmd, &seen_steps)?;
+                }
+            }
+            "TEXT" | "MTEXT" => {
+                req_kv(&kv, "text", sid, &cmd)?;
+                req_kv(&kv, "position", sid, &cmd)?;
+                if kv.contains_key("height") {
+                    parse_positive_f64(&kv, "height", sid, &cmd)?;
+                }
+            }
+            "INSERT" => {
+                req_kv(&kv, "block", sid, &cmd)?;
+                req_kv(&kv, "position", sid, &cmd)?;
             }
             _ => {}
         }
@@ -218,4 +246,161 @@ pub fn validate_execution_steps(steps: &[PlanCommandStepDto]) -> Result<(), (Str
     }
 
     Ok(())
+}
+
+fn validate_array_polar(
+    kv: &BTreeMap<String, String>,
+    sid: &str,
+    cmd: &str,
+    seen: &BTreeSet<String>,
+) -> Result<(), (String, String)> {
+    check_step_refs(kv, "source", sid, cmd, seen)?;
+    let cnt = parse_usize(kv, "count", sid, cmd)?;
+    if !(2..=1000).contains(&cnt) {
+        return Err((
+            "INVALID_STEP_INPUT".to_owned(),
+            format!("{cmd} count must be in 2..=1000 (got {cnt})"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_array_grid(
+    kv: &BTreeMap<String, String>,
+    sid: &str,
+    cmd: &str,
+    seen: &BTreeSet<String>,
+    needs_source: bool,
+) -> Result<(), (String, String)> {
+    if needs_source {
+        check_step_refs(kv, "source", sid, cmd, seen)?;
+    }
+    let rows = parse_usize(kv, "rows", sid, cmd)?;
+    let cols = parse_usize(kv, "cols", sid, cmd)?;
+    if rows < 1 || cols < 1 || rows.saturating_mul(cols) < 2 || rows.saturating_mul(cols) > 1000 {
+        return Err((
+            "INVALID_STEP_INPUT".to_owned(),
+            format!(
+                "{cmd} requires rows>=1, cols>=1, and 2 <= rows*cols <= 1000 (got {rows}x{cols})"
+            ),
+        ));
+    }
+    parse_finite_f64(kv, "row_spacing", sid, cmd)?;
+    parse_finite_f64(kv, "col_spacing", sid, cmd)?;
+    Ok(())
+}
+
+fn validate_array_path(
+    kv: &BTreeMap<String, String>,
+    sid: &str,
+    cmd: &str,
+    seen: &BTreeSet<String>,
+) -> Result<(), (String, String)> {
+    check_step_refs(kv, "source", sid, cmd, seen)?;
+    check_step_refs(kv, "path", sid, cmd, seen)?;
+    let cnt = parse_usize(kv, "count", sid, cmd)?;
+    if !(2..=1000).contains(&cnt) {
+        return Err((
+            "INVALID_STEP_INPUT".to_owned(),
+            format!("{cmd} count must be in 2..=1000 (got {cnt})"),
+        ));
+    }
+    Ok(())
+}
+
+fn req_kv<'a>(
+    kv: &'a BTreeMap<String, String>,
+    key: &str,
+    sid: &str,
+    cmd: &str,
+) -> Result<&'a str, (String, String)> {
+    kv.get(key).map(String::as_str).ok_or_else(|| {
+        (
+            "INVALID_STEP_INPUT".to_owned(),
+            format!("{cmd} step '{sid}' requires '{key}=<value>'"),
+        )
+    })
+}
+
+fn check_step_refs(
+    kv: &BTreeMap<String, String>,
+    key: &str,
+    sid: &str,
+    cmd: &str,
+    seen: &BTreeSet<String>,
+) -> Result<(), (String, String)> {
+    let raw = req_kv(kv, key, sid, cmd)?;
+    let refs: Vec<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if refs.is_empty() {
+        return Err((
+            "INVALID_STEP_INPUT".to_owned(),
+            format!("{cmd} step '{sid}' '{key}=' must reference at least one prior step"),
+        ));
+    }
+    for r in refs {
+        if !seen.contains(r) {
+            return Err((
+                "INVALID_STEP_DEPENDENCY".to_owned(),
+                format!("{cmd} step '{sid}' references missing or forward {key} '{r}'"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parse_finite_f64(
+    kv: &BTreeMap<String, String>,
+    key: &str,
+    sid: &str,
+    cmd: &str,
+) -> Result<f64, (String, String)> {
+    let raw = req_kv(kv, key, sid, cmd)?;
+    let v = raw.parse::<f64>().map_err(|_| {
+        (
+            "INVALID_STEP_INPUT".to_owned(),
+            format!("{cmd} step '{sid}' has invalid {key} '{raw}'"),
+        )
+    })?;
+    if !v.is_finite() {
+        return Err((
+            "INVALID_STEP_INPUT".to_owned(),
+            format!("{cmd} step '{sid}' {key} must be finite (got '{raw}')"),
+        ));
+    }
+    Ok(v)
+}
+
+fn parse_positive_f64(
+    kv: &BTreeMap<String, String>,
+    key: &str,
+    sid: &str,
+    cmd: &str,
+) -> Result<f64, (String, String)> {
+    let v = parse_finite_f64(kv, key, sid, cmd)?;
+    if v <= 0.0 {
+        return Err((
+            "INVALID_STEP_INPUT".to_owned(),
+            format!("{cmd} step '{sid}' {key} must be finite and > 0 (got {v})"),
+        ));
+    }
+    Ok(v)
+}
+
+fn parse_usize(
+    kv: &BTreeMap<String, String>,
+    key: &str,
+    sid: &str,
+    cmd: &str,
+) -> Result<usize, (String, String)> {
+    let raw = req_kv(kv, key, sid, cmd)?;
+    raw.parse::<usize>().map_err(|_| {
+        (
+            "INVALID_STEP_INPUT".to_owned(),
+            format!("{cmd} step '{sid}' has invalid integer {key} '{raw}'"),
+        )
+    })
 }

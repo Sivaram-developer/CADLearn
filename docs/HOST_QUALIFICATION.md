@@ -210,3 +210,193 @@ Qualified the rebuilt default `integrations/autocad/Cadl.Autocad.Live/bin/x64/Re
 1. **Committed scrubbed binary `.DWG` fixture** under `tests/fixtures/`.
 2. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent).
 3. **30-exercise human recording campaign (`0/30` `human_manual` recordings)** — unblocked for live AutoCAD `2027` collection now that Exercise 1 observer qualification passed.
+
+---
+
+## 10. Post-`940afce` Backend Expansion: 24 Headless Commands, Enriched `extract_scene`, and M6 Build Fix
+
+Following fast-forward sync to `origin/main` commit `940afce` (`fix: remediate ponytail-audit security, correctness, scale, and lean findings`), the backend was expanded and re-qualified against AutoCAD `2027` (`accoreconsole.exe 26.0.60.0.0`, `net10.0-windows`). `CanonicalSerializer.cs` was intentionally left untouched so historical `live_qual_02` and `t1_01` `state_sha256` digests remain intact.
+
+### Rebuilt Assembly SHA-256 Digests (`Release`)
+
+| Assembly | Target | Build Status | SHA-256 |
+| --- | --- | --- | --- |
+| `Cadl.Autocad.Core.dll` | `net10.0-windows` | `0 Warning(s), 0 Error(s)` | `f63a9e685177001a535ca1baadd0f826f006efc0d8a0b2807d7bd02ea0f8457e` |
+| `Cadl.Autocad.Core.dll` | `net8.0-windows` | `0 Warning(s), 0 Error(s)` | `13c7d9cb30fa8816cce93a6cc3ae2e6173d7a5752cfc68635ed8bbefa86a635f` |
+| `Cadl.Autocad.Live.dll` | `net10.0-windows` | unchanged from `940afce` | `79422e5d1e5ca7caa4b92618ccf644a5e13deb93e48bc1fe9865914386867746` |
+| `Cadl.Autocad.Live.dll` | `net8.0-windows` | unchanged from `940afce` | `65c9e7db81784f974b30dbe774a8ff709e38a5c3eb66644ac2ec311fff7f5fe8` |
+| `CADLearn.AutoCad.dll` (M6 Coach) | `net10.0-windows` | `0 Error(s)` standalone & AutoCAD `2027` SDK (1 benign `MSB3277` `WindowsBase` notice) | `b59b79ab1996b67d2de53358eb4058e3864038394ce9ec300616d19c13032301` |
+
+### Summary of Backend Changes
+1. **M6 `CADLearn.AutoCad.csproj` build fixes:** Excluded `Cadl.Autocad.Core\**;Cadl.Autocad.Live\**` from SDK default globs and resolved `CS0104` ambiguities (`AcadApp`, `System.Windows.Forms.OpenFileDialog`, `System.Exception`) in `AutoCadEventBridge.cs` and `CoachPalettePlugin.cs`.
+2. **`PlanStepExecutor.cs` (`11 -> 24` pure-`AcDbMgd` headless 2D commands):** Preserved existing `UCS`, `LAYER` (optional `color_aci=`), `LINE`, `RECTANG`, `PLINE`, `CIRCLE`, `ARC`, `FILLET` (extended with 2-`LINE` analytic corner mode), `ARRAYPOLAR`, `HATCH` (optional `scale=`, `angle_deg=`), and `DIMLINEAR`; added `OFFSET`, `MIRROR`, `MOVE`, `COPY`, `ROTATE`, `ERASE`, `ARRAYRECT`, `CHAMFER`, `TRIM`, `EXTEND`, `TEXT`, `MTEXT`, and `INSERT` (strict `BlockTable.Has` check).
+3. **`HeadlessJobRunner.cs` enriched `extract_scene`:** Added real `units` naming + `$MEASUREMENT` conflict detection, full sorted `layers` and `blocks` tables, `dimlfac`, real `bbox_2d` / `length` / `area`, and `DIMENSION`/`HATCH` `detail`.
+4. **`cadl-mcp/src/safety.rs` allowlist parity:** Updated `SUPPORTED_HEADLESS_COMMANDS` to all 24 qualified commands with strict per-command parameter and dependency validation; only `["ARRAY", "ARRAYPATH", "MINSERT"]` remain in `EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS`.
+
+### Verification Results (`accoreconsole.exe 26.0.60.0.0`, `Core.dll` `f63a9e68...`)
+
+| Check | Outcome | Observed Evidence |
+| --- | --- | --- |
+| `cadl bridge-qualify` (`net10.0-windows`) | **PASS** | `qualified: true`, `host_clr: "net10_windows"`, `worker_clr: "net10_windows"`, SHA-256 `f63a9e685177001a535ca1baadd0f826f006efc0d8a0b2807d7bd02ea0f8457e` |
+| `cadl bridge-qualify` (`net8.0-windows`) | **PASS** | `qualified: false` (expected CLR mismatch refusal), SHA-256 `13c7d9cb30fa8816cce93a6cc3ae2e6173d7a5752cfc68635ed8bbefa86a635f` |
+| `headless_plan_qual` (`2/2` ignored tests) | **PASS** (`34.78s`) | `qualify_autocad_2027_headless_plan_execution` (`CASE_1_PEEL` `42a9ff44...`, `CASE_2_ALT` `c3b1abc2...`, `CASE_3_FALLBACK` `UnverifiedSyntheticFallback` `da5bba69...`, `CASE_4A_BAD_ORDER` `Failed`, `CASE_4B_GOOD_ORDER` `Done` `22a5c425...`, `CASE_5A_FAIL` `Failed`, `CASE_5B_CANCEL` `claimed=false lock_leaked=false`, `CASE_5C_TIMEOUT` `TIMEOUT_KILLED lock_leaked=false`, `s01` SHA-256 `16e4281e412aa4a433b41c8cd60298557b220c3fa3eb2a0f02265d4a391cbaad` unchanged); `qualify_extended_24_commands_and_enriched_extract_scene` (`EXT_EXTRACT_SCENE layers=2 blocks=4 entities=13 units=Known { insunits_code: 4, unit_name: "millimeters" }`, `EXT_24_OPS status=Done types={"ARC", "CIRCLE", "LINE", "LWPOLYLINE", "MTEXT", "TEXT"} entity_count=21 out_sha=aea439a3...`, `EXT_INSERT ok_bolt_count=3 missing_block_failed=true`, `EXT_ISOLATION s01_unchanged=true s04_unchanged=true`) |
+| Rust checks & CI scripts | **PASS** | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --quiet`, `scripts/check_boundaries.py` (`15 manifests`), `scripts/check_fixture_privacy.py` — all exit `0` |
+| Fixture end-to-end CLI smoke (`s01`–`s05`) | **PASS** | `analyze --all`, `plan`, `teach`, and `coach-plan` exited `0` across `s01_autocad2027_2d_plate` through `s05_edge_cases_multiline` |
+
+### Items Still Explicitly OPEN
+1. **Remaining unsupported headless commands:** `ARRAY` (ambiguous mode alias), `ARRAYPATH`, and `MINSERT`.
+2. **Headless `.DWG` CLI / MCP exposure:** `cadl-bridge` + `HeadlessJobRunner.cs` support `extract_scene` and `convert_dwg_to_dxf`, but neither `cadl-cli` nor `cadl-mcp` exposes them directly yet (`cadl-mcp` currently exposes only `execute_plan_steps`).
+3. **M6 live `NETLOAD` check:** `CADLearn.AutoCad.dll` (`b59b79ab...`) compiles cleanly; interactive `CADLCOACH` palette load inside AutoCAD `2027` GUI has not been run.
+4. **Committed scrubbed binary `.DWG` fixture** under `tests/fixtures/`.
+5. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent).
+6. **30-exercise human recording campaign (`0/30` `human_manual` recordings)** — Pilot 1 (`t1_01`–`t1_03`) staged for manual AutoCAD `2027` capture.
+
+---
+
+## 11. Closing Remaining Automatable Backend Gaps (Post-`55a9c8f`)
+
+After pushing `a27481a` (backend) and `55a9c8f` (parked UI WIP) to `origin/autocad_mcp_learning_engine`, the remaining automatable backend gaps were patched minimally and re-qualified against AutoCAD `2027` (`accoreconsole.exe 26.0.60.0.0`, `net10.0-windows`).
+
+### Rebuilt `Cadl.Autocad.Core.dll` SHA-256 Digests (`0 Warning(s), 0 Error(s)`)
+
+| Assembly | Target | SHA-256 |
+| --- | --- | --- |
+| `Cadl.Autocad.Core.dll` | `net10.0-windows` | `1c7e2acb74b587093cac6783060d3941adb5d9d3320eb2d4a3fcc53fe5a97bbc` |
+| `Cadl.Autocad.Core.dll` | `net8.0-windows` | `0b38abb71c80b9b996c86dba0888ac5e2bd460a19dc855bdd9faf3f7a8b569dc` |
+
+### Summary of Patches
+1. **All 27 headless commands qualified (`PlanStepExecutor.cs` + `cadl-mcp/src/safety.rs`):** Added `ARRAYPATH` (`Curve.GetPointAtDist` + optional tangent alignment), `MINSERT` (`MInsertBlock` with `BlockTable.Has` guard), and `ARRAY` (`mode=polar|rect|path` delegating to shared `ExecuteArray*` helpers). `EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS` is now `&[]`.
+2. **Headless `.DWG` ops exposed on `cadl-cli` & `cadl-mcp`:** Added `cadl extract-scene` / `cadl convert-dwg` (sharing `run_headless_job` in `crates/cadl-cli/src/main.rs`) and `cadl_extract_scene` (`ro_tool`) / `cadl_convert_dwg_to_dxf` (`rw_tool`, `explicit_user_intent: true`) sharing `run_bridge_job` in `crates/cadl-mcp/src/tools.rs` (`12 -> 14` MCP tools).
+3. **Root-cause fix in `cadl-bridge` (`crates/cadl-bridge/src/supervisor.rs`):** Live smoke of `cadl extract-scene` with a relative `--dll` path failed (`missing job.claimed.json`) because `accoreconsole.exe` executes with `cwd = job_dir`. Fixed once inside `AccoreSupervisor::qualify_runtime` using `std::path::absolute` (no `\\?\` prefix) for both `accore_executable` and `worker_dll_path`.
+
+### Verification Results
+- `headless_plan_qual` (`2/2` ignored tests, `32.80s`): **PASS**, including `EXT_27_OPS` (`status=Done circles_added=7 bolt_refs=3 civkit_entities=12 civkit_unsupported={} out_sha=74431589...`), `EXT_EXTRACT_SCENE`, `EXT_24_OPS`, `EXT_INSERT`, and Cases `1`–`5C` with `s01` (`16e4281e...`) and `s04` unchanged.
+- `cadl extract-scene` (relative `--dll`) on disposable `s01`: **PASS** (`entities=13 layers=2 blocks=4 units=millimeters`).
+- `cadl convert-dwg` (relative `--dll`) -> `cadl analyze`: **PASS** (`civkit_entities=11`).
+- `cadl-mcp` stdio smoke: `mcp_tools=14 supported=27 unsupported=0 extract_disabled_err=EXECUTION_DISABLED`.
+- `cadl bridge-qualify`: `net10_windows` `qualified: true` (`1c7e2acb...`), `net8_windows` `qualified: false` (`0b38abb7...`, expected CLR refusal).
+- `scripts/check_boundaries.py` (`15 manifests`), `scripts/check_fixture_privacy.py`: **PASS**.
+
+### Binary `.DWG` Fixture Check (Why Still OPEN)
+- Saving sanitized `s01` via AutoCAD `2027` `accoreconsole.exe` (`_.SAVEAS 2018`) produced a valid `34066`-byte `AC1032` `.DWG`, but redaction scan caught **2 UTF-16 `<USER>` occurrences** (`0x136` binary header `LastSavedBy` and `0x1032` `SummaryInfo` XML `<prop id="8">`). Overwriting those bytes in-place cleared PII but broke the DWG section CRC (`accoreconsole.exe` `AUDIT` exited `53`). It was **not** committed; generating a committable scrubbed `.DWG` requires saving under a neutral account/CI container or a CRC-aware DWG writer.
+
+### Items Still Explicitly OPEN (Cannot Be Completed Headlessly Here)
+1. **Committed scrubbed binary `.DWG` fixture** (see CRC/PII finding above).
+2. **M6 live GUI `NETLOAD` check** of `CADLearn.AutoCad.dll` (`b59b79ab...`, `CADLCOACH` palette in `acad.exe`).
+3. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent).
+4. **30-exercise human recording campaign (`0/30` `human_manual` recordings)** — Pilot 1 (`t1_01`–`t1_03`) staged for manual AutoCAD `2027` capture.
+
+---
+
+## 12. Full Backend Completion, Desktop Wiring & Live AutoCAD `2027` Verification (Post-`7421d55`)
+
+Completed remaining actionable roadmap items (`student_eval.rs`, `--verify-accore` on `plan`/`teach`, unseen-DXF `coach-plan`, desktop workbench wiring, docs sync, and removal of 12 stray `accoreconsole` root logs).
+
+### Key Additions & Fixes
+1. **`student_eval.rs` (`cadl.planner.student_eval` `1.0.0`):** Added deterministic student workflow evaluation in `crates/cadl-planner/src/student_eval.rs`, exposed via `cadl evaluate`, `cadl-mcp` `cadl_evaluate_session` (`14 -> 15` tools), and Desktop `evaluate_student_cmd`.
+2. **Closed-loop CLI verification (`--verify-accore`):** Added `lower_plan_to_bridge_steps` and `verify_plan_accore` to `crates/cadl-cli/src/main.rs` on `cadl plan` and `cadl teach`. Real AutoCAD `2027` testing on `s01` caught `HATCH` `eInvalidInput` because planner dependencies included all prior geometry steps rather than only the hatch loop; fixed cleanly by matching `hatch_paths[].source_handles` (`"2DB"`) to producer `target_handles` and forwarding `hatch_scale` / `hatch_angle_deg`.
+3. **Unseen-DXF Guided Coach (`cadl coach-plan`):** Now accepts either `--log <path>` or unseen `--dxf <path>` / `--scene <scene.json>` (with optional `--kb <kb.json>`).
+4. **Desktop Workbench (`apps/desktop/`):** Wired `extract_scene_headless_cmd` (`dwg`/`dxf` picker, disposable temp dir, `ApprovedPaths` enforced) and `evaluate_student_cmd`, and updated UI copy to `15` MCP tools / `27` qualified headless commands.
+
+### Live Verification Results (`Core.dll` `1c7e2acb...`, `accoreconsole.exe 26.0.60.0.0`)
+
+| Check | Outcome | Observed Evidence |
+| --- | --- | --- |
+| `headless_plan_qual` (re-run post-`std::path::absolute`) | **PASS** (`56.71s`) | `2/2` ignored tests passed (`EXT_27_OPS` `civkit_unsupported={}`, `s01` `16e4281e...` unchanged) |
+| `cadl plan --verify-accore` on `s01` | **PASS** | `accoreconsole_verified: true`, `11/11` entities (`ARC:1, CIRCLE:2, DIMENSION:1, HATCH:1, LINE:4, LWPOLYLINE:2`), `output_sha256: "42186685800fa9c56b67cf6004ff3dfde85ffcd0b74054e1b02dc4f76ab30233"` |
+| `cadl teach --verify-accore` on `s01` | **PASS** | Exit `0`, appended verified `AC1032` footer with `Core.dll` SHA-256 `1c7e2acb...` |
+| `cadl coach-plan --dxf s01` (no `.LOG`) | **PASS** | Exit `0`, `schema: "cadl.coach.plan"`, `steps: 11`, `read_only: true` |
+| `cadl evaluate` on `s01` | **PASS** | Exit `0`, `schema: "cadl.planner.student_eval"`, `obs: 15`, `ref: 11`, `findings: 1` |
+| Live `cadl-mcp` stdio (`--workspace-root`, `--accore`, `--worker-dll`) | **PASS** | `mcp_tools=15`, `cadl_extract_scene` (`ok=True`, `13` entities), `cadl_convert_dwg_to_dxf` (`ok=True`, output exists), `cadl_evaluate_session` (`cadl.planner.student_eval`) |
+| Core + Desktop static/unit gates | **PASS** | `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (core workspace + desktop `6/6`), `node --check apps/desktop/ui/app.js`, `check_boundaries.py` (`15 manifests`), `check_fixture_privacy.py` |
+| GitHub Actions (`CI` + `CodeQL`) | **PASS on `main`** | Latest `main` (`940afce`) both `success`; branch `autocad_mcp_learning_engine` has no CI run yet (runs on `main`/PRs) |
+
+### Items Still Blocked / Requiring External or Human Action
+1. **Committed scrubbed binary `.DWG` fixture** (DWG CRC vs UTF-16 `LastSavedBy` metadata).
+2. **M6 live GUI `NETLOAD` (`CADLCOACH`)** in interactive `acad.exe` (build-verified only).
+3. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent).
+4. **30-exercise human recording campaign (`0/30` `human_manual`)** — Pilot 1 (`t1_01`–`t1_03`) staged.
+
+---
+
+## 13. `/ponytail-audit` Remediation (All 14 Findings + 3 Smaller Notes, Post-`3f80947`)
+
+Rebuilt all AutoCAD `.NET` assemblies with **`0 Warning(s), 0 Error(s)`** (including `CADLearn.AutoCad.csproj` with AutoCAD `2027` SDK after adding `<UseWPF>true</UseWPF>` + `using System.IO;`, eliminating `MSB3277`).
+
+### Rebuilt Assembly SHA-256 Digests (`Release`)
+
+| Assembly | Target | SHA-256 |
+| --- | --- | --- |
+| `Cadl.Autocad.Core.dll` | `net10.0-windows` | `19dac118b25a9b1f8a78083e45b11b9d47cc1da39767ef07d3fea55ff2d21485` |
+| `Cadl.Autocad.Core.dll` | `net8.0-windows` | `8be2a79fbdcf89e36b71afb9bf76847151c8dfe43cef101605811151f1744290` |
+| `Cadl.Autocad.Live.dll` | `net10.0-windows` | `d0e0774fd3cdc4b4002edc9a55d5bd3eb32f488966e51b0cd18d476447c43026` |
+| `Cadl.Autocad.Live.dll` | `net8.0-windows` | `0ae0337311bef4fa22e51381c47291cec8908ec8fad31fbc8ec7d786e02782a7` |
+| `CADLearn.AutoCad.dll` | `net10.0-windows` | `8a88fc4de5b7775dbc0c9d1f2385f2af290d8933233bb6e6bf7d61a540bd1305` |
+
+### Fixes & Verification
+1. **C# hardening:** `(long)rows * cols` overflow guard in `PlanStepExecutor.cs` (`MINSERT`, `ARRAYRECT`), 500 ms backoff retry on `job.transition.lock` in `AtomicProtocol.cs`, descriptive `ParseInt`/`ParseShort`/`ParseBool` helpers, `CoachEngineClient.cs` `stderr` capture on exit/timeout, `LiveReactorManager.cs` error logging on document-close `Stop` failure, and `CADLearn.AutoCad.csproj` `MSB3277` fix (`0 Warning(s), 0 Error(s)`).
+2. **Rust / bridge / planner / CLI / MCP / desktop hardening:** post-timeout stale `job.transition.lock` cleanup in `supervisor.rs`; shared `normalize_cad_command` + `CAD_HOUSEKEEPING_COMMANDS` (with `'` strip and `SAVEAS`) in `cadl-ingest` + shared `summarize_trace_commands` in `cadl-trace`; shared `scene_to_sim_entities` in `cadl-planner/src/diff.rs`; `cadl plan --verify-accore` unique default `job_id`, per-job blank DXF cleanup, full bijective locus diff (`validate_plan_against_scene`), closed-loop-only non-associative `HATCH` fallback, and `BTreeMap` handle indexing; synthetic live `events.jsonl` test in `mcp_tests.rs`; `async` `spawn_blocking` `extract_scene_headless_cmd` and retained diagnostic dir on failure in `apps/desktop/src-tauri/`.
+3. **Verification results:** `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --quiet`, Desktop `clippy`/`test` (`6/6`), `check_boundaries.py` (`15 manifests`), `check_fixture_privacy.py`, `headless_plan_qual` (`2/2` PASS, `38.30s`), and repeat `cadl plan --verify-accore` on `s01` (`verify_plan_structural_peel` & `verify_plan_structural_peel_2`, both `accoreconsole_verified: true`, `11/11` exact 1-to-1 match within tolerance `0.018868`, `leftover_blanks=0`).
+
+---
+
+## 14. Release EXEs (`4ab97c2`), Scrubbed Binary `.DWG` Fixture & `evaluate`/`s02–s05` Checks
+
+### Rebuilt Release Binaries (`4ab97c2`)
+
+| Binary | Bytes | SHA-256 |
+| --- | --- | --- |
+| `target/release/cadl.exe` | `5417984` | `21712e0b72941047aef435c8e581d3386c727d88cf25518f8fc90c2cd519a091` |
+| `target/release/cadl-mcp.exe` | `4720640` | `66c178b002f4999d0fc5bfc1ed8aaed6453c741c0bf66b4e90cef9e7f346b7c6` |
+| `apps/desktop/src-tauri/target/release/cadl-desktop.exe` | `15960576` | `2c3f6f8ff28d52abe191a853f81be8f119eb2dac88588cb6285bf964dd6f328d` |
+
+### Committed Scrubbed Binary `.DWG` Fixture (`CLOSED`)
+- **`tests/fixtures/dwg/s01_plate_ac1032.dwg`** (`32788` bytes, header `AC1032`, SHA-256 `6abafe8e031c3f5a2732b11aeb8fb386b28e6d4e4d23e7bf26491a8bdce2c1e1`).
+- Scrubbed natively via `DatabaseSummaryInfoBuilder` (`Author = "cadlearnfixture"`, `LastSavedBy = "cadlearnfixture"`) inside AutoCAD `2027` `accoreconsole.exe` (`DwgVersion.Current`) instead of raw byte-patching, preserving valid section CRCs.
+- Verification: `ASCII_HITS=0`, `UTF16_HITS=0`, `scripts/check_fixture_privacy.py` **PASS**, `accoreconsole.exe` `AUDIT` -> **`AUDIT_EXIT=0`**, **`Total errors found 0 fixed 0`**, release `cadl.exe extract-scene` -> **`EX_RC=0`** (`13` entities, `2` layers, `4` blocks, `millimeters`), release `cadl.exe convert-dwg` -> `cadl.exe analyze` -> **`CV_RC=0`** (`11` CivKit entities, `0` unsupported).
+
+### Additional Runtime Checks
+- **`cadl.exe evaluate --trace` on `live_qual_02`:** **PASS** (`source_kind: "observed_trace"`, `observed_command_total: 1`, `reference_step_count: 12`, `cancelled_count: 0`, `undo_count: 0`, `findings: []`).
+- **`cadl plan --verify-accore` across `s02–s05` (baseline before `DIMALIGNED`/`DIMRADIUS`):**
+  - `s02_modify_undo_recovery`: **PASS** (`6/6`, `extra=0`, `accoreconsole_verified: true`).
+  - `s03_layers_hatch_dims`: `rc=0`, **`accoreconsole_verified: false` (`8/10`, `extra=2`)** — locus diff caught `target[5]` (`dimtype=aligned`, handle `2FB`) and `target[7]` (`dimtype=radius`, handle `315`), both lowered as `DIMLINEAR` (`RotatedDimension`).
+  - `s04_blocks_and_gui_gaps`: `rc=1` (expected: blank DXF lacks block definition `BOLT`).
+  - `s05_edge_cases_multiline`: **PASS** (`4/4`, `extra=0`, `accoreconsole_verified: true`).
+
+### Items Still Explicitly OPEN
+1. **M6 live GUI `NETLOAD` (`CADLCOACH`)** in interactive AutoCAD `2027` `acad.exe` (compiled `0 Warning(s), 0 Error(s)` against AutoCAD `2027` SDK; runtime GUI load pending).
+2. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent).
+3. **30-exercise human recording campaign (`0/30` `human_manual`)** — Pilot 1 (`t1_01`–`t1_03`) staged.
+
+---
+
+## 15. `DIMALIGNED` & `DIMRADIUS` Support (`27 -> 29` Headless Ops, `s03` `10/10`)
+
+Upgraded dimension lowering and headless execution so `s03_layers_hatch_dims` passes full bijective locus verification **`10/10`** (`extra_executed_count: 0`, `tolerance_used: 0.0178`).
+
+- **`cadl-planner/src/planner.rs`:** Maps `dimension_type` `"aligned"` -> `"DIMALIGNED"` and `"radius"` -> `"DIMRADIUS"` (keeps `PlannedOpParams::Dimension` schema intact).
+- **`cadl-cli/src/main.rs` (`lower_plan_to_bridge_steps`):** Passes `dim_line` (`def_point`) for `DIMLINEAR`/`DIMALIGNED` and `center`/`chord_point`/optional `leader_length` for `DIMRADIUS`.
+- **`cadl-mcp/src/safety.rs` & `PlanStepExecutor.cs`:** Added `DIMALIGNED` (`AlignedDimension`) and `DIMRADIUS` (`RadialDimension`, `leader_length > 0`) — `29` supported commands, `0` explicitly unsupported.
+
+### Rebuilt Artifacts & SHA-256 Digests (`0 Warning(s), 0 Error(s)`)
+
+| Artifact | Target | Bytes | SHA-256 |
+| --- | --- | --- | --- |
+| `target/release/cadl.exe` | release | `5422592` | `6446538da99d1c1e9c33ac714f5317b4cae1b9a3251f67f864cb11d35d800e77` |
+| `target/release/cadl-mcp.exe` | release | `4721664` | `1694a1daa9fc94f2736aaef8ac6262519586e06beb3bee0a6d9a53475a483038` |
+| `apps/desktop/src-tauri/target/release/cadl-desktop.exe` | release | `15961088` | `824b761023d48394d1891ac397595e0a3a597120218387e6d619650c98b56a4a` |
+| `Cadl.Autocad.Core.dll` | `net10.0-windows` | `101888` | `fefd8a7339b35170c50da24abaee6dc9eabbe8470e0ca7ac0e1d0c377775eead` |
+| `Cadl.Autocad.Core.dll` | `net8.0-windows` | `101888` | `e995fe6ed70ddff1dc9fd7144e4fa19c4338569456a6353d379989f8dd192ad8` |
+| `Cadl.Autocad.Live.dll` | `net10.0-windows` | `35840` | `b008d7ac6fbc69ccad66637e30055dc6063a236793430568230c9077f5cb2083` |
+| `Cadl.Autocad.Live.dll` | `net8.0-windows` | `35840` | `022ffcbfc9e1c5e31d31cc0e167d041381abc6eff046557139f5c5581cde2235` |
+
+### Verification Results
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --quiet`: **PASS**.
+- `scripts/check_boundaries.py` (`15 manifests`), `scripts/check_fixture_privacy.py`: **PASS**.
+- `cadl-mcp.exe` stdio smoke: `MCP_SUPPORTED_COUNT=29`, `UNSUPPORTED=0`.
+- `cadl plan --verify-accore` (`Core.dll` `fefd8a73...`, `accoreconsole.exe 2027`):
+  - `s01_autocad2027_2d_plate`: **PASS** (`accoreconsole_verified: true`, `out_sha=bc6c460d...`).
+  - `s02_modify_undo_recovery`: **PASS** (`accoreconsole_verified: true`, `out_sha=27dcf673...`).
+  - `s03_layers_hatch_dims`: **PASS** (`accoreconsole_verified: true`, **`10/10`**, `extra=0`, `tol=0.0178`, `out_sha=e4d8e1ad...`).
+  - `s05_edge_cases_multiline`: **PASS** (`accoreconsole_verified: true`, `out_sha=065d9a5f...`).
+- `headless_plan_qual` (`--ignored`): **`2/2` PASS** (`76.21s`, zero leaked locks, `s01`/`s04`/`blank` unchanged).

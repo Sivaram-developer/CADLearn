@@ -221,6 +221,7 @@ const el = {
   chkTlFiltered: document.getElementById("chk-tl-filtered"),
   tlStatus: document.getElementById("tl-status"),
   tlNote: document.getElementById("tl-note"),
+  toastRegion: document.getElementById("toast-region"),
 };
 
 function baseName(path) {
@@ -228,9 +229,54 @@ function baseName(path) {
   return String(path).split(/[\\/]/).pop() || path;
 }
 
+function showToast(message, tone = "") {
+  if (!el.toastRegion || !message) return;
+  const maxToasts = 3;
+  while (el.toastRegion.children.length >= maxToasts) {
+    el.toastRegion.firstElementChild?.remove();
+  }
+  const toast = makeEl("div", tone ? `toast ${tone}` : "toast");
+  toast.setAttribute("role", tone === "error" ? "alert" : "status");
+  const msgEl = makeEl("span", "toast-msg", message);
+  const closeBtn = makeEl("button", "toast-dismiss", "×");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Dismiss notification");
+  toast.append(msgEl, closeBtn);
+  el.toastRegion.appendChild(toast);
+
+  let timer = null;
+  let closed = false;
+  const dismiss = () => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    toast.classList.remove("is-open");
+    toast.classList.add("is-closing");
+    setTimeout(() => toast.remove(), 220);
+  };
+  const autoMs = tone === "error" ? 6000 : 3200;
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(dismiss, autoMs);
+  };
+  toast.addEventListener("pointerenter", () => clearTimeout(timer));
+  toast.addEventListener("pointerleave", arm);
+  toast.addEventListener("click", dismiss);
+  closeBtn.addEventListener("click", (e) => { e.stopPropagation(); dismiss(); });
+
+  requestAnimationFrame(() => {
+    toast.classList.add("is-open");
+  });
+  arm();
+}
+
 function setStatus(message, tone = "") {
   el.statusBar.textContent = message;
+  el.statusBar.title = message;
   el.statusBar.className = tone ? `status-bar ${tone}` : "status-bar";
+  if (tone === "ok" || tone === "error") {
+    showToast(message, tone);
+  }
 }
 
 function syncDirtyBadge() {
@@ -737,7 +783,7 @@ function renderPlanView() {
       const track = makeEl("div", "score-track");
       const fill = makeEl("div", `score-fill ${fillCls}`.trim());
       const pct = val === 0 ? 0 : Math.max(2, Math.min(100, Math.round((Math.abs(val) / Math.max(1, commonMax)) * 100)));
-      fill.style.width = `${pct}%`;
+      fill.style.transform = `scaleX(${pct / 100})`;
       track.appendChild(fill);
       row.append(makeEl("span", "score-label", label), track, makeEl("span", "score-val", String(val)));
       el.planScoreBars.appendChild(row);
@@ -1699,6 +1745,75 @@ async function runBridgeQualification() {
   }
 }
 
+async function runBridgeExtractScene() {
+  const accore = el.inpBridgeAccore.value.trim();
+  const dll = el.inpBridgeDll.value.trim();
+  if (!accore || !dll) {
+    setStatus("Select both accoreconsole.exe and Cadl.Autocad.Core.dll first", "error");
+    return;
+  }
+  const inputPath = await invoke("pick_file_cmd", { kind: "dwg" }).catch(() => null);
+  if (!inputPath) return;
+  try {
+    setStatus("Extracting scene on disposable copy…", "busy");
+    const sc = await invoke("extract_scene_headless_cmd", { accorePath: accore, dllPath: dll, inputPath });
+    el.bridgeResult.classList.remove("hidden");
+    el.bridgeResult.innerHTML = "";
+    const head = makeEl("div", "card-head");
+    head.append(
+      makeEl("h2", "", "Headless scene extracted"),
+      makeEl("span", "tag tag-ok", `${(sc.entities || []).length} entities`)
+    );
+    const dl = makeEl("dl", "meta-list");
+    dl.style.gridTemplateColumns = "128px 1fr";
+    const add = (k, v, cls = "") => dl.append(makeEl("dt", "", k), makeEl("dd", cls, v));
+    add("Layers", String((sc.layers || []).length), "mono");
+    add("Blocks", String((sc.blocks || []).length), "mono");
+    add("Units", sc.units?.unit_name || sc.units?.status || "unknown");
+    add("ACADVER", String(sc.acadver || "—"), "mono");
+    el.bridgeResult.append(head, dl);
+    setStatus(`Extracted ${(sc.entities || []).length} entities headlessly`, "ok");
+  } catch (err) {
+    setStatus(`Headless extract failed: ${err}`, "error");
+  }
+}
+
+async function runStudentEvaluation() {
+  if (!state.payload?.log_path || !state.payload?.dxf_path) {
+    setStatus("Attach both a .log and a .dxf drawing to compare against the optimal plan", "error");
+    return;
+  }
+  const box = document.getElementById("student-eval-box");
+  try {
+    const ev = await invoke("evaluate_student_cmd", {
+      dxfPath: state.payload.dxf_path,
+      logPath: state.payload.log_path,
+      kbPath: state.kbPath || null,
+      allowWin1252: Boolean(el.chkWin1252?.checked),
+    });
+    box.classList.remove("hidden");
+    box.innerHTML = "";
+    const head = makeEl("div", "card-head");
+    head.append(
+      makeEl("h2", "", "Student vs optimal plan"),
+      makeEl("span", "tag", `${ev.observed_command_total} obs / ${ev.reference_step_count} ref`)
+    );
+    box.append(head);
+    const list = makeEl("ul", "gaps-list");
+    if (!ev.findings || !ev.findings.length) {
+      list.append(makeEl("li", "muted", "No constructive inefficiencies flagged (synthetic reference, not historical)."));
+    } else {
+      for (const f of ev.findings) {
+        list.append(makeEl("li", "", `[${f.code}] ${f.message}`));
+      }
+    }
+    box.append(list);
+    setStatus(`Evaluated student workflow (${(ev.findings || []).length} finding(s))`, "ok");
+  } catch (err) {
+    setStatus(`Student evaluation failed: ${err}`, "error");
+  }
+}
+
 /* ---------------- Right Inspector: SVG, Analysis, Raw Log, Preview ---------------- */
 
 const BLOCKED_SVG_TAGS = new Set(["script", "style", "foreignobject", "iframe", "object", "embed"]);
@@ -2386,18 +2501,18 @@ async function handlePickFile(kind) {
 
 function wireSplitter(handle, side) {
   let active = false, startX = 0, startW = 0;
-  const getCurrent = () => parseInt(
-    getComputedStyle(document.documentElement).getPropertyValue(side === "left" ? "--pane-left-w" : "--pane-right-w"),
+  const getPaneWidth = (which) => parseInt(
+    getComputedStyle(document.documentElement).getPropertyValue(which === "left" ? "--pane-left-w" : "--pane-right-w"),
     10
-  ) || (side === "left" ? 256 : 448);
+  ) || (which === "left" ? 256 : 448);
   handle.addEventListener("pointerdown", (e) => {
-    active = true; startX = e.clientX; startW = getCurrent();
+    active = true; startX = e.clientX; startW = getPaneWidth(side);
     handle.classList.add("dragging"); handle.setPointerCapture(e.pointerId);
   });
   handle.addEventListener("pointermove", (e) => {
     if (!active) return;
     const next = side === "left" ? startW + (e.clientX - startX) : startW - (e.clientX - startX);
-    applyPaneWidths(side === "left" ? next : (state.prefs?.pane_left_w ?? 256), side === "right" ? next : (state.prefs?.pane_right_w ?? 448));
+    applyPaneWidths(side === "left" ? next : getPaneWidth("left"), side === "right" ? next : getPaneWidth("right"));
   });
   const finish = () => { if (!active) return; active = false; handle.classList.remove("dragging"); persistPrefs(); };
   handle.addEventListener("pointerup", finish);
@@ -2516,6 +2631,8 @@ function wireEvents() {
     if (p) el.inpBridgeDll.value = p;
   });
   document.getElementById("btn-bridge-qualify").addEventListener("click", runBridgeQualification);
+  document.getElementById("btn-bridge-extract").addEventListener("click", runBridgeExtractScene);
+  document.getElementById("btn-eval-student").addEventListener("click", runStudentEvaluation);
   document.getElementById("btn-copy-mcp").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(el.mcpCmdText.textContent || "");

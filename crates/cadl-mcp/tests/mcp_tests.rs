@@ -22,7 +22,7 @@ use cadl_knowledge::{
 };
 use cadl_mcp::{
     EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS, JsonRpcRequest, McpRuntimeConfig, McpService,
-    SUPPORTED_HEADLESS_COMMANDS, serve_reader_writer,
+    SUPPORTED_HEADLESS_COMMANDS, serve_reader_writer, validate_execution_steps,
 };
 use cadl_trace::{
     HostClrTarget, RecordingStatus, TRACE_EVENT_SCHEMA_ID, TRACE_EVENT_SCHEMA_VERSION,
@@ -227,23 +227,70 @@ fn stdio_protocol_lists_all_tools_and_rejects_malformed_requests() {
     assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(lines[1]["id"], 2);
     let tools = lines[2]["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 15);
     assert_eq!(lines[3]["error"]["code"], -32601);
     assert_eq!(lines[4]["error"]["code"], -32700);
 
-    // Unsupported sim2d commands MUST NOT appear in supported headless list.
+    // All 29 PlanStepExecutor commands are now supported; none stay explicitly unsupported.
+    assert!(EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS.is_empty());
     for cmd in [
+        "ARRAY",
+        "ARRAYPATH",
+        "MINSERT",
+        "DIMALIGNED",
+        "DIMRADIUS",
         "OFFSET",
         "TRIM",
+        "EXTEND",
         "MIRROR",
+        "MOVE",
+        "COPY",
+        "ROTATE",
+        "ERASE",
         "ARRAYRECT",
         "CHAMFER",
         "INSERT",
         "TEXT",
+        "MTEXT",
     ] {
-        assert!(!SUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
-        assert!(EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
+        assert!(SUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
+        assert!(!EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
     }
+
+    // DIMRADIUS requires center + chord_point and rejects non-positive leader_length.
+    let bad_rad = vec![cadl_bridge::PlanCommandStepDto {
+        step_id: "step-001".to_owned(),
+        global_command: "_DIMRADIUS".to_owned(),
+        inputs: vec!["layer=DIMS".to_owned(), "center=40,25".to_owned()],
+    }];
+    assert_eq!(
+        validate_execution_steps(&bad_rad)
+            .expect_err("DIMRADIUS missing chord_point must fail")
+            .0,
+        "INVALID_STEP_INPUT"
+    );
+    let ok_dims = vec![
+        cadl_bridge::PlanCommandStepDto {
+            step_id: "step-001".to_owned(),
+            global_command: "_DIMALIGNED".to_owned(),
+            inputs: vec![
+                "layer=DIMS".to_owned(),
+                "p1=100,0".to_owned(),
+                "p2=160,50".to_owned(),
+            ],
+        },
+        cadl_bridge::PlanCommandStepDto {
+            step_id: "step-002".to_owned(),
+            global_command: "_DIMRADIUS".to_owned(),
+            inputs: vec![
+                "layer=DIMS".to_owned(),
+                "center=40,25".to_owned(),
+                "chord_point=48,31".to_owned(),
+                "leader_length=5".to_owned(),
+            ],
+        },
+    ];
+    assert!(validate_execution_steps(&ok_dims).is_ok());
 
     // Notifications produce None directly on service.
     let notif = JsonRpcRequest {
@@ -509,13 +556,69 @@ fn execution_tools_enforce_intent_allowlist_idempotency_cancel_timeout_and_epist
             "explicit_user_intent": true,
             "job_id": "j_bad_cmd",
             "source_drawing": src_dxf,
-            "plan_steps": [{ "step_id": "step-001", "global_command": "_OFFSET", "inputs": ["distance=5"] }]
+            "plan_steps": [{ "step_id": "step-001", "global_command": "_UNKNOWNCMD", "inputs": ["x=1"] }]
         }),
     );
     assert!(bad_cmd.is_error);
     assert_eq!(
         parse_tool_json(&bad_cmd)["error"]["code"],
         "UNSUPPORTED_HEADLESS_COMMAND"
+    );
+    let bad_array_mode = svc.call_tool(
+        "cadl_submit_execution_job",
+        json!({
+            "explicit_user_intent": true,
+            "job_id": "j_bad_arr",
+            "source_drawing": src_dxf,
+            "plan_steps": [{ "step_id": "step-001", "global_command": "_ARRAY", "inputs": ["mode=bogus"] }]
+        }),
+    );
+    assert!(bad_array_mode.is_error);
+    assert_eq!(
+        parse_tool_json(&bad_array_mode)["error"]["code"],
+        "INVALID_STEP_INPUT"
+    );
+    let bad_minsert = svc.call_tool(
+        "cadl_submit_execution_job",
+        json!({
+            "explicit_user_intent": true,
+            "job_id": "j_bad_minsert",
+            "source_drawing": src_dxf,
+            "plan_steps": [{ "step_id": "step-001", "global_command": "_MINSERT", "inputs": ["block=A", "position=0,0", "rows=1", "cols=1", "row_spacing=10", "col_spacing=10"] }]
+        }),
+    );
+    assert!(bad_minsert.is_error);
+    assert_eq!(
+        parse_tool_json(&bad_minsert)["error"]["code"],
+        "INVALID_STEP_INPUT"
+    );
+    let bad_offset = svc.call_tool(
+        "cadl_submit_execution_job",
+        json!({
+            "explicit_user_intent": true,
+            "job_id": "j_bad_off",
+            "source_drawing": src_dxf,
+            "plan_steps": [{ "step_id": "step-001", "global_command": "_OFFSET", "inputs": ["source=step-999", "distance=5"] }]
+        }),
+    );
+    assert!(bad_offset.is_error);
+    assert_eq!(
+        parse_tool_json(&bad_offset)["error"]["code"],
+        "INVALID_STEP_DEPENDENCY"
+    );
+    let bad_trim = svc.call_tool(
+        "cadl_submit_execution_job",
+        json!({
+            "explicit_user_intent": true,
+            "job_id": "j_bad_trim",
+            "source_drawing": src_dxf,
+            "plan_steps": [{ "step_id": "step-001", "global_command": "_TRIM", "inputs": ["target=step-000", "boundary=step-002", "keep_point=1,1"] }]
+        }),
+    );
+    assert!(bad_trim.is_error);
+    assert_eq!(
+        parse_tool_json(&bad_trim)["error"]["code"],
+        "INVALID_STEP_DEPENDENCY"
     );
 
     let raw_tok = svc.call_tool(
@@ -930,6 +1033,132 @@ fn default_config_disables_execution_and_blocks_capability_probing_and_workspace
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[0]["error"]["code"], -32600);
     assert_eq!(lines[1]["id"], 7);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_extract_scene_and_convert_dwg_enforce_gates_and_delegate_to_bridge() {
+    let dir = env::temp_dir().join(format!("cadl_mcp_dwg_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let ws = dir.join("ws");
+    fs::create_dir_all(&ws).expect("create ws");
+    let (accore, dll) = setup_fake_runtime(&dir);
+    let src_dxf = ws.join("plate.dxf");
+    let s01_dxf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/sessions/s01_autocad2027_2d_plate/drawing.dxf");
+    fs::copy(s01_dxf, &src_dxf).expect("copy s01");
+
+    let disabled_svc = McpService::new(
+        McpRuntimeConfig::default(),
+        MockExecutor::new(MockBehavior::CompleteJob),
+    );
+    let ex_disabled = disabled_svc.call_tool(
+        "cadl_extract_scene",
+        json!({ "job_id": "ex_dis", "source_drawing": src_dxf }),
+    );
+    assert!(ex_disabled.is_error);
+    assert_eq!(
+        parse_tool_json(&ex_disabled)["error"]["code"],
+        "EXECUTION_DISABLED"
+    );
+
+    let svc = McpService::new(
+        McpRuntimeConfig {
+            default_workspace_root: Some(ws.clone()),
+            default_accore_path: Some(accore),
+            default_worker_dll_path: Some(dll),
+            execution_disabled: false,
+        },
+        MockExecutor::new(MockBehavior::CompleteJob),
+    );
+    let ex_ok = svc.call_tool(
+        "cadl_extract_scene",
+        json!({ "job_id": "ex_ok", "source_drawing": src_dxf }),
+    );
+    assert!(!ex_ok.is_error, "{ex_ok:?}");
+    let ex_body = parse_tool_json(&ex_ok);
+    assert_eq!(ex_body["ok"], true);
+    assert_eq!(ex_body["receipt"]["output_file_name"], "output_scene.json");
+
+    let cv_no_intent = svc.call_tool(
+        "cadl_convert_dwg_to_dxf",
+        json!({ "explicit_user_intent": false, "job_id": "cv_no", "source_drawing": src_dxf }),
+    );
+    assert!(cv_no_intent.is_error);
+    assert_eq!(
+        parse_tool_json(&cv_no_intent)["error"]["code"],
+        "USER_INTENT_REQUIRED"
+    );
+
+    let cv_ok = svc.call_tool(
+        "cadl_convert_dwg_to_dxf",
+        json!({ "explicit_user_intent": true, "job_id": "cv_ok", "source_drawing": src_dxf }),
+    );
+    assert!(!cv_ok.is_error, "{cv_ok:?}");
+    let cv_body = parse_tool_json(&cv_ok);
+    assert_eq!(cv_body["ok"], true);
+    assert_eq!(cv_body["receipt"]["output_file_name"], "exported.dxf");
+    assert!(
+        cv_body["output_path"]
+            .as_str()
+            .expect("output_path string")
+            .ends_with("exported.dxf")
+    );
+
+    // Verify cadl_evaluate_session on real s01 log + dxf.
+    let s01_log = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/sessions/s01_autocad2027_2d_plate/session.log");
+    let eval_res = disabled_svc.call_tool(
+        "cadl_evaluate_session",
+        json!({ "dxf_path": src_dxf, "log_path": s01_log, "student_dxf_path": src_dxf }),
+    );
+    assert!(!eval_res.is_error, "{eval_res:?}");
+    let eval_body = parse_tool_json(&eval_res);
+    assert_eq!(eval_body["schema"], "cadl.planner.student_eval");
+    assert_eq!(eval_body["is_historical"], false);
+    assert!(eval_body["geometry_diff"].is_object());
+
+    // Verify cadl_evaluate_session live events.jsonl trace branch (Ended, Cancelled, UNDO, ZOOM, SAVEAS).
+    let trace_path = dir.join("events.jsonl");
+    let ucs =
+        r#"{"name":"World","origin":[0.0,0.0,0.0],"x_axis":[1.0,0.0,0.0],"y_axis":[0.0,1.0,0.0]}"#;
+    let trace_lines = [
+        format!(
+            r#"{{"schema":"cadl.trace.event","schema_version":"1.0.0","session_id":"sess_eval","seq":0,"command_id":1,"nest_depth":0,"ucs":{ucs},"payload":{{"event_kind":"command_lifecycle","phase":"ended","global_name":"_'LINE"}}}}"#
+        ),
+        format!(
+            r#"{{"schema":"cadl.trace.event","schema_version":"1.0.0","session_id":"sess_eval","seq":1,"command_id":2,"nest_depth":0,"ucs":{ucs},"payload":{{"event_kind":"command_lifecycle","phase":"cancelled","global_name":"_FILLET"}}}}"#
+        ),
+        format!(
+            r#"{{"schema":"cadl.trace.event","schema_version":"1.0.0","session_id":"sess_eval","seq":2,"command_id":3,"nest_depth":0,"ucs":{ucs},"payload":{{"event_kind":"command_lifecycle","phase":"ended","global_name":"_UNDO"}}}}"#
+        ),
+        format!(
+            r#"{{"schema":"cadl.trace.event","schema_version":"1.0.0","session_id":"sess_eval","seq":3,"command_id":4,"nest_depth":0,"ucs":{ucs},"payload":{{"event_kind":"command_lifecycle","phase":"ended","global_name":"_ZOOM"}}}}"#
+        ),
+        format!(
+            r#"{{"schema":"cadl.trace.event","schema_version":"1.0.0","session_id":"sess_eval","seq":4,"command_id":5,"nest_depth":0,"ucs":{ucs},"payload":{{"event_kind":"command_lifecycle","phase":"ended","global_name":"_SAVEAS"}}}}"#
+        ),
+    ];
+    fs::write(&trace_path, format!("{}\n", trace_lines.join("\n"))).expect("write trace");
+    let eval_tr = disabled_svc.call_tool(
+        "cadl_evaluate_session",
+        json!({ "dxf_path": src_dxf, "trace_path": trace_path }),
+    );
+    assert!(!eval_tr.is_error, "{eval_tr:?}");
+    let tr_body = parse_tool_json(&eval_tr);
+    assert_eq!(tr_body["observed"]["source_kind"], "observed_trace");
+    assert_eq!(tr_body["observed_command_total"], 1);
+    assert_eq!(tr_body["observed"]["command_counts"]["LINE"], 1);
+    assert_eq!(tr_body["observed"]["cancelled_count"], 1);
+    assert_eq!(tr_body["observed"]["undo_count"], 1);
+    assert!(
+        tr_body["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|f| f["code"] == "CORRECTION_CHURN")
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -1,6 +1,7 @@
 #if AUTOCAD_SDK
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
+using AcadApp = Autodesk.AutoCAD.ApplicationServices.Application;
 
 namespace CADLearn.AutoCad;
 
@@ -25,8 +26,8 @@ public sealed class AutoCadEventBridge : IDisposable
         _client = client;
         _onFeedback = onFeedback;
         _onError = onError;
-        Attach(Application.DocumentManager.MdiActiveDocument);
-        Application.DocumentManager.DocumentActivated += OnDocumentActivated;
+        Attach(AcadApp.DocumentManager.MdiActiveDocument);
+        AcadApp.DocumentManager.DocumentActivated += OnDocumentActivated;
     }
 
     private void OnDocumentActivated(object? sender, DocumentCollectionEventArgs e)
@@ -113,7 +114,7 @@ public sealed class AutoCadEventBridge : IDisposable
             return;
         }
         _disposed = true;
-        Application.DocumentManager.DocumentActivated -= OnDocumentActivated;
+        AcadApp.DocumentManager.DocumentActivated -= OnDocumentActivated;
         DetachCurrent();
     }
 }

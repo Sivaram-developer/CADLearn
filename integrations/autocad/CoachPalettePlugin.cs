@@ -1,5 +1,6 @@
 #if AUTOCAD_SDK
 using System.Drawing;
+using System.IO;
 using System.Text.Json;
 using System.Windows.Forms;
 using Autodesk.AutoCAD.Runtime;
@@ -78,7 +79,7 @@ internal sealed class CoachPaletteControl : UserControl
 
     private void LoadPlanInteractive()
     {
-        using var dialog = new OpenFileDialog
+        using var dialog = new System.Windows.Forms.OpenFileDialog
         {
             Title = "Select CADLearn Coach Plan JSON",
             Filter = "Coach Plan JSON (*.json)|*.json",
@@ -104,7 +105,7 @@ internal sealed class CoachPaletteControl : UserControl
             _statusLabel.Text = "State: waiting (read-only)";
             _messageBox.Text = $"Loaded '{plan.Title}' ({plan.Steps.Count} steps). Run commands normally in AutoCAD.";
         }
-        catch (Exception ex)
+        catch (System.Exception ex)
         {
             ShowError(ex.Message);
         }

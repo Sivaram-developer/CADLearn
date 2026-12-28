@@ -33,7 +33,7 @@ CADLearn follows a multi-phase roadmap governed by *Evidence-Gated Development* 
 2. **Slice B (`cadl-trace`, `cadl-bridge`, `integrations/autocad/Cadl.Autocad.{Core,Live}`):** Live reactor traces, cross-language canonical hashing, isolated `accoreconsole.exe` supervisor, and AutoCAD `2027` qualification (`execute_plan_steps` 5/5 scenarios + `AC1032` disposable `.dwg` round-trip).
 3. **Slice C (`cadl-knowledge`):** Deterministic DAGs, motif grammar, pitfall catalog, feedback ledger, and `kb-build`/`feedback` CLI commands.
 4. **Slice D (`cadl-planner`):** 2D simulator, diffing, synthetic construction planning, and `plan`/`teach` CLI commands.
-5. **Slice E (`cadl-mcp`):** Pure-Rust replaceable stdio JSON-RPC 2.0 MCP server (12 tools, allowlist, pinned execution paths).
+5. **Slice E (`cadl-mcp`):** Pure-Rust replaceable stdio JSON-RPC 2.0 MCP server (15 tools, 27-op allowlist, pinned execution paths, plus `cadl_extract_scene`, `cadl_convert_dwg_to_dxf`, and `cadl_evaluate_session`).
 6. **Next — 30-Exercise Recording Campaign:** Collect genuine human recordings per [docs/EXERCISE_RECORDING_CAMPAIGN.md](../docs/EXERCISE_RECORDING_CAMPAIGN.md) and commit a scrubbed binary `.DWG` fixture under `tests/fixtures/`.
 
 ---

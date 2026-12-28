@@ -15,7 +15,7 @@ use cadl_analysis::{GeometrySceneDto, SceneDiffDto};
 use cadl_bridge::RuntimeQualificationDto;
 use cadl_docgen::{LessonDto, LessonTemplateDto, StepAttachmentDto};
 use cadl_knowledge::KnowledgeBaseDto;
-use cadl_planner::ConstructionPlanSetDto;
+use cadl_planner::{ConstructionPlanSetDto, StudentEvaluationDto};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -24,9 +24,10 @@ use crate::session::{
     DesktopPlanPayload, DesktopPrefs, DesktopSessionPayload, DesktopTracePayload,
     LoadSessionRequest, PlanSessionRequest, RenderExportsRequest, RenderedExports,
     apply_kb_feedback_files, build_kb_dir, build_lesson_from_plan, build_plan_session,
-    diff_dxf_pair, encode_image_attachment, load_kb_file, load_prefs_file, load_trace_session,
-    locate_sample_f3, locate_sample_s01, open_lesson_json, open_template_json,
-    qualify_bridge_runtime, save_prefs_file, serialize_kb_canonical, validate_export_extension,
+    diff_dxf_pair, encode_image_attachment, evaluate_student_session, extract_scene_headless,
+    load_kb_file, load_prefs_file, load_trace_session, locate_sample_f3, locate_sample_s01,
+    open_lesson_json, open_template_json, qualify_bridge_runtime, save_prefs_file,
+    serialize_kb_canonical, validate_export_extension,
 };
 
 #[derive(Default)]
@@ -472,6 +473,11 @@ async fn pick_file_cmd(
 ) -> Result<Option<String>, String> {
     let (title, filter_name, exts): (&str, &str, &[&str]) = match kind.as_str() {
         "dxf" => ("Select AutoCAD ASCII DXF Drawing", "DXF Drawing", &["dxf"]),
+        "dwg" => (
+            "Select AutoCAD Drawing (.dwg/.dxf)",
+            "AutoCAD Drawing",
+            &["dwg", "dxf"],
+        ),
         "lesson_json" => ("Open Editable Lesson IR (JSON)", "Lesson JSON", &["json"]),
         "template_json" => (
             "Apply Reusable Lesson Template (JSON)",
@@ -563,6 +569,38 @@ async fn export_with_dialog_cmd(
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
+#[tauri::command]
+async fn extract_scene_headless_cmd(
+    approved: tauri::State<'_, ApprovedPaths>,
+    accore_path: String,
+    dll_path: String,
+    input_path: String,
+) -> Result<GeometrySceneDto, String> {
+    let accore = approved.require_file(&accore_path)?;
+    let dll = approved.require_file(&dll_path)?;
+    let input = approved.require_file(&input_path)?;
+    tauri::async_runtime::spawn_blocking(move || extract_scene_headless(&accore, &dll, &input))
+        .await
+        .map_err(|e| format!("background extraction task failed: {e}"))?
+}
+
+#[tauri::command]
+fn evaluate_student_cmd(
+    approved: tauri::State<'_, ApprovedPaths>,
+    dxf_path: String,
+    log_path: String,
+    kb_path: Option<String>,
+    allow_win1252: bool,
+) -> Result<StudentEvaluationDto, String> {
+    let dxf = approved.require_file(&dxf_path)?;
+    let log = approved.require_file(&log_path)?;
+    let kb = match kb_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => Some(approved.require_file(p)?),
+        None => None,
+    };
+    evaluate_student_session(&dxf, &log, kb.as_deref(), allow_win1252)
+}
+
 /// Launches the CADLearn Tauri 2 desktop workbench.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -593,6 +631,8 @@ pub fn run() {
             save_kb_dialog_cmd,
             load_trace_cmd,
             qualify_bridge_cmd,
+            extract_scene_headless_cmd,
+            evaluate_student_cmd,
             render_exports_cmd,
             open_lesson_json_cmd,
             open_template_json_cmd,

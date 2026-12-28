@@ -163,7 +163,7 @@ impl JobExecutor for ProcessAccoreExecutor {
             .arg(format!("CADL_{}", job.job_id))
             .arg(&isolate_dir)
             .env("CADL_JOB_DIR", job_dir.path());
-        spawn_and_wait_with_logs(
+        let res = spawn_and_wait_with_logs(
             &mut cmd,
             &job_dir.path().join("stdout.log"),
             &job_dir.path().join("stderr.log"),
@@ -171,7 +171,12 @@ impl JobExecutor for ProcessAccoreExecutor {
             &job.job_id,
             job.timeout_secs,
             &self.accore_executable,
-        )
+        );
+        if matches!(res, Err(BridgeError::Timeout { .. })) {
+            // ChildGuard has already killed and reaped the worker process, so any held lock is stale.
+            let _ = fs::remove_file(job_dir.path().join("job.transition.lock"));
+        }
+        res
     }
 }
 
@@ -227,6 +232,14 @@ impl AccoreSupervisor {
             })?;
         let worker_dll_sha256 = cadl_ingest::sha256_hex(&dll_bytes);
 
+        let abs_worker = std::path::absolute(worker_dll_path).map_err(|err| BridgeError::Io {
+            path: worker_dll_path.display().to_string(),
+            message: err.to_string(),
+        })?;
+        let abs_accore = std::path::absolute(accore_executable).map_err(|err| BridgeError::Io {
+            path: accore_executable.display().to_string(),
+            message: err.to_string(),
+        })?;
         let (qualified, reason) = match assert_clr_compatible(&host_clr, &worker_clr) {
             Ok(()) => (true, None),
             Err(err) => (false, Some(err.to_string())),
@@ -235,9 +248,9 @@ impl AccoreSupervisor {
         Ok(RuntimeQualificationDto {
             schema: BRIDGE_QUALIFICATION_SCHEMA_ID.to_owned(),
             schema_version: BRIDGE_QUALIFICATION_SCHEMA_VERSION.to_owned(),
-            accore_executable: accore_executable.display().to_string(),
+            accore_executable: abs_accore.display().to_string(),
             host_clr,
-            worker_dll_path: worker_dll_path.display().to_string(),
+            worker_dll_path: abs_worker.display().to_string(),
             worker_clr,
             worker_dll_sha256,
             qualified,

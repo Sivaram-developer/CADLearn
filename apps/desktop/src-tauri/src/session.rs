@@ -14,7 +14,10 @@ use cadl_analysis::{
     CivKitDxfAnalyzer, DefectDetector, DrawingDefectsDto, DxfAnalyzer, FeatureGraphDto,
     FeatureGraphExtractor, GeometrySceneDto, SceneDiffDto, diff_dxf_scenes,
 };
-use cadl_bridge::{AccoreSupervisor, LiveSessionReader, RuntimeQualificationDto};
+use cadl_bridge::{
+    AccoreSupervisor, HeadlessOperation, LiveSessionReader, ProcessAccoreExecutor, ReceiptStatus,
+    RunJobRequest, RuntimeQualificationDto,
+};
 use cadl_docgen::{
     HtmlOptions, LESSON_SCHEMA_ID, LessonBuildOptions, LessonDto, LessonTemplateDto,
     MarkdownOptions, StepAttachmentDto, SvgOptions, TEMPLATE_SCHEMA_ID, build_lesson,
@@ -27,7 +30,8 @@ use cadl_knowledge::{
 };
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingested_log};
 use cadl_planner::{
-    ConstructionPlanSetDto, PlanOptions, default_guide_title_and_subtitle, plan_construction,
+    ConstructionPlanSetDto, PlanOptions, StudentEvaluationDto, default_guide_title_and_subtitle,
+    evaluate_student_workflow, plan_construction, summarize_process_commands,
 };
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
 use cadl_trace::{
@@ -618,6 +622,114 @@ pub fn qualify_bridge_runtime(
     dll_path: &Path,
 ) -> Result<RuntimeQualificationDto, String> {
     AccoreSupervisor::qualify_runtime(accore_path, dll_path).map_err(|e| e.to_string())
+}
+
+/// Extracts a canonical `GeometrySceneDto` from a `.dwg` or `.dxf` via a disposable headless
+/// `accoreconsole.exe` working copy without mutating the source drawing.
+pub fn extract_scene_headless(
+    accore_path: &Path,
+    dll_path: &Path,
+    input_path: &Path,
+) -> Result<GeometrySceneDto, String> {
+    let qual =
+        AccoreSupervisor::qualify_runtime(accore_path, dll_path).map_err(|e| e.to_string())?;
+    if !qual.qualified {
+        return Err(qual
+            .reason
+            .unwrap_or_else(|| "runtime qualification failed".to_owned()));
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let work_dir = std::env::temp_dir().join(format!("cadl_desktop_extract_{nonce}"));
+    fs::create_dir_all(&work_dir).map_err(|e| format!("failed to create temp work dir: {e}"))?;
+    let result = (|| -> Result<GeometrySceneDto, String> {
+        let supervisor = AccoreSupervisor::from_qualification(work_dir.clone(), qual)
+            .map_err(|e| e.to_string())?;
+        let req = RunJobRequest {
+            job_id: "desktop_extract".to_owned(),
+            source_drawing: input_path.to_path_buf(),
+            operation: HeadlessOperation::ExtractScene,
+            output_file_name: "output_scene.json".to_owned(),
+            timeout_secs: 60,
+            steps: Vec::new(),
+        };
+        let (job_dir, receipt) = supervisor
+            .run_job(
+                &req,
+                &ProcessAccoreExecutor {
+                    accore_executable: accore_path.to_path_buf(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        if receipt.status != ReceiptStatus::Done {
+            let detail = receipt
+                .error
+                .as_ref()
+                .map(|e| format!("{}: {}", e.code, e.message))
+                .unwrap_or_else(|| format!("{:?}", receipt.status));
+            return Err(format!("headless extract_scene failed: {detail}"));
+        }
+        let out_name = receipt
+            .output_file_name
+            .as_deref()
+            .unwrap_or("output_scene.json");
+        let text = fs::read_to_string(job_dir.path().join(out_name))
+            .map_err(|e| format!("failed to read extracted scene '{out_name}': {e}"))?;
+        GeometrySceneDto::from_json_str(&text).map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(scene) => {
+            let _ = fs::remove_dir_all(&work_dir);
+            Ok(scene)
+        }
+        Err(err) => Err(format!(
+            "{err} (diagnostics retained at '{}')",
+            work_dir.display()
+        )),
+    }
+}
+
+/// Evaluates a student `.log` session against the paired `.dxf` target drawing's synthesized plan.
+pub fn evaluate_student_session(
+    target_dxf: &Path,
+    log_path: &Path,
+    kb_path: Option<&Path>,
+    allow_win1252: bool,
+) -> Result<StudentEvaluationDto, String> {
+    let opts = IngestOptions {
+        allow_windows_1252_log: allow_win1252,
+        ..IngestOptions::default()
+    };
+    let dxf_ing = ingest_dxf_file(target_dxf, &opts).map_err(|e| e.to_string())?;
+    let target_scene = CivKitDxfAnalyzer::default()
+        .analyze(&dxf_ing)
+        .map_err(|e| e.to_string())?;
+    let log_ing = ingest_log_file(log_path, &opts).map_err(|e| e.to_string())?;
+    let transcript = parse_ingested_log(
+        &log_ing,
+        &ParserOptions {
+            registry: CommandRegistry::with_defaults(),
+            filter: FilterConfig::default_navigation_and_system(),
+        },
+    );
+    let process = reconstruct_process(
+        transcript.as_dto(),
+        Some(&target_scene),
+        &ReconstructOptions::default(),
+    );
+    let observed = summarize_process_commands(&process);
+    let kb = match kb_path {
+        Some(p) => read_knowledge_base(p).map_err(|e| e.to_string())?,
+        None => KnowledgeBaseDto::empty(),
+    };
+    let plan_set = plan_construction(&target_scene, &kb, &PlanOptions::default());
+    Ok(evaluate_student_workflow(
+        &target_scene,
+        &plan_set,
+        &observed,
+        None,
+    ))
 }
 
 /// Renders Markdown and standalone HTML from an instructor-edited [`LessonDto`].

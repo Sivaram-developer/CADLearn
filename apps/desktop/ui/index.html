@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CADLearn Workbench</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none'%3E%3Crect x='2.5' y='2.5' width='15' height='15' rx='3' stroke='%23111827' stroke-width='1.5'/%3E%3Ccircle cx='10' cy='10' r='3.75' stroke='%230b5d8f' stroke-width='1.5'/%3E%3Cpath d='M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2' stroke='%23111827' stroke-width='1.2' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -340,7 +341,10 @@
                 <kbd class="keycap">Ctrl+F</kbd>
               </div>
               <span id="search-count" class="mono-meta"></span>
+              <button id="btn-eval-student" class="btn-xs" type="button" title="Compare this student log against the optimal synthetic plan">Compare vs plan</button>
             </div>
+
+            <div id="student-eval-box" class="card hidden"></div>
 
             <div class="lesson-header-edit">
               <label class="field">
@@ -498,6 +502,7 @@
                 </label>
                 <div class="empty-actions">
                   <button id="btn-bridge-qualify" class="btn btn-primary" type="button">Check compatibility</button>
+                  <button id="btn-bridge-extract" class="btn" type="button">Extract .dwg/.dxf scene</button>
                 </div>
               </div>
               <div id="bridge-result" class="bridge-result hidden"></div>
@@ -506,7 +511,7 @@
             <section class="card">
               <h2>Replaceable stdio MCP server</h2>
               <p class="card-desc">
-                External agents talk to the exact same pure-Rust engine through <code>cadl-mcp</code> over newline-delimited JSON-RPC 2.0 (12 tools, pinned binaries, explicit intent gate).
+                External agents talk to the exact same pure-Rust engine through <code>cadl-mcp</code> over newline-delimited JSON-RPC 2.0 (15 tools, 29 qualified headless ops, pinned binaries, explicit intent gate).
               </p>
               <div class="code-box">
                 <code id="mcp-cmd-text">cadl-mcp --workspace-root C:\CADLearnSessions</code>
@@ -538,6 +543,10 @@
                   <tr>
                     <td>CLR pinning</td>
                     <td>Resolves host <code>acdbmgd.runtimeconfig.json</code> / <code>.runtimeconfig.json</code> and refuses mixing <code>net8.0</code> and <code>net10.0</code> assemblies</td>
+                  </tr>
+                  <tr>
+                    <td>Headless commands</td>
+                    <td>29 qualified pure-<code>AcDbMgd</code> 2D commands (including <code>ARRAY</code>, <code>ARRAYPATH</code>, <code>MINSERT</code>, <code>DIMALIGNED</code>, <code>DIMRADIUS</code>, <code>OFFSET</code>, <code>TRIM</code>, <code>EXTEND</code>, <code>INSERT</code>); zero arbitrary command execution</td>
                   </tr>
                 </tbody>
               </table>
@@ -637,6 +646,9 @@
       <span id="tl-note" class="tl-note"></span>
     </div>
   </div>
+
+  <!-- Non-shifting bottom-right transient feedback stack (zero external dependencies) -->
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
 
   <!-- Dedicated print container populated only during Print / Save PDF -->
   <div id="print-sheet" class="print-sheet" aria-hidden="true"></div>
