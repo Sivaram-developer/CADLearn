@@ -285,3 +285,34 @@ After pushing `a27481a` (backend) and `55a9c8f` (parked UI WIP) to `origin/autoc
 2. **M6 live GUI `NETLOAD` check** of `CADLearn.AutoCad.dll` (`b59b79ab...`, `CADLCOACH` palette in `acad.exe`).
 3. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent).
 4. **30-exercise human recording campaign (`0/30` `human_manual` recordings)** — Pilot 1 (`t1_01`–`t1_03`) staged for manual AutoCAD `2027` capture.
+
+---
+
+## 12. Full Backend Completion, Desktop Wiring & Live AutoCAD `2027` Verification (Post-`7421d55`)
+
+Completed remaining actionable roadmap items (`student_eval.rs`, `--verify-accore` on `plan`/`teach`, unseen-DXF `coach-plan`, desktop workbench wiring, docs sync, and removal of 12 stray `accoreconsole` root logs).
+
+### Key Additions & Fixes
+1. **`student_eval.rs` (`cadl.planner.student_eval` `1.0.0`):** Added deterministic student workflow evaluation in `crates/cadl-planner/src/student_eval.rs`, exposed via `cadl evaluate`, `cadl-mcp` `cadl_evaluate_session` (`14 -> 15` tools), and Desktop `evaluate_student_cmd`.
+2. **Closed-loop CLI verification (`--verify-accore`):** Added `lower_plan_to_bridge_steps` and `verify_plan_accore` to `crates/cadl-cli/src/main.rs` on `cadl plan` and `cadl teach`. Real AutoCAD `2027` testing on `s01` caught `HATCH` `eInvalidInput` because planner dependencies included all prior geometry steps rather than only the hatch loop; fixed cleanly by matching `hatch_paths[].source_handles` (`"2DB"`) to producer `target_handles` and forwarding `hatch_scale` / `hatch_angle_deg`.
+3. **Unseen-DXF Guided Coach (`cadl coach-plan`):** Now accepts either `--log <path>` or unseen `--dxf <path>` / `--scene <scene.json>` (with optional `--kb <kb.json>`).
+4. **Desktop Workbench (`apps/desktop/`):** Wired `extract_scene_headless_cmd` (`dwg`/`dxf` picker, disposable temp dir, `ApprovedPaths` enforced) and `evaluate_student_cmd`, and updated UI copy to `15` MCP tools / `27` qualified headless commands.
+
+### Live Verification Results (`Core.dll` `1c7e2acb...`, `accoreconsole.exe 26.0.60.0.0`)
+
+| Check | Outcome | Observed Evidence |
+| --- | --- | --- |
+| `headless_plan_qual` (re-run post-`std::path::absolute`) | **PASS** (`56.71s`) | `2/2` ignored tests passed (`EXT_27_OPS` `civkit_unsupported={}`, `s01` `16e4281e...` unchanged) |
+| `cadl plan --verify-accore` on `s01` | **PASS** | `accoreconsole_verified: true`, `11/11` entities (`ARC:1, CIRCLE:2, DIMENSION:1, HATCH:1, LINE:4, LWPOLYLINE:2`), `output_sha256: "42186685800fa9c56b67cf6004ff3dfde85ffcd0b74054e1b02dc4f76ab30233"` |
+| `cadl teach --verify-accore` on `s01` | **PASS** | Exit `0`, appended verified `AC1032` footer with `Core.dll` SHA-256 `1c7e2acb...` |
+| `cadl coach-plan --dxf s01` (no `.LOG`) | **PASS** | Exit `0`, `schema: "cadl.coach.plan"`, `steps: 11`, `read_only: true` |
+| `cadl evaluate` on `s01` | **PASS** | Exit `0`, `schema: "cadl.planner.student_eval"`, `obs: 15`, `ref: 11`, `findings: 1` |
+| Live `cadl-mcp` stdio (`--workspace-root`, `--accore`, `--worker-dll`) | **PASS** | `mcp_tools=15`, `cadl_extract_scene` (`ok=True`, `13` entities), `cadl_convert_dwg_to_dxf` (`ok=True`, output exists), `cadl_evaluate_session` (`cadl.planner.student_eval`) |
+| Core + Desktop static/unit gates | **PASS** | `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (core workspace + desktop `6/6`), `node --check apps/desktop/ui/app.js`, `check_boundaries.py` (`15 manifests`), `check_fixture_privacy.py` |
+| GitHub Actions (`CI` + `CodeQL`) | **PASS on `main`** | Latest `main` (`940afce`) both `success`; branch `autocad_mcp_learning_engine` has no CI run yet (runs on `main`/PRs) |
+
+### Items Still Blocked / Requiring External or Human Action
+1. **Committed scrubbed binary `.DWG` fixture** (DWG CRC vs UTF-16 `LastSavedBy` metadata).
+2. **M6 live GUI `NETLOAD` (`CADLCOACH`)** in interactive `acad.exe` (build-verified only).
+3. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent).
+4. **30-exercise human recording campaign (`0/30` `human_manual`)** — Pilot 1 (`t1_01`–`t1_03`) staged.

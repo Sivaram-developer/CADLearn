@@ -16,7 +16,10 @@ use cadl_docgen::{LessonBuildOptions, MarkdownOptions, build_lesson, render_mark
 use cadl_ingest::{IngestOptions, ingest_dxf_file, ingest_log_file, read_to_string_limited};
 use cadl_knowledge::{KnowledgeBaseDto, read_knowledge_base};
 use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingested_log};
-use cadl_planner::{PlanOptions, default_guide_title_and_subtitle, plan_construction};
+use cadl_planner::{
+    ObservedWorkflowSummaryDto, PlanOptions, default_guide_title_and_subtitle,
+    evaluate_student_workflow, plan_construction, summarize_process_commands,
+};
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
 use cadl_trace::{TraceTimeline, read_trace_jsonl};
 use serde::{Deserialize, Serialize};
@@ -229,6 +232,25 @@ pub fn tool_catalog() -> Vec<ToolDescriptor> {
             }),
         ),
         ro_tool(
+            "cadl_evaluate_session",
+            "Read-only evaluation comparing a student .LOG or live events.jsonl trace (plus optional student DXF/scene) against the target drawing's synthesized plan.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "dxf_path": { "type": "string" },
+                    "scene_path": { "type": "string" },
+                    "log_path": { "type": "string" },
+                    "trace_path": { "type": "string" },
+                    "student_dxf_path": { "type": "string" },
+                    "student_scene_path": { "type": "string" },
+                    "kb_path": { "type": "string" },
+                    "allow_win1252": { "type": "boolean" },
+                    "no_filter": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        ro_tool(
             "cadl_extract_scene",
             "Extracts a canonical GeometryScene JSON from a .DWG or .DXF on a disposable working copy via headless AccoreSupervisor without mutating the source drawing.",
             json!({
@@ -325,6 +347,7 @@ pub fn dispatch_tool(
         "cadl_explain_plan_step" => handle_explain_plan_step(args, cfg),
         "cadl_generate_walkthrough" => handle_generate_walkthrough(args, cfg),
         "cadl_reconstruct_log_lesson" => handle_reconstruct_log_lesson(args, cfg),
+        "cadl_evaluate_session" => handle_evaluate_session(args, cfg),
         "cadl_submit_execution_job" => handle_submit_execution_job(args, cfg, executor),
         "cadl_extract_scene" => handle_extract_scene(args, cfg, executor),
         "cadl_convert_dwg_to_dxf" => handle_convert_dwg_to_dxf(args, cfg, executor),
@@ -1001,6 +1024,166 @@ fn handle_reconstruct_log_lesson(args: Value, cfg: &McpRuntimeConfig) -> ToolCal
         "markdown": md,
         "gaps": lesson.gaps,
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvaluateSessionArgs {
+    dxf_path: Option<String>,
+    scene_path: Option<String>,
+    log_path: Option<String>,
+    trace_path: Option<String>,
+    student_dxf_path: Option<String>,
+    student_scene_path: Option<String>,
+    kb_path: Option<String>,
+    #[serde(default)]
+    allow_win1252: bool,
+    #[serde(default)]
+    no_filter: bool,
+}
+
+fn handle_evaluate_session(args: Value, cfg: &McpRuntimeConfig) -> ToolCallResult {
+    let req: EvaluateSessionArgs = match parse_args(args) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let root = cfg.default_workspace_root.as_deref();
+    let target_scene = match load_scene(req.dxf_path.as_deref(), req.scene_path.as_deref(), root) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let observed = match (req.log_path.as_deref(), req.trace_path.as_deref()) {
+        (Some(_), Some(_)) => {
+            return ToolCallResult::err(
+                "INVALID_ARGUMENTS",
+                "pass either log_path or trace_path, not both",
+            );
+        }
+        (Some(raw_log), None) => {
+            let log_path = match resolve_confined_path(root, raw_log) {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            let ingested = match ingest_log_file(
+                &log_path,
+                &IngestOptions {
+                    allow_windows_1252_log: req.allow_win1252,
+                    ..IngestOptions::default()
+                },
+            ) {
+                Ok(i) => i,
+                Err(err) => return ToolCallResult::err(err.code(), err.to_string()),
+            };
+            let transcript = parse_ingested_log(
+                &ingested,
+                &ParserOptions {
+                    registry: CommandRegistry::with_defaults(),
+                    filter: if req.no_filter {
+                        FilterConfig::none()
+                    } else {
+                        FilterConfig::default_navigation_and_system()
+                    },
+                },
+            );
+            let process = reconstruct_process(
+                transcript.as_dto(),
+                Some(&target_scene),
+                &ReconstructOptions::default(),
+            );
+            summarize_process_commands(&process)
+        }
+        (None, Some(raw_trace)) => {
+            let trace_path = match resolve_confined_path(root, raw_trace) {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            let events = match read_trace_jsonl(&trace_path) {
+                Ok(ev) => ev,
+                Err(err) => return ToolCallResult::err(err.code(), err.to_string()),
+            };
+            if let Err(err) = TraceTimeline::replay(&events) {
+                return ToolCallResult::err(err.code(), err.to_string());
+            }
+            let mut command_counts = std::collections::BTreeMap::new();
+            let mut cancelled_count = 0usize;
+            let mut undo_count = 0usize;
+            for ev in &events {
+                if let cadl_trace::TraceEventPayloadDto::CommandLifecycle {
+                    phase,
+                    global_name,
+                    ..
+                } = &ev.payload
+                {
+                    match phase {
+                        cadl_trace::CommandPhase::Ended => {
+                            let cmd = global_name
+                                .trim()
+                                .trim_start_matches(['_', '.', '-'])
+                                .to_ascii_uppercase();
+                            if matches!(cmd.as_str(), "U" | "UNDO" | "OOPS") {
+                                undo_count += 1;
+                            } else if !matches!(
+                                cmd.as_str(),
+                                "ZOOM"
+                                    | "PAN"
+                                    | "REDRAW"
+                                    | "REGEN"
+                                    | "REGENALL"
+                                    | "SAVE"
+                                    | "QSAVE"
+                                    | "DXFOUT"
+                            ) {
+                                *command_counts.entry(cmd).or_insert(0) += 1;
+                            }
+                        }
+                        cadl_trace::CommandPhase::Cancelled => {
+                            cancelled_count += 1;
+                        }
+                        cadl_trace::CommandPhase::WillStart | cadl_trace::CommandPhase::Failed => {}
+                    }
+                }
+            }
+            ObservedWorkflowSummaryDto {
+                source_kind: "observed_trace".to_owned(),
+                command_counts,
+                cancelled_count,
+                undo_count,
+            }
+        }
+        (None, None) => {
+            return ToolCallResult::err(
+                "MISSING_INPUT",
+                "cadl_evaluate_session requires either log_path or trace_path",
+            );
+        }
+    };
+    let student_scene = match (
+        req.student_dxf_path.as_deref(),
+        req.student_scene_path.as_deref(),
+    ) {
+        (Some(_), Some(_)) => {
+            return ToolCallResult::err(
+                "INVALID_ARGUMENTS",
+                "pass either student_dxf_path or student_scene_path, not both",
+            );
+        }
+        (None, None) => None,
+        (d, s) => match load_scene(d, s, root) {
+            Ok(sc) => Some(sc),
+            Err(e) => return e,
+        },
+    };
+    let kb = match load_optional_kb(req.kb_path.as_deref(), root) {
+        Ok(k) => k,
+        Err(e) => return e,
+    };
+    let plan_set = plan_construction(&target_scene, &kb, &PlanOptions::default());
+    let eval =
+        evaluate_student_workflow(&target_scene, &plan_set, &observed, student_scene.as_ref());
+    match serde_json::to_value(&eval) {
+        Ok(v) => ToolCallResult::ok_json(&v),
+        Err(err) => ToolCallResult::err("SERIALIZATION_ERROR", err.to_string()),
+    }
 }
 
 #[derive(Deserialize)]

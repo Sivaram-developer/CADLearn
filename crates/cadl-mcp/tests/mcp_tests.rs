@@ -227,7 +227,7 @@ fn stdio_protocol_lists_all_tools_and_rejects_malformed_requests() {
     assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(lines[1]["id"], 2);
     let tools = lines[2]["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 14);
+    assert_eq!(tools.len(), 15);
     assert_eq!(lines[3]["error"]["code"], -32601);
     assert_eq!(lines[4]["error"]["code"], -32700);
 
@@ -1068,6 +1068,19 @@ fn mcp_extract_scene_and_convert_dwg_enforce_gates_and_delegate_to_bridge() {
             .expect("output_path string")
             .ends_with("exported.dxf")
     );
+
+    // Verify cadl_evaluate_session on real s01 log + dxf.
+    let s01_log = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/sessions/s01_autocad2027_2d_plate/session.log");
+    let eval_res = disabled_svc.call_tool(
+        "cadl_evaluate_session",
+        json!({ "dxf_path": src_dxf, "log_path": s01_log, "student_dxf_path": src_dxf }),
+    );
+    assert!(!eval_res.is_error, "{eval_res:?}");
+    let eval_body = parse_tool_json(&eval_res);
+    assert_eq!(eval_body["schema"], "cadl.planner.student_eval");
+    assert_eq!(eval_body["is_historical"], false);
+    assert!(eval_body["geometry_diff"].is_object());
 
     let _ = fs::remove_dir_all(&dir);
 }

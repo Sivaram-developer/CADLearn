@@ -18,6 +18,7 @@ pub mod diff;
 pub mod dto;
 pub mod planner;
 pub mod sim2d;
+pub mod student_eval;
 
 pub use diff::validate_plan_against_scene;
 pub use dto::{
@@ -27,3 +28,7 @@ pub use dto::{
 };
 pub use planner::{PlanOptions, plan_construction};
 pub use sim2d::{SimEntity, simulate_plan};
+pub use student_eval::{
+    ObservedWorkflowSummaryDto, STUDENT_EVAL_SCHEMA_ID, STUDENT_EVAL_SCHEMA_VERSION,
+    StudentEvaluationDto, StudentFindingDto, evaluate_student_workflow, summarize_process_commands,
+};

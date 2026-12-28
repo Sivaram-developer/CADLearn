@@ -9,7 +9,7 @@ CADL is a deterministic, pure-Rust AutoCAD learning engine that combines **geome
 `main` now consolidates the `autocad_mcp_learning_engine` architecture alongside the Phase 1B/2 core engine and desktop studio:
 
 1. **Deterministic Core Engine (`crates/`):** Analysis (`cadl-analysis`: geometry scene `1.1.0`, feature graph, defect detector, scene diff), live observation traces (`cadl-trace`), multi-target AutoCAD bridge (`cadl-bridge`), knowledge base compilation (`cadl-knowledge`), 2D construction planning (`cadl-planner`), command-log ingestion/parsing/reconstruction (`cadl-ingest`, `cadl-log-parser`, `cadl-reconstruct`), offline explainer boundary (`cadl-explainer`), lesson IR & MD/HTML/SVG export (`cadl-docgen`), and the `cadl` CLI (`cadl-cli`).
-2. **Replaceable MCP Transport (`crates/cadl-mcp`):** Pure-Rust newline-delimited JSON-RPC 2.0 stdio MCP server exposing 12 tools with zero duplicated core logic, strict path pinning, and opt-in execution.
+2. **Replaceable MCP Transport (`crates/cadl-mcp`):** Pure-Rust newline-delimited JSON-RPC 2.0 stdio MCP server exposing 15 tools (including `cadl_extract_scene`, `cadl_convert_dwg_to_dxf`, and `cadl_evaluate_session`) with zero duplicated core logic, strict path pinning, 27 qualified headless ops, and opt-in execution.
 3. **AutoCAD .NET Integrations (`integrations/autocad/`):** Multi-target AutoCAD .NET (`net10.0-windows` for AutoCAD `2026.1.2+`/`2027`; `net8.0-windows` for AutoCAD `2025`–`2026.1.1`, C#) headless worker (`Cadl.Autocad.Core`) and live observer (`Cadl.Autocad.Live`) — qualified on AutoCAD `2027` — alongside the thin read-only Guided Coach `PaletteSet` (`CADLearn.AutoCad.csproj`). Independent `.LOG` and ASCII `.DXF` ingestion remains compatible with AutoCAD `2024–2027`.
 4. **Desktop Workbench (`apps/desktop/`):** Separate Tauri 2 workspace calling the Rust engine in-process with a zero-build HTML/CSS/ES-module UI across 5 modes (**Plan and teach**, **Log lesson**, **Knowledge base**, **Live trace**, **Host bridge**), shared **2D geometry / Analysis / Raw log / Preview** inspector, and Markdown, standalone HTML, JSON IR, and Print-to-PDF exports.
 
@@ -27,8 +27,8 @@ CADL is a deterministic, pure-Rust AutoCAD learning engine that combines **geome
 | Plan. Synthetic planner | `crates/cadl-planner` | 2D simulation, target-geometry diffing, deterministic reverse-construction planning (`cadl.planner.result` `1.0.0`) | Implemented (Slice D) |
 | 5. Explainer boundary | `crates/cadl-explainer` | Offline-default optional AI/agent trait + numeric anti-fabrication verifier (`1.0.0`) | Implemented (offline default) |
 | 6. Lesson generation | `crates/cadl-docgen` | Editable Lesson IR (`1.2.0`), templates (`1.0.0`), Markdown, 2D SVG preview, offline HTML exporters | Verified |
-| CLI | `crates/cadl-cli` | `cadl` CLI (`ingest`, `parse-log`, `analyze`, `analyze-dxf`, `trace-replay`, `bridge-qualify`, `kb-build`, `feedback`, `plan`, `teach`, `reconstruct`, `export-md`, `export-html`, `coach-*`) | Verified |
-| MCP | `crates/cadl-mcp` | Replaceable pure-Rust stdio JSON-RPC 2.0 MCP server (12 tools, allowlist & pinned execution) | Implemented (Slice E) |
+| CLI | `crates/cadl-cli` | `cadl` CLI (`ingest`, `parse-log`, `analyze`, `analyze-dxf`, `trace-replay`, `bridge-qualify`, `extract-scene`, `convert-dwg`, `kb-build`, `feedback`, `plan [--verify-accore]`, `teach [--verify-accore]`, `evaluate`, `reconstruct`, `export-md`, `export-html`, `coach-plan`, `coach-verify`, `coach-stdio`) | Verified |
+| MCP | `crates/cadl-mcp` | Replaceable pure-Rust stdio JSON-RPC 2.0 MCP server (15 tools, 27-op allowlist & pinned execution) | Implemented (Slice E + backend completion) |
 | Desktop Workbench | `apps/desktop` | Separate Tauri 2 workspace + zero-build 5-mode UI (`Plan and teach`, `Log lesson`, `Knowledge base`, `Live trace`, `Host bridge`, `Analysis` inspector, MD/HTML/JSON/PDF export) | Verified |
 
 ## Documentation & Methodology

@@ -21,11 +21,12 @@ Every layer boundary exposes versioned, self-describing JSON DTOs decoupled from
 | Know | `cadl-knowledge` | `cadl.knowledge.kb` | `1.0.0` | Slice C Implemented |
 | Know | `cadl-knowledge` | `cadl.knowledge.feedback` | `1.0.0` | Slice C Implemented |
 | Plan | `cadl-planner` | `cadl.planner.result` | `1.0.0` | Slice D Implemented |
+| Plan | `cadl-planner` | `cadl.planner.student_eval` | `1.0.0` | Implemented (student workflow vs synthesized plan + optional geometry diff) |
 | L4 | `cadl-reconstruct` | `cadl.reconstruct.process` | `1.2.0` | Implemented (match confidence, candidates, `EXTEND`, undo mismatch guard, synthetic plan provenance, backward-compat `1.0.0`/`1.1.0`) |
 | L5 | `cadl-explainer` | `cadl.explainer.step` | `1.0.0` | Implemented (offline-default trait + anti-fabrication verifier; no default HTTP deps) |
 | L6 | `cadl-docgen` | `cadl.docgen.lesson` | `1.2.0` | Implemented (per-version verification, match statuses, synthetic-plan provenance & v1.1 HTML/MD parity without bogus `lines 0–0`, optional explanation overlay, SVG) |
 | L6 (Template) | `cadl-docgen` | `cadl.docgen.template` | `1.0.0` | Implemented (reusable boilerplate & annotation snippets without session provenance) |
-| MCP | `cadl-mcp` | `tools/list` + `tools/call` (14 tools, JSON-RPC 2.0 stdio) | `1.0.0` | Slice E Implemented (replaceable transport, zero core logic; includes `cadl_extract_scene` & `cadl_convert_dwg_to_dxf`) |
+| MCP | `cadl-mcp` | `tools/list` + `tools/call` (15 tools, JSON-RPC 2.0 stdio) | `1.0.0` | Slice E Implemented (replaceable transport, zero core logic; includes `cadl_extract_scene`, `cadl_convert_dwg_to_dxf`, & `cadl_evaluate_session`) |
 | Phase 3 (Coach) | `cadl-cli` | `cadl.coach.{plan,event,feedback}` | `1.0.0` | Implemented (pure-Rust replay engine + stdio NDJSON IPC + thin AutoCAD `.NET` plugin) |
 
 ## 2. Versioning Policy
@@ -69,12 +70,13 @@ pub trait DxfAnalyzer {
 - `cadl convert-dwg --input <dwg|dxf> --accore <accoreconsole.exe> --dll <Cadl.Autocad.Core.dll> --work-dir <dir> [--job-id <id>] [--timeout <secs>] [--out <out.dxf>]`
 - `cadl kb-build --exercises <dir> [--feedback <feedback.json>] [--out <kb.json>]`
 - `cadl feedback --kb <kb.json> --ledger <feedback.json> [--out <kb.json>]`
-- `cadl plan (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--out <plan.json>]`
-- `cadl teach (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--title <title>] [--out <lesson.md>] [--lesson-json <lesson.json>]`
+- `cadl plan (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--verify-accore --accore <exe> --dll <dll> --work-dir <dir> [--timeout <secs>]] [--out <plan.json>]`
+- `cadl teach (--dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--title <title>] [--verify-accore --accore <exe> --dll <dll> --work-dir <dir> [--timeout <secs>]] [--out <lesson.md>] [--lesson-json <lesson.json>]`
+- `cadl evaluate (--dxf <path> | --scene <scene.json>) (--log <path> | --trace <events.jsonl>) [--student-dxf <path> | --student-scene <scene.json>] [--kb <kb.json>] [--out <json>]`
 - `cadl reconstruct --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <json>]`
 - `cadl export-md --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <lesson.md>] [--lesson-json <lesson.json>]`
 - `cadl export-html --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--out <lesson.html>] [--lesson-json <lesson.json>]`
-- `cadl coach-plan --log <path> [--dxf <path> | --scene <geometry_scene.json>] [--title <title>] [--out <plan.json>]`
+- `cadl coach-plan (--log <path> | --dxf <path> | --scene <scene.json>) [--kb <kb.json>] [--title <title>] [--out <plan.json>]`
 - `cadl coach-verify --plan <plan.json> --events <events.jsonl> [--out <feedback.jsonl>]`
 - `cadl coach-stdio --plan <plan.json>` (read-only NDJSON stdio IPC for `integrations/autocad/`)
 
