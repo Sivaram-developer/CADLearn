@@ -1745,6 +1745,75 @@ async function runBridgeQualification() {
   }
 }
 
+async function runBridgeExtractScene() {
+  const accore = el.inpBridgeAccore.value.trim();
+  const dll = el.inpBridgeDll.value.trim();
+  if (!accore || !dll) {
+    setStatus("Select both accoreconsole.exe and Cadl.Autocad.Core.dll first", "error");
+    return;
+  }
+  const inputPath = await invoke("pick_file_cmd", { kind: "dwg" }).catch(() => null);
+  if (!inputPath) return;
+  try {
+    setStatus("Extracting scene on disposable copy…", "busy");
+    const sc = await invoke("extract_scene_headless_cmd", { accorePath: accore, dllPath: dll, inputPath });
+    el.bridgeResult.classList.remove("hidden");
+    el.bridgeResult.innerHTML = "";
+    const head = makeEl("div", "card-head");
+    head.append(
+      makeEl("h2", "", "Headless scene extracted"),
+      makeEl("span", "tag tag-ok", `${(sc.entities || []).length} entities`)
+    );
+    const dl = makeEl("dl", "meta-list");
+    dl.style.gridTemplateColumns = "128px 1fr";
+    const add = (k, v, cls = "") => dl.append(makeEl("dt", "", k), makeEl("dd", cls, v));
+    add("Layers", String((sc.layers || []).length), "mono");
+    add("Blocks", String((sc.blocks || []).length), "mono");
+    add("Units", sc.units?.unit_name || sc.units?.status || "unknown");
+    add("ACADVER", String(sc.acadver || "—"), "mono");
+    el.bridgeResult.append(head, dl);
+    setStatus(`Extracted ${(sc.entities || []).length} entities headlessly`, "ok");
+  } catch (err) {
+    setStatus(`Headless extract failed: ${err}`, "error");
+  }
+}
+
+async function runStudentEvaluation() {
+  if (!state.payload?.log_path || !state.payload?.dxf_path) {
+    setStatus("Attach both a .log and a .dxf drawing to compare against the optimal plan", "error");
+    return;
+  }
+  const box = document.getElementById("student-eval-box");
+  try {
+    const ev = await invoke("evaluate_student_cmd", {
+      dxfPath: state.payload.dxf_path,
+      logPath: state.payload.log_path,
+      kbPath: state.kbPath || null,
+      allowWin1252: Boolean(el.chkWin1252?.checked),
+    });
+    box.classList.remove("hidden");
+    box.innerHTML = "";
+    const head = makeEl("div", "card-head");
+    head.append(
+      makeEl("h2", "", "Student vs optimal plan"),
+      makeEl("span", "tag", `${ev.observed_command_total} obs / ${ev.reference_step_count} ref`)
+    );
+    box.append(head);
+    const list = makeEl("ul", "gaps-list");
+    if (!ev.findings || !ev.findings.length) {
+      list.append(makeEl("li", "muted", "No constructive inefficiencies flagged (synthetic reference, not historical)."));
+    } else {
+      for (const f of ev.findings) {
+        list.append(makeEl("li", "", `[${f.code}] ${f.message}`));
+      }
+    }
+    box.append(list);
+    setStatus(`Evaluated student workflow (${(ev.findings || []).length} finding(s))`, "ok");
+  } catch (err) {
+    setStatus(`Student evaluation failed: ${err}`, "error");
+  }
+}
+
 /* ---------------- Right Inspector: SVG, Analysis, Raw Log, Preview ---------------- */
 
 const BLOCKED_SVG_TAGS = new Set(["script", "style", "foreignobject", "iframe", "object", "embed"]);
@@ -2562,6 +2631,8 @@ function wireEvents() {
     if (p) el.inpBridgeDll.value = p;
   });
   document.getElementById("btn-bridge-qualify").addEventListener("click", runBridgeQualification);
+  document.getElementById("btn-bridge-extract").addEventListener("click", runBridgeExtractScene);
+  document.getElementById("btn-eval-student").addEventListener("click", runStudentEvaluation);
   document.getElementById("btn-copy-mcp").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(el.mcpCmdText.textContent || "");
