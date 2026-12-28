@@ -367,3 +367,36 @@ Rebuilt all AutoCAD `.NET` assemblies with **`0 Warning(s), 0 Error(s)`** (inclu
 1. **M6 live GUI `NETLOAD` (`CADLCOACH`)** in interactive AutoCAD `2027` `acad.exe` (compiled `0 Warning(s), 0 Error(s)` against AutoCAD `2027` SDK; runtime GUI load pending).
 2. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent).
 3. **30-exercise human recording campaign (`0/30` `human_manual`)** — Pilot 1 (`t1_01`–`t1_03`) staged.
+
+---
+
+## 15. `DIMALIGNED` & `DIMRADIUS` Support (`27 -> 29` Headless Ops, `s03` `10/10`)
+
+Upgraded dimension lowering and headless execution so `s03_layers_hatch_dims` passes full bijective locus verification **`10/10`** (`extra_executed_count: 0`, `tolerance_used: 0.0178`).
+
+- **`cadl-planner/src/planner.rs`:** Maps `dimension_type` `"aligned"` -> `"DIMALIGNED"` and `"radius"` -> `"DIMRADIUS"` (keeps `PlannedOpParams::Dimension` schema intact).
+- **`cadl-cli/src/main.rs` (`lower_plan_to_bridge_steps`):** Passes `dim_line` (`def_point`) for `DIMLINEAR`/`DIMALIGNED` and `center`/`chord_point`/optional `leader_length` for `DIMRADIUS`.
+- **`cadl-mcp/src/safety.rs` & `PlanStepExecutor.cs`:** Added `DIMALIGNED` (`AlignedDimension`) and `DIMRADIUS` (`RadialDimension`, `leader_length > 0`) — `29` supported commands, `0` explicitly unsupported.
+
+### Rebuilt Artifacts & SHA-256 Digests (`0 Warning(s), 0 Error(s)`)
+
+| Artifact | Target | Bytes | SHA-256 |
+| --- | --- | --- | --- |
+| `target/release/cadl.exe` | release | `5422592` | `6446538da99d1c1e9c33ac714f5317b4cae1b9a3251f67f864cb11d35d800e77` |
+| `target/release/cadl-mcp.exe` | release | `4721664` | `1694a1daa9fc94f2736aaef8ac6262519586e06beb3bee0a6d9a53475a483038` |
+| `apps/desktop/src-tauri/target/release/cadl-desktop.exe` | release | `15961088` | `824b761023d48394d1891ac397595e0a3a597120218387e6d619650c98b56a4a` |
+| `Cadl.Autocad.Core.dll` | `net10.0-windows` | `101888` | `fefd8a7339b35170c50da24abaee6dc9eabbe8470e0ca7ac0e1d0c377775eead` |
+| `Cadl.Autocad.Core.dll` | `net8.0-windows` | `101888` | `e995fe6ed70ddff1dc9fd7144e4fa19c4338569456a6353d379989f8dd192ad8` |
+| `Cadl.Autocad.Live.dll` | `net10.0-windows` | `35840` | `b008d7ac6fbc69ccad66637e30055dc6063a236793430568230c9077f5cb2083` |
+| `Cadl.Autocad.Live.dll` | `net8.0-windows` | `35840` | `022ffcbfc9e1c5e31d31cc0e167d041381abc6eff046557139f5c5581cde2235` |
+
+### Verification Results
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --quiet`: **PASS**.
+- `scripts/check_boundaries.py` (`15 manifests`), `scripts/check_fixture_privacy.py`: **PASS**.
+- `cadl-mcp.exe` stdio smoke: `MCP_SUPPORTED_COUNT=29`, `UNSUPPORTED=0`.
+- `cadl plan --verify-accore` (`Core.dll` `fefd8a73...`, `accoreconsole.exe 2027`):
+  - `s01_autocad2027_2d_plate`: **PASS** (`accoreconsole_verified: true`, `out_sha=bc6c460d...`).
+  - `s02_modify_undo_recovery`: **PASS** (`accoreconsole_verified: true`, `out_sha=27dcf673...`).
+  - `s03_layers_hatch_dims`: **PASS** (`accoreconsole_verified: true`, **`10/10`**, `extra=0`, `tol=0.0178`, `out_sha=e4d8e1ad...`).
+  - `s05_edge_cases_multiline`: **PASS** (`accoreconsole_verified: true`, `out_sha=065d9a5f...`).
+- `headless_plan_qual` (`--ignored`): **`2/2` PASS** (`76.21s`, zero leaked locks, `s01`/`s04`/`blank` unchanged).

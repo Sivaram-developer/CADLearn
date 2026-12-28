@@ -876,13 +876,50 @@ fn lower_plan_to_bridge_steps(
                 second_point,
                 ..
             } => {
-                let fp = first_point.unwrap_or(cadl_analysis::Point2Dto { x: 0.0, y: 0.0 });
-                let sp = second_point.unwrap_or(cadl_analysis::Point2Dto { x: 10.0, y: 0.0 });
-                vec![
-                    format!("layer={}", op.layer),
-                    format!("p1={},{}", fp.x, fp.y),
-                    format!("p2={},{}", sp.x, sp.y),
-                ]
+                let detail = op
+                    .target_handles
+                    .first()
+                    .and_then(|th| handle_to_entity.get(th.as_str()))
+                    .and_then(|e| match &e.detail {
+                        Some(cadl_analysis::EntityGeometryDetailDto::DimensionAnchors {
+                            def_point,
+                            third_point,
+                            text_midpoint,
+                            ..
+                        }) => Some((def_point, third_point, text_midpoint)),
+                        _ => None,
+                    });
+                if op.command == "DIMRADIUS" {
+                    let Some((Some(center), Some(chord), text_mid)) = detail else {
+                        return Err(format!(
+                            "DIMRADIUS op '{sid}' lacks def_point/third_point anchor data"
+                        ));
+                    };
+                    let mut d_inputs = vec![
+                        format!("layer={}", op.layer),
+                        format!("center={},{}", center.x, center.y),
+                        format!("chord_point={},{}", chord.x, chord.y),
+                    ];
+                    if let Some(tm) = text_mid {
+                        let len = (tm.x - chord.x).hypot(tm.y - chord.y);
+                        if len.is_finite() && len > 1e-6 {
+                            d_inputs.push(format!("leader_length={len}"));
+                        }
+                    }
+                    d_inputs
+                } else {
+                    let fp = first_point.unwrap_or(cadl_analysis::Point2Dto { x: 0.0, y: 0.0 });
+                    let sp = second_point.unwrap_or(cadl_analysis::Point2Dto { x: 10.0, y: 0.0 });
+                    let mut d_inputs = vec![
+                        format!("layer={}", op.layer),
+                        format!("p1={},{}", fp.x, fp.y),
+                        format!("p2={},{}", sp.x, sp.y),
+                    ];
+                    if let Some((Some(dp), _, _)) = detail {
+                        d_inputs.push(format!("dim_line={},{}", dp.x, dp.y));
+                    }
+                    d_inputs
+                }
             }
             PlannedOpParams::Text { position, value } => vec![
                 format!("layer={}", op.layer),

@@ -22,7 +22,7 @@ use cadl_knowledge::{
 };
 use cadl_mcp::{
     EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS, JsonRpcRequest, McpRuntimeConfig, McpService,
-    SUPPORTED_HEADLESS_COMMANDS, serve_reader_writer,
+    SUPPORTED_HEADLESS_COMMANDS, serve_reader_writer, validate_execution_steps,
 };
 use cadl_trace::{
     HostClrTarget, RecordingStatus, TRACE_EVENT_SCHEMA_ID, TRACE_EVENT_SCHEMA_VERSION,
@@ -231,12 +231,14 @@ fn stdio_protocol_lists_all_tools_and_rejects_malformed_requests() {
     assert_eq!(lines[3]["error"]["code"], -32601);
     assert_eq!(lines[4]["error"]["code"], -32700);
 
-    // All 27 PlanStepExecutor commands are now supported; none stay explicitly unsupported.
+    // All 29 PlanStepExecutor commands are now supported; none stay explicitly unsupported.
     assert!(EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS.is_empty());
     for cmd in [
         "ARRAY",
         "ARRAYPATH",
         "MINSERT",
+        "DIMALIGNED",
+        "DIMRADIUS",
         "OFFSET",
         "TRIM",
         "EXTEND",
@@ -254,6 +256,41 @@ fn stdio_protocol_lists_all_tools_and_rejects_malformed_requests() {
         assert!(SUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
         assert!(!EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS.contains(&cmd));
     }
+
+    // DIMRADIUS requires center + chord_point and rejects non-positive leader_length.
+    let bad_rad = vec![cadl_bridge::PlanCommandStepDto {
+        step_id: "step-001".to_owned(),
+        global_command: "_DIMRADIUS".to_owned(),
+        inputs: vec!["layer=DIMS".to_owned(), "center=40,25".to_owned()],
+    }];
+    assert_eq!(
+        validate_execution_steps(&bad_rad)
+            .expect_err("DIMRADIUS missing chord_point must fail")
+            .0,
+        "INVALID_STEP_INPUT"
+    );
+    let ok_dims = vec![
+        cadl_bridge::PlanCommandStepDto {
+            step_id: "step-001".to_owned(),
+            global_command: "_DIMALIGNED".to_owned(),
+            inputs: vec![
+                "layer=DIMS".to_owned(),
+                "p1=100,0".to_owned(),
+                "p2=160,50".to_owned(),
+            ],
+        },
+        cadl_bridge::PlanCommandStepDto {
+            step_id: "step-002".to_owned(),
+            global_command: "_DIMRADIUS".to_owned(),
+            inputs: vec![
+                "layer=DIMS".to_owned(),
+                "center=40,25".to_owned(),
+                "chord_point=48,31".to_owned(),
+                "leader_length=5".to_owned(),
+            ],
+        },
+    ];
+    assert!(validate_execution_steps(&ok_dims).is_ok());
 
     // Notifications produce None directly on service.
     let notif = JsonRpcRequest {

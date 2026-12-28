@@ -781,11 +781,16 @@ fn build_structural_plan(
                     ),
                     _ => (ent.start, ent.end, None, ent.text_value.clone()),
                 };
+                let cmd = match ent.dimension_type.as_deref() {
+                    Some("aligned") => "DIMALIGNED",
+                    Some("radius") => "DIMRADIUS",
+                    _ => "DIMLINEAR",
+                };
                 let op_idx = push_op(
                     &mut ops,
                     all_geom_ops.clone(),
                     StageKind::AnnotationAndHatching,
-                    "DIMLINEAR",
+                    cmd,
                     &ent.layer,
                     PlannedOpParams::Dimension {
                         first_point: fp,

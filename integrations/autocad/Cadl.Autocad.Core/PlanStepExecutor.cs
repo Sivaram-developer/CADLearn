@@ -706,27 +706,75 @@ public static class PlanStepExecutor
                     }
 
                     case "DIMLINEAR":
+                    case "DIMALIGNED":
                     {
                         string? anchorRef = kv.GetValueOrDefault("anchor");
                         if (!string.IsNullOrEmpty(anchorRef) && !stepHandles.ContainsKey(anchorRef))
                         {
                             throw new InvalidOperationException(
-                                $"DIMLINEAR step '{step.StepId}' depends on missing/unexecuted anchor step '{anchorRef}'.");
+                                $"{cmd} step '{step.StepId}' depends on missing/unexecuted anchor step '{anchorRef}'.");
                         }
                         Point2d p1 = ParsePt2(GetReq(kv, "p1", step.StepId));
                         Point2d p2 = ParsePt2(GetReq(kv, "p2", step.StepId));
                         Point2d dimPt = kv.TryGetValue("dim_line", out string? dp)
                             ? ParsePt2(dp)
-                            : new Point2d(p2.X, Math.Min(p1.Y, p2.Y) - 15.0);
+                            : new Point2d(
+                                cmd == "DIMALIGNED" ? (p1.X + p2.X) * 0.5 : p2.X,
+                                Math.Min(p1.Y, p2.Y) - 15.0);
                         string layer = GetOr(kv, "layer", "0");
                         using Transaction tr = db.TransactionManager.StartTransaction();
                         EnsureLayer(tr, db, layer);
                         var ms = OpenModelSpace(tr, db);
-                        var dim = new RotatedDimension(
-                            activeUcsAngleDeg * Math.PI / 180.0,
-                            ToWcs(p1, activeUcs),
-                            ToWcs(p2, activeUcs),
-                            ToWcs(dimPt, activeUcs),
+                        Dimension dim = cmd == "DIMALIGNED"
+                            ? new AlignedDimension(
+                                ToWcs(p1, activeUcs),
+                                ToWcs(p2, activeUcs),
+                                ToWcs(dimPt, activeUcs),
+                                string.Empty,
+                                db.Dimstyle)
+                            : new RotatedDimension(
+                                activeUcsAngleDeg * Math.PI / 180.0,
+                                ToWcs(p1, activeUcs),
+                                ToWcs(p2, activeUcs),
+                                ToWcs(dimPt, activeUcs),
+                                string.Empty,
+                                db.Dimstyle);
+                        dim.Layer = layer;
+                        ObjectId did = ms.AppendEntity(dim);
+                        tr.AddNewlyCreatedDBObject(dim, true);
+                        createdIds.Add(did);
+                        created.Add(HandleHex(did));
+                        tr.Commit();
+                        stepHandles[step.StepId] = createdIds;
+                        break;
+                    }
+
+                    case "DIMRADIUS":
+                    {
+                        string? anchorRef = kv.GetValueOrDefault("anchor");
+                        if (!string.IsNullOrEmpty(anchorRef) && !stepHandles.ContainsKey(anchorRef))
+                        {
+                            throw new InvalidOperationException(
+                                $"DIMRADIUS step '{step.StepId}' depends on missing/unexecuted anchor step '{anchorRef}'.");
+                        }
+                        Point2d center = ParsePt2(GetReq(kv, "center", step.StepId));
+                        Point2d chordPt = ParsePt2(GetReq(kv, "chord_point", step.StepId));
+                        double leaderLen = kv.TryGetValue("leader_length", out string? ll)
+                            ? ParseDouble(ll)
+                            : 5.0;
+                        if (leaderLen <= 0.0)
+                        {
+                            throw new InvalidOperationException(
+                                $"DIMRADIUS step '{step.StepId}' leader_length must be > 0 (got {leaderLen}).");
+                        }
+                        string layer = GetOr(kv, "layer", "0");
+                        using Transaction tr = db.TransactionManager.StartTransaction();
+                        EnsureLayer(tr, db, layer);
+                        var ms = OpenModelSpace(tr, db);
+                        var dim = new RadialDimension(
+                            ToWcs(center, activeUcs),
+                            ToWcs(chordPt, activeUcs),
+                            leaderLen,
                             string.Empty,
                             db.Dimstyle)
                         {

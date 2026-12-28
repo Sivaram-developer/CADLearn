@@ -17,7 +17,9 @@ pub const SUPPORTED_HEADLESS_COMMANDS: &[&str] = &[
     "CHAMFER",
     "CIRCLE",
     "COPY",
+    "DIMALIGNED",
     "DIMLINEAR",
+    "DIMRADIUS",
     "ERASE",
     "EXTEND",
     "FILLET",
@@ -211,7 +213,17 @@ pub fn validate_execution_steps(steps: &[PlanCommandStepDto]) -> Result<(), (Str
             "HATCH" => {
                 check_step_refs(&kv, "boundary", sid, &cmd, &seen_steps)?;
             }
-            "DIMLINEAR" => {
+            "DIMLINEAR" | "DIMALIGNED" => {
+                if kv.contains_key("anchor") {
+                    check_step_refs(&kv, "anchor", sid, &cmd, &seen_steps)?;
+                }
+            }
+            "DIMRADIUS" => {
+                req_kv(&kv, "center", sid, &cmd)?;
+                req_kv(&kv, "chord_point", sid, &cmd)?;
+                if kv.contains_key("leader_length") {
+                    parse_positive_f64(&kv, "leader_length", sid, &cmd)?;
+                }
                 if kv.contains_key("anchor") {
                     check_step_refs(&kv, "anchor", sid, &cmd, &seen_steps)?;
                 }
