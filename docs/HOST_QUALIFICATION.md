@@ -331,11 +331,39 @@ Rebuilt all AutoCAD `.NET` assemblies with **`0 Warning(s), 0 Error(s)`** (inclu
 | `Cadl.Autocad.Core.dll` | `net8.0-windows` | `8be2a79fbdcf89e36b71afb9bf76847151c8dfe43cef101605811151f1744290` |
 | `Cadl.Autocad.Live.dll` | `net10.0-windows` | `d0e0774fd3cdc4b4002edc9a55d5bd3eb32f488966e51b0cd18d476447c43026` |
 | `Cadl.Autocad.Live.dll` | `net8.0-windows` | `0ae0337311bef4fa22e51381c47291cec8908ec8fad31fbc8ec7d786e02782a7` |
-| `CADLearn.AutoCad.dll` | `net10.0-windows` | `85f39fcbdb3fd31216f593b2d8657df3d006db34cda6b78458a097237f5caae1` |
+| `CADLearn.AutoCad.dll` | `net10.0-windows` | `8a88fc4de5b7775dbc0c9d1f2385f2af290d8933233bb6e6bf7d61a540bd1305` |
 
 ### Fixes & Verification
 1. **C# hardening:** `(long)rows * cols` overflow guard in `PlanStepExecutor.cs` (`MINSERT`, `ARRAYRECT`), 500 ms backoff retry on `job.transition.lock` in `AtomicProtocol.cs`, descriptive `ParseInt`/`ParseShort`/`ParseBool` helpers, `CoachEngineClient.cs` `stderr` capture on exit/timeout, `LiveReactorManager.cs` error logging on document-close `Stop` failure, and `CADLearn.AutoCad.csproj` `MSB3277` fix (`0 Warning(s), 0 Error(s)`).
 2. **Rust / bridge / planner / CLI / MCP / desktop hardening:** post-timeout stale `job.transition.lock` cleanup in `supervisor.rs`; shared `normalize_cad_command` + `CAD_HOUSEKEEPING_COMMANDS` (with `'` strip and `SAVEAS`) in `cadl-ingest` + shared `summarize_trace_commands` in `cadl-trace`; shared `scene_to_sim_entities` in `cadl-planner/src/diff.rs`; `cadl plan --verify-accore` unique default `job_id`, per-job blank DXF cleanup, full bijective locus diff (`validate_plan_against_scene`), closed-loop-only non-associative `HATCH` fallback, and `BTreeMap` handle indexing; synthetic live `events.jsonl` test in `mcp_tests.rs`; `async` `spawn_blocking` `extract_scene_headless_cmd` and retained diagnostic dir on failure in `apps/desktop/src-tauri/`.
 3. **Verification results:** `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --quiet`, Desktop `clippy`/`test` (`6/6`), `check_boundaries.py` (`15 manifests`), `check_fixture_privacy.py`, `headless_plan_qual` (`2/2` PASS, `38.30s`), and repeat `cadl plan --verify-accore` on `s01` (`verify_plan_structural_peel` & `verify_plan_structural_peel_2`, both `accoreconsole_verified: true`, `11/11` exact 1-to-1 match within tolerance `0.018868`, `leftover_blanks=0`).
 
-*(Note: `target/release/{cadl,cadl-mcp}.exe` and `apps/desktop/src-tauri/target/release/cadl-desktop.exe` need rebuilding after committing if shipping updated release binaries.)*
+---
+
+## 14. Release EXEs (`4ab97c2`), Scrubbed Binary `.DWG` Fixture & `evaluate`/`s02–s05` Checks
+
+### Rebuilt Release Binaries (`4ab97c2`)
+
+| Binary | Bytes | SHA-256 |
+| --- | --- | --- |
+| `target/release/cadl.exe` | `5417984` | `21712e0b72941047aef435c8e581d3386c727d88cf25518f8fc90c2cd519a091` |
+| `target/release/cadl-mcp.exe` | `4720640` | `66c178b002f4999d0fc5bfc1ed8aaed6453c741c0bf66b4e90cef9e7f346b7c6` |
+| `apps/desktop/src-tauri/target/release/cadl-desktop.exe` | `15960576` | `2c3f6f8ff28d52abe191a853f81be8f119eb2dac88588cb6285bf964dd6f328d` |
+
+### Committed Scrubbed Binary `.DWG` Fixture (`CLOSED`)
+- **`tests/fixtures/dwg/s01_plate_ac1032.dwg`** (`32788` bytes, header `AC1032`, SHA-256 `6abafe8e031c3f5a2732b11aeb8fb386b28e6d4e4d23e7bf26491a8bdce2c1e1`).
+- Scrubbed natively via `DatabaseSummaryInfoBuilder` (`Author = "cadlearnfixture"`, `LastSavedBy = "cadlearnfixture"`) inside AutoCAD `2027` `accoreconsole.exe` (`DwgVersion.Current`) instead of raw byte-patching, preserving valid section CRCs.
+- Verification: `ASCII_HITS=0`, `UTF16_HITS=0`, `scripts/check_fixture_privacy.py` **PASS**, `accoreconsole.exe` `AUDIT` -> **`AUDIT_EXIT=0`**, **`Total errors found 0 fixed 0`**, release `cadl.exe extract-scene` -> **`EX_RC=0`** (`13` entities, `2` layers, `4` blocks, `millimeters`), release `cadl.exe convert-dwg` -> `cadl.exe analyze` -> **`CV_RC=0`** (`11` CivKit entities, `0` unsupported).
+
+### Additional Runtime Checks
+- **`cadl.exe evaluate --trace` on `live_qual_02`:** **PASS** (`source_kind: "observed_trace"`, `observed_command_total: 1`, `reference_step_count: 12`, `cancelled_count: 0`, `undo_count: 0`, `findings: []`).
+- **`cadl plan --verify-accore` across `s02–s05` (baseline before `DIMALIGNED`/`DIMRADIUS`):**
+  - `s02_modify_undo_recovery`: **PASS** (`6/6`, `extra=0`, `accoreconsole_verified: true`).
+  - `s03_layers_hatch_dims`: `rc=0`, **`accoreconsole_verified: false` (`8/10`, `extra=2`)** — locus diff caught `target[5]` (`dimtype=aligned`, handle `2FB`) and `target[7]` (`dimtype=radius`, handle `315`), both lowered as `DIMLINEAR` (`RotatedDimension`).
+  - `s04_blocks_and_gui_gaps`: `rc=1` (expected: blank DXF lacks block definition `BOLT`).
+  - `s05_edge_cases_multiline`: **PASS** (`4/4`, `extra=0`, `accoreconsole_verified: true`).
+
+### Items Still Explicitly OPEN
+1. **M6 live GUI `NETLOAD` (`CADLCOACH`)** in interactive AutoCAD `2027` `acad.exe` (compiled `0 Warning(s), 0 Error(s)` against AutoCAD `2027` SDK; runtime GUI load pending).
+2. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent).
+3. **30-exercise human recording campaign (`0/30` `human_manual`)** — Pilot 1 (`t1_01`–`t1_03`) staged.
