@@ -43,6 +43,26 @@ pub use sha256::{
 
 /// Default maximum `.LOG` input size: 64 MiB.
 pub const DEFAULT_MAX_LOG_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Canonical uppercase AutoCAD navigation/housekeeping commands excluded from drafting counts.
+pub const CAD_HOUSEKEEPING_COMMANDS: &[&str] = &[
+    "ZOOM", "PAN", "REDRAW", "REGEN", "REGENALL", "SAVE", "QSAVE", "SAVEAS", "DXFOUT",
+];
+
+/// Normalizes an AutoCAD command token by trimming whitespace, stripping leading
+/// `_`, `.`, `-`, and `'` prefixes, and converting to ASCII uppercase.
+#[must_use]
+pub fn normalize_cad_command(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches(['_', '.', '-', '\''])
+        .to_ascii_uppercase()
+}
+
+/// Returns `true` if the normalized uppercase command is pure navigation/housekeeping.
+#[must_use]
+pub fn is_housekeeping_command(cmd: &str) -> bool {
+    CAD_HOUSEKEEPING_COMMANDS.contains(&cmd)
+}
 /// Default maximum `.DXF` input size: 256 MiB.
 pub const DEFAULT_MAX_DXF_BYTES: u64 = 256 * 1024 * 1024;
 /// Default maximum auxiliary asset (screenshot/metadata) size: 64 MiB.

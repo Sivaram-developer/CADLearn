@@ -275,6 +275,7 @@ name = "cadl-planner"
 version = "0.1.0"
 dependencies = [
  "cadl-analysis",
+ "cadl-ingest",
  "cadl-knowledge",
  "cadl-log-parser",
  "cadl-reconstruct",

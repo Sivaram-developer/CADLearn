@@ -1104,50 +1104,12 @@ fn handle_evaluate_session(args: Value, cfg: &McpRuntimeConfig) -> ToolCallResul
             if let Err(err) = TraceTimeline::replay(&events) {
                 return ToolCallResult::err(err.code(), err.to_string());
             }
-            let mut command_counts = std::collections::BTreeMap::new();
-            let mut cancelled_count = 0usize;
-            let mut undo_count = 0usize;
-            for ev in &events {
-                if let cadl_trace::TraceEventPayloadDto::CommandLifecycle {
-                    phase,
-                    global_name,
-                    ..
-                } = &ev.payload
-                {
-                    match phase {
-                        cadl_trace::CommandPhase::Ended => {
-                            let cmd = global_name
-                                .trim()
-                                .trim_start_matches(['_', '.', '-'])
-                                .to_ascii_uppercase();
-                            if matches!(cmd.as_str(), "U" | "UNDO" | "OOPS") {
-                                undo_count += 1;
-                            } else if !matches!(
-                                cmd.as_str(),
-                                "ZOOM"
-                                    | "PAN"
-                                    | "REDRAW"
-                                    | "REGEN"
-                                    | "REGENALL"
-                                    | "SAVE"
-                                    | "QSAVE"
-                                    | "DXFOUT"
-                            ) {
-                                *command_counts.entry(cmd).or_insert(0) += 1;
-                            }
-                        }
-                        cadl_trace::CommandPhase::Cancelled => {
-                            cancelled_count += 1;
-                        }
-                        cadl_trace::CommandPhase::WillStart | cadl_trace::CommandPhase::Failed => {}
-                    }
-                }
-            }
+            let summary = cadl_trace::summarize_trace_commands(&events);
             ObservedWorkflowSummaryDto {
                 source_kind: "observed_trace".to_owned(),
-                command_counts,
-                cancelled_count,
-                undo_count,
+                command_counts: summary.command_counts,
+                cancelled_count: summary.cancelled_count,
+                undo_count: summary.undo_count,
             }
         }
         (None, None) => {

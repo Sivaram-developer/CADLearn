@@ -15,8 +15,8 @@ use cadl_analysis::{
     CivKitDxfAnalyzer, DefectDetector, DxfAnalyzer, FeatureGraphExtractor, GeometrySceneDto,
 };
 use cadl_bridge::{
-    AccoreSupervisor, HeadlessOperation, JobDirectory, JobReceiptDto, PlanCommandStepDto,
-    ProcessAccoreExecutor, ReceiptStatus, RunJobRequest,
+    AccoreSupervisor, BridgeError, HeadlessOperation, JobDirectory, JobReceiptDto,
+    PlanCommandStepDto, ProcessAccoreExecutor, ReceiptStatus, RunJobRequest, validate_safe_segment,
 };
 use cadl_docgen::{
     HtmlOptions, LessonBuildOptions, MarkdownOptions, build_lesson, render_html, render_markdown,
@@ -33,7 +33,7 @@ use cadl_log_parser::{CommandRegistry, FilterConfig, ParserOptions, parse_ingest
 use cadl_planner::{
     CandidatePlanDto, ObservedWorkflowSummaryDto, PlanOptions, PlannedOpParams,
     default_guide_title_and_subtitle, evaluate_student_workflow, plan_construction,
-    summarize_process_commands,
+    scene_to_sim_entities, summarize_process_commands, validate_plan_against_scene,
 };
 use cadl_reconstruct::{ReconstructOptions, reconstruct_process};
 use cadl_trace::{TraceTimeline, read_trace_jsonl};
@@ -457,6 +457,24 @@ fn cmd_bridge_qualify(args: &[String]) -> Result<(), String> {
     write_output(opts.out.as_ref(), &format!("{json}\n"), &opts.input_paths())
 }
 
+fn resolve_job_id(explicit: Option<&str>, work_dir: &Path, base: &str) -> Result<String, String> {
+    if let Some(id) = explicit {
+        validate_safe_segment(id, "job_id").map_err(|err| err.to_string())?;
+        return Ok(id.to_owned());
+    }
+    if !work_dir.join(base).exists() {
+        return Ok(base.to_owned());
+    }
+    let mut n = 2usize;
+    loop {
+        let cand = format!("{base}_{n}");
+        if !work_dir.join(&cand).exists() {
+            return Ok(cand);
+        }
+        n += 1;
+    }
+}
+
 fn run_headless_job(
     opts: &ParsedArgs,
     cmd: &str,
@@ -492,25 +510,36 @@ fn run_headless_job(
     }
     let supervisor = AccoreSupervisor::from_qualification(work_dir.to_path_buf(), qual)
         .map_err(|err| err.to_string())?;
-    let req = RunJobRequest {
-        job_id: opts
-            .job_id
-            .clone()
-            .unwrap_or_else(|| default_job_id.to_owned()),
-        source_drawing: input.to_path_buf(),
-        operation,
-        output_file_name: output_file_name.to_owned(),
-        timeout_secs,
-        steps: Vec::new(),
+    let executor = ProcessAccoreExecutor {
+        accore_executable: accore.to_path_buf(),
     };
-    let (job_dir, receipt) = supervisor
-        .run_job(
-            &req,
-            &ProcessAccoreExecutor {
-                accore_executable: accore.to_path_buf(),
-            },
+    let max_attempts = if opts.job_id.is_some() { 1 } else { 8 };
+    let mut result = None;
+    for _ in 0..max_attempts {
+        let job_id = resolve_job_id(opts.job_id.as_deref(), work_dir, default_job_id)?;
+        let req = RunJobRequest {
+            job_id,
+            source_drawing: input.to_path_buf(),
+            operation,
+            output_file_name: output_file_name.to_owned(),
+            timeout_secs,
+            steps: Vec::new(),
+        };
+        match supervisor.run_job(&req, &executor) {
+            Ok(pair) => {
+                result = Some(pair);
+                break;
+            }
+            Err(BridgeError::JobDirectoryExists { .. }) if opts.job_id.is_none() => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    let (job_dir, receipt) = result.ok_or_else(|| {
+        format!(
+            "failed to claim a unique job directory under '{}'",
+            work_dir.display()
         )
-        .map_err(|err| err.to_string())?;
+    })?;
     if receipt.status != ReceiptStatus::Done {
         let detail = receipt
             .error
@@ -610,6 +639,20 @@ fn lower_plan_to_bridge_steps(
     plan: &CandidatePlanDto,
     target_scene: &GeometrySceneDto,
 ) -> Result<Vec<PlanCommandStepDto>, String> {
+    let mut handle_to_entity: std::collections::BTreeMap<&str, &cadl_analysis::EntitySummaryDto> =
+        std::collections::BTreeMap::new();
+    for ent in &target_scene.entities {
+        if let Some(h) = ent.handle.as_deref() {
+            handle_to_entity.insert(h, ent);
+        }
+    }
+    let mut handle_to_op: std::collections::BTreeMap<&str, usize> =
+        std::collections::BTreeMap::new();
+    for s in &plan.steps {
+        for h in &s.target_handles {
+            handle_to_op.entry(h.as_str()).or_insert(s.op_index);
+        }
+    }
     let mut out = Vec::with_capacity(plan.steps.len());
     for op in &plan.steps {
         let sid = format!("step-{:03}", op.op_index + 1);
@@ -761,19 +804,16 @@ fn lower_plan_to_bridge_steps(
                 // because planner dependencies may include all prior geometry rather than only the loop.
                 let mut exact_refs: Vec<usize> = Vec::new();
                 for th in &op.target_handles {
-                    if let Some(ent) = target_scene
-                        .entities
-                        .iter()
-                        .find(|e| e.handle.as_deref() == Some(th.as_str()))
+                    if let Some(ent) = handle_to_entity.get(th.as_str())
                         && let Some(paths) = ent.hatch_paths.as_deref()
                     {
                         for hp in paths {
                             for sh in &hp.source_handles {
-                                if let Some(src_op) = plan.steps.iter().find(|s| {
-                                    s.op_index < op.op_index && s.target_handles.contains(sh)
-                                }) && !exact_refs.contains(&src_op.op_index)
+                                if let Some(&src_idx) = handle_to_op.get(sh.as_str())
+                                    && src_idx < op.op_index
+                                    && !exact_refs.contains(&src_idx)
                                 {
-                                    exact_refs.push(src_op.op_index);
+                                    exact_refs.push(src_idx);
                                 }
                             }
                         }
@@ -782,10 +822,25 @@ fn lower_plan_to_bridge_steps(
                 let chosen = if !exact_refs.is_empty() {
                     exact_refs
                 } else {
-                    boundary_op_indices.clone()
+                    // Never forward open LINE/ARC dependencies into AutoCAD Hatch.AppendLoop.
+                    boundary_op_indices
+                        .iter()
+                        .copied()
+                        .filter(|&bi| {
+                            plan.steps.get(bi).is_some_and(|s| {
+                                matches!(
+                                    s.params,
+                                    PlannedOpParams::Rectang { .. }
+                                        | PlannedOpParams::Polyline { closed: true, .. }
+                                )
+                            })
+                        })
+                        .collect()
                 };
                 if chosen.is_empty() {
-                    return Err(format!("HATCH op '{sid}' lacks a boundary dependency"));
+                    return Err(format!(
+                        "HATCH op '{sid}' lacks associative source_handles or a closed loop boundary"
+                    ));
                 }
                 let refs = chosen
                     .iter()
@@ -797,12 +852,11 @@ fn lower_plan_to_bridge_steps(
                     format!("pattern={}", pattern_name.as_deref().unwrap_or("ANSI31")),
                     format!("boundary={refs}"),
                 ];
-                if let Some(ent) = op.target_handles.first().and_then(|th| {
-                    target_scene
-                        .entities
-                        .iter()
-                        .find(|e| e.handle.as_deref() == Some(th.as_str()))
-                }) {
+                if let Some(ent) = op
+                    .target_handles
+                    .first()
+                    .and_then(|th| handle_to_entity.get(th.as_str()))
+                {
                     if let Some(sc) = ent.hatch_scale
                         && sc.is_finite()
                         && sc > 0.0
@@ -872,11 +926,13 @@ fn verify_plan_accore(
         return Err(format!("--timeout must be in 1..=600 (got {timeout_secs})"));
     }
     let steps = lower_plan_to_bridge_steps(plan, target_scene)?;
+    let base_id = format!("verify_{}", plan.plan_id);
+    // Validate explicit --job-id before staging verify_blank_{job_id}.dxf inside work_dir.
+    if let Some(id) = opts.job_id.as_deref() {
+        validate_safe_segment(id, "job_id").map_err(|err| err.to_string())?;
+    }
     fs::create_dir_all(work_dir)
         .map_err(|err| format!("failed to create work-dir '{}': {err}", work_dir.display()))?;
-    let blank_path = work_dir.join("verify_blank_input.dxf");
-    write_atomic(&blank_path, blank_metric_dxf().as_bytes())
-        .map_err(|err| format!("failed to stage blank input DXF: {err}"))?;
     let qual = AccoreSupervisor::qualify_runtime(accore, dll).map_err(|err| err.to_string())?;
     if !qual.qualified {
         return Err(qual
@@ -885,25 +941,41 @@ fn verify_plan_accore(
     }
     let supervisor = AccoreSupervisor::from_qualification(work_dir.to_path_buf(), qual)
         .map_err(|err| err.to_string())?;
-    let req = RunJobRequest {
-        job_id: opts
-            .job_id
-            .clone()
-            .unwrap_or_else(|| format!("verify_{}", plan.plan_id)),
-        source_drawing: blank_path,
-        operation: HeadlessOperation::ExecutePlanSteps,
-        output_file_name: "verified.dxf".to_owned(),
-        timeout_secs,
-        steps,
+    let executor = ProcessAccoreExecutor {
+        accore_executable: accore.to_path_buf(),
     };
-    let (job_dir, receipt) = supervisor
-        .run_job(
-            &req,
-            &ProcessAccoreExecutor {
-                accore_executable: accore.to_path_buf(),
-            },
+    let max_attempts = if opts.job_id.is_some() { 1 } else { 8 };
+    let mut run_pair = None;
+    for _ in 0..max_attempts {
+        let job_id = resolve_job_id(opts.job_id.as_deref(), work_dir, &base_id)?;
+        let blank_path = work_dir.join(format!("verify_blank_{job_id}.dxf"));
+        write_atomic(&blank_path, blank_metric_dxf().as_bytes())
+            .map_err(|err| format!("failed to stage blank input DXF: {err}"))?;
+        let req = RunJobRequest {
+            job_id,
+            source_drawing: blank_path.clone(),
+            operation: HeadlessOperation::ExecutePlanSteps,
+            output_file_name: "verified.dxf".to_owned(),
+            timeout_secs,
+            steps: steps.clone(),
+        };
+        let run_res = supervisor.run_job(&req, &executor);
+        let _ = fs::remove_file(&blank_path);
+        match run_res {
+            Ok(pair) => {
+                run_pair = Some(pair);
+                break;
+            }
+            Err(BridgeError::JobDirectoryExists { .. }) if opts.job_id.is_none() => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    let (job_dir, receipt) = run_pair.ok_or_else(|| {
+        format!(
+            "failed to claim a unique verification job directory under '{}'",
+            work_dir.display()
         )
-        .map_err(|err| err.to_string())?;
+    })?;
     if receipt.status != ReceiptStatus::Done {
         let detail = receipt
             .error
@@ -920,78 +992,38 @@ fn verify_plan_accore(
         .as_deref()
         .unwrap_or("verified.dxf");
     let executed_scene = analyze_dxf_path(&job_dir.path().join(out_name), false)?;
-    let counts_match = executed_scene.entities.len() == target_scene.entities.len();
-    let mut target_types: std::collections::BTreeMap<&str, usize> =
-        std::collections::BTreeMap::new();
-    let mut actual_types: std::collections::BTreeMap<&str, usize> =
-        std::collections::BTreeMap::new();
-    for e in &target_scene.entities {
-        *target_types.entry(e.entity_type.as_str()).or_insert(0) += 1;
-    }
-    for e in &executed_scene.entities {
-        *actual_types.entry(e.entity_type.as_str()).or_insert(0) += 1;
-    }
-    let types_match = target_types == actual_types;
+    let executed_sim = scene_to_sim_entities(&executed_scene);
+    let locus_report = validate_plan_against_scene(
+        target_scene,
+        &plan.steps,
+        &executed_sim,
+        plan.validation.tolerance_used,
+    );
     Ok(serde_json::json!({
-        "accoreconsole_verified": counts_match && types_match,
+        "accoreconsole_verified": locus_report.exact_match,
         "plan_id": plan.plan_id,
         "job_id": receipt.job_id,
         "worker_dll_sha256": receipt.worker_dll_sha256,
         "output_sha256": receipt.output_sha256,
-        "target_entity_count": target_scene.entities.len(),
+        "target_entity_count": locus_report.target_entity_count,
         "executed_entity_count": executed_scene.entities.len(),
-        "target_entity_types": target_types,
-        "executed_entity_types": actual_types,
-        "note": "Verification checks headless execution completion and entity-type/count parity on a fresh blank AC1032 drawing; full locus tolerance diff remains in cadl-planner/headless_plan_qual.",
+        "matched_entity_count": locus_report.matched_entity_count,
+        "missing_target_indices": locus_report.missing_target_indices,
+        "extra_executed_count": locus_report.extra_simulated_count,
+        "tolerance_used": locus_report.tolerance_used,
+        "details": locus_report.details,
     }))
 }
 
 fn summarize_trace_commands(
     events: &[cadl_trace::TraceEventEnvelopeDto],
 ) -> ObservedWorkflowSummaryDto {
-    let mut command_counts: std::collections::BTreeMap<String, usize> =
-        std::collections::BTreeMap::new();
-    let mut cancelled_count = 0usize;
-    let mut undo_count = 0usize;
-    for ev in events {
-        if let cadl_trace::TraceEventPayloadDto::CommandLifecycle {
-            phase, global_name, ..
-        } = &ev.payload
-        {
-            match phase {
-                cadl_trace::CommandPhase::Ended => {
-                    let cmd = global_name
-                        .trim()
-                        .trim_start_matches(['_', '.', '-'])
-                        .to_ascii_uppercase();
-                    if matches!(cmd.as_str(), "U" | "UNDO" | "OOPS") {
-                        undo_count += 1;
-                    } else if !matches!(
-                        cmd.as_str(),
-                        "ZOOM"
-                            | "PAN"
-                            | "REDRAW"
-                            | "REGEN"
-                            | "REGENALL"
-                            | "SAVE"
-                            | "QSAVE"
-                            | "DXFOUT"
-                    ) {
-                        *command_counts.entry(cmd).or_insert(0) += 1;
-                    }
-                }
-                cadl_trace::CommandPhase::Cancelled => {
-                    cancelled_count += 1;
-                }
-                cadl_trace::CommandPhase::WillStart | cadl_trace::CommandPhase::Failed => {}
-            }
-        }
-    }
+    let s = cadl_trace::summarize_trace_commands(events);
     ObservedWorkflowSummaryDto {
         source_kind: "observed_trace".to_owned(),
-        command_counts,
-        cancelled_count,
-        undo_count,
+        command_counts: s.command_counts,
+        cancelled_count: s.cancelled_count,
+        undo_count: s.undo_count,
     }
 }
 

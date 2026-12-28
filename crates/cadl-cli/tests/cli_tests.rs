@@ -466,3 +466,38 @@ fn cli_plan_and_teach_work_end_to_end_on_real_s01_dxf() {
     assert!(md.contains("**Why This Step:**"));
     assert!(md.contains("Source DXF"));
 }
+
+#[test]
+fn cli_verify_accore_rejects_traversal_job_id_before_writing_blank_dxf() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let s01_dxf = root.join("tests/fixtures/sessions/s01_autocad2027_2d_plate/drawing.dxf");
+    let tmp = std::env::temp_dir().join(format!("cadl_cli_jobid_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let work_dir = tmp.join("work");
+    fs::create_dir_all(&work_dir).expect("create work dir");
+
+    let out = Command::new(cadl_bin())
+        .args([
+            "plan",
+            "--dxf",
+            &s01_dxf.to_string_lossy(),
+            "--verify-accore",
+            "--accore",
+            "missing_accore.exe",
+            "--dll",
+            "missing.dll",
+            "--work-dir",
+            &work_dir.to_string_lossy(),
+            "--job-id",
+            "../escape",
+        ])
+        .output()
+        .expect("run cadl plan --verify-accore");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("job_id"), "unexpected stderr: {stderr}");
+    assert!(!tmp.join("verify_blank_escape.dxf").exists());
+    assert!(!work_dir.join("verify_blank_../escape.dxf").exists());
+
+    let _ = fs::remove_dir_all(&tmp);
+}

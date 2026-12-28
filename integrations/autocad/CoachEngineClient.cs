@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -20,6 +21,7 @@ public sealed class CoachEngineClient : IDisposable
     private readonly Process _process;
     private readonly StreamWriter _stdin;
     private readonly StreamReader _stdout;
+    private readonly Task<string> _stderrTask;
     private readonly object _sync = new();
     private int _disposed;
 
@@ -30,6 +32,7 @@ public sealed class CoachEngineClient : IDisposable
             FileName = cadlExecutablePath,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
+            RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
@@ -41,6 +44,21 @@ public sealed class CoachEngineClient : IDisposable
             ?? throw new InvalidOperationException("Failed to launch local cadl coach-stdio process.");
         _stdin = _process.StandardInput;
         _stdout = _process.StandardOutput;
+        _stderrTask = _process.StandardError.ReadToEndAsync();
+    }
+
+    private string ReadStderrBrief()
+    {
+        try
+        {
+            if (_stderrTask.Wait(TimeSpan.FromMilliseconds(250)))
+            {
+                string text = _stderrTask.GetAwaiter().GetResult().Trim();
+                return string.IsNullOrEmpty(text) ? string.Empty : $" stderr: {text}";
+            }
+        }
+        catch { /* ignore shutdown race */ }
+        return string.Empty;
     }
 
     public CoachFeedback SendEvent(LiveCadEvent cadEvent)
@@ -57,10 +75,10 @@ public sealed class CoachEngineClient : IDisposable
             {
                 try { _process.Kill(entireProcessTree: true); } catch { /* ignore shutdown race */ }
                 throw new TimeoutException(
-                    $"Timed out waiting for cadl coach-stdio feedback after {ReadTimeout.TotalSeconds:0}s.");
+                    $"Timed out waiting for cadl coach-stdio feedback after {ReadTimeout.TotalSeconds:0}s.{ReadStderrBrief()}");
             }
             var response = readTask.GetAwaiter().GetResult()
-                ?? throw new IOException("cadl coach-stdio exited unexpectedly before returning feedback.");
+                ?? throw new IOException($"cadl coach-stdio exited unexpectedly before returning feedback.{ReadStderrBrief()}");
             return JsonSerializer.Deserialize<CoachFeedback>(response, JsonOpts)
                 ?? throw new InvalidDataException("Malformed CoachFeedback JSON from cadl coach-stdio.");
         }
@@ -83,6 +101,7 @@ public sealed class CoachEngineClient : IDisposable
         catch { /* ignore shutdown race */ }
         lock (_sync)
         {
+            _ = _stderrTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
             try { _stdin.Dispose(); } catch { /* ignore shutdown race */ }
             try { _stdout.Dispose(); } catch { /* ignore shutdown race */ }
             try { _process.Dispose(); } catch { /* ignore shutdown race */ }

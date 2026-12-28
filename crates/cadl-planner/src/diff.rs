@@ -13,6 +13,129 @@ use cadl_reconstruct::EpistemicTag;
 use crate::dto::{PlanValidationReportDto, PlannedOpDto};
 use crate::sim2d::SimEntity;
 
+/// Projects a parsed [`GeometrySceneDto`] into [`SimEntity`] records for bijective locus
+/// validation against a target scene (e.g., reopened AutoCAD output DXFs).
+#[must_use]
+pub fn scene_to_sim_entities(scene: &GeometrySceneDto) -> Vec<SimEntity> {
+    let mut out = Vec::new();
+    for (idx, e) in scene.entities.iter().enumerate() {
+        match e.entity_type.as_str() {
+            "LINE" => {
+                if let (Some(start), Some(end)) = (e.start, e.end) {
+                    out.push(SimEntity::Line {
+                        op_index: idx,
+                        layer: e.layer.clone(),
+                        start,
+                        end,
+                    });
+                }
+            }
+            "CIRCLE" => {
+                if let (Some(center), Some(radius)) = (e.center, e.radius) {
+                    out.push(SimEntity::Circle {
+                        op_index: idx,
+                        layer: e.layer.clone(),
+                        center,
+                        radius,
+                    });
+                }
+            }
+            "ARC" => {
+                if let (Some(center), Some(radius)) = (e.center, e.radius) {
+                    let (start_deg, end_deg) = match &e.detail {
+                        Some(EntityGeometryDetailDto::ArcAngles {
+                            start_deg, end_deg, ..
+                        }) => (*start_deg, *end_deg),
+                        _ => (0.0, 0.0),
+                    };
+                    out.push(SimEntity::Arc {
+                        op_index: idx,
+                        layer: e.layer.clone(),
+                        center,
+                        radius,
+                        start_deg,
+                        end_deg,
+                    });
+                }
+            }
+            "LWPOLYLINE" | "POLYLINE" => {
+                if let Some(EntityGeometryDetailDto::Polyline {
+                    vertices, closed, ..
+                }) = &e.detail
+                {
+                    out.push(SimEntity::Polyline {
+                        op_index: idx,
+                        layer: e.layer.clone(),
+                        vertices: vertices.clone(),
+                        closed: *closed,
+                    });
+                }
+            }
+            "INSERT" => {
+                if let (Some(block_name), Some(position)) = (&e.block_name, e.center) {
+                    out.push(SimEntity::Insert {
+                        op_index: idx,
+                        layer: e.layer.clone(),
+                        block_name: block_name.clone(),
+                        position,
+                    });
+                }
+            }
+            "HATCH" => {
+                let pattern_name = match &e.detail {
+                    Some(EntityGeometryDetailDto::HatchLoops { pattern_name, .. }) => {
+                        Some(pattern_name.clone())
+                    }
+                    _ => None,
+                };
+                let anchor = e
+                    .bbox_2d
+                    .map(|b| Point2Dto {
+                        x: (b.min_x + b.max_x) * 0.5,
+                        y: (b.min_y + b.max_y) * 0.5,
+                    })
+                    .unwrap_or(Point2Dto { x: 0.0, y: 0.0 });
+                out.push(SimEntity::Hatch {
+                    op_index: idx,
+                    layer: e.layer.clone(),
+                    pattern_name,
+                    anchor,
+                });
+            }
+            "DIMENSION" => {
+                let (fp, sp, meas) = match &e.detail {
+                    Some(EntityGeometryDetailDto::DimensionAnchors {
+                        first_point,
+                        second_point,
+                        measurement,
+                        ..
+                    }) => (Some(*first_point), Some(*second_point), *measurement),
+                    _ => (e.start, e.end, None),
+                };
+                out.push(SimEntity::Dimension {
+                    op_index: idx,
+                    layer: e.layer.clone(),
+                    first_point: fp,
+                    second_point: sp,
+                    measurement: meas,
+                });
+            }
+            "TEXT" | "MTEXT" => {
+                if let (Some(position), Some(value)) = (e.start.or(e.center), &e.text_value) {
+                    out.push(SimEntity::Text {
+                        op_index: idx,
+                        layer: e.layer.clone(),
+                        position,
+                        value: value.clone(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Validates `simulated` entities 1-to-1 against `scene.entities` within `tolerance`.
 #[must_use]
 pub fn validate_plan_against_scene(

@@ -221,8 +221,10 @@ public sealed class LiveReactorManager : IDisposable
         {
             Stop(exportPairedDxf: false);
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Trace.TraceError($"[CADL] Stop failed on document close: {ex.Message}");
+            try { _doc.Editor?.WriteMessage($"\n[CADL] Warning: failed to finalize recording cleanly: {ex.Message}"); } catch { }
             Dispose();
         }
         finally

@@ -570,7 +570,7 @@ async fn export_with_dialog_cmd(
 }
 
 #[tauri::command]
-fn extract_scene_headless_cmd(
+async fn extract_scene_headless_cmd(
     approved: tauri::State<'_, ApprovedPaths>,
     accore_path: String,
     dll_path: String,
@@ -579,7 +579,9 @@ fn extract_scene_headless_cmd(
     let accore = approved.require_file(&accore_path)?;
     let dll = approved.require_file(&dll_path)?;
     let input = approved.require_file(&input_path)?;
-    extract_scene_headless(&accore, &dll, &input)
+    tauri::async_runtime::spawn_blocking(move || extract_scene_headless(&accore, &dll, &input))
+        .await
+        .map_err(|e| format!("background extraction task failed: {e}"))?
 }
 
 #[tauri::command]

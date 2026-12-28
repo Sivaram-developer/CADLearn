@@ -20,7 +20,7 @@ pub mod planner;
 pub mod sim2d;
 pub mod student_eval;
 
-pub use diff::validate_plan_against_scene;
+pub use diff::{scene_to_sim_entities, validate_plan_against_scene};
 pub use dto::{
     CandidatePlanDto, ConstructionPlanSetDto, PLANNER_RESULT_SCHEMA_ID,
     PLANNER_RESULT_SCHEMA_VERSION, PlanScoreDto, PlanStrategySource, PlanValidationReportDto,

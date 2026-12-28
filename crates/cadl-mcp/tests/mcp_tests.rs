@@ -1082,5 +1082,46 @@ fn mcp_extract_scene_and_convert_dwg_enforce_gates_and_delegate_to_bridge() {
     assert_eq!(eval_body["is_historical"], false);
     assert!(eval_body["geometry_diff"].is_object());
 
+    // Verify cadl_evaluate_session live events.jsonl trace branch (Ended, Cancelled, UNDO, ZOOM, SAVEAS).
+    let trace_path = dir.join("events.jsonl");
+    let ucs =
+        r#"{"name":"World","origin":[0.0,0.0,0.0],"x_axis":[1.0,0.0,0.0],"y_axis":[0.0,1.0,0.0]}"#;
+    let trace_lines = [
+        format!(
+            r#"{{"schema":"cadl.trace.event","schema_version":"1.0.0","session_id":"sess_eval","seq":0,"command_id":1,"nest_depth":0,"ucs":{ucs},"payload":{{"event_kind":"command_lifecycle","phase":"ended","global_name":"_'LINE"}}}}"#
+        ),
+        format!(
+            r#"{{"schema":"cadl.trace.event","schema_version":"1.0.0","session_id":"sess_eval","seq":1,"command_id":2,"nest_depth":0,"ucs":{ucs},"payload":{{"event_kind":"command_lifecycle","phase":"cancelled","global_name":"_FILLET"}}}}"#
+        ),
+        format!(
+            r#"{{"schema":"cadl.trace.event","schema_version":"1.0.0","session_id":"sess_eval","seq":2,"command_id":3,"nest_depth":0,"ucs":{ucs},"payload":{{"event_kind":"command_lifecycle","phase":"ended","global_name":"_UNDO"}}}}"#
+        ),
+        format!(
+            r#"{{"schema":"cadl.trace.event","schema_version":"1.0.0","session_id":"sess_eval","seq":3,"command_id":4,"nest_depth":0,"ucs":{ucs},"payload":{{"event_kind":"command_lifecycle","phase":"ended","global_name":"_ZOOM"}}}}"#
+        ),
+        format!(
+            r#"{{"schema":"cadl.trace.event","schema_version":"1.0.0","session_id":"sess_eval","seq":4,"command_id":5,"nest_depth":0,"ucs":{ucs},"payload":{{"event_kind":"command_lifecycle","phase":"ended","global_name":"_SAVEAS"}}}}"#
+        ),
+    ];
+    fs::write(&trace_path, format!("{}\n", trace_lines.join("\n"))).expect("write trace");
+    let eval_tr = disabled_svc.call_tool(
+        "cadl_evaluate_session",
+        json!({ "dxf_path": src_dxf, "trace_path": trace_path }),
+    );
+    assert!(!eval_tr.is_error, "{eval_tr:?}");
+    let tr_body = parse_tool_json(&eval_tr);
+    assert_eq!(tr_body["observed"]["source_kind"], "observed_trace");
+    assert_eq!(tr_body["observed_command_total"], 1);
+    assert_eq!(tr_body["observed"]["command_counts"]["LINE"], 1);
+    assert_eq!(tr_body["observed"]["cancelled_count"], 1);
+    assert_eq!(tr_body["observed"]["undo_count"], 1);
+    assert!(
+        tr_body["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|f| f["code"] == "CORRECTION_CHURN")
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }

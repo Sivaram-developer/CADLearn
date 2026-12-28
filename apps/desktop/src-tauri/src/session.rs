@@ -678,8 +678,16 @@ pub fn extract_scene_headless(
             .map_err(|e| format!("failed to read extracted scene '{out_name}': {e}"))?;
         GeometrySceneDto::from_json_str(&text).map_err(|e| e.to_string())
     })();
-    let _ = fs::remove_dir_all(&work_dir);
-    result
+    match result {
+        Ok(scene) => {
+            let _ = fs::remove_dir_all(&work_dir);
+            Ok(scene)
+        }
+        Err(err) => Err(format!(
+            "{err} (diagnostics retained at '{}')",
+            work_dir.display()
+        )),
+    }
 }
 
 /// Evaluates a student `.log` session against the paired `.dxf` target drawing's synthesized plan.

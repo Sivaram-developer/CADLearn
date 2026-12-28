@@ -6,6 +6,7 @@
     <RootNamespace>CADLearn.AutoCad</RootNamespace>
     <AssemblyName>CADLearn.AutoCad</AssemblyName>
     <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AutoCadDir Condition="'$(AutoCadDir)' == ''"></AutoCadDir>
   </PropertyGroup>

@@ -88,7 +88,7 @@ pub fn summarize_process_commands(process: &ReconstructedProcessDto) -> Observed
             .normalized_command
             .as_deref()
             .or(step.raw_command.as_deref())
-            .map(normalize_cmd)
+            .map(cadl_ingest::normalize_cad_command)
             .unwrap_or_else(|| "UNKNOWN".to_owned());
         match step.lifecycle {
             StepLifecycle::Cancelled => {
@@ -100,7 +100,7 @@ pub fn summarize_process_commands(process: &ReconstructedProcessDto) -> Observed
             StepLifecycle::Active => {
                 if is_undo_cmd(&cmd) {
                     undo_count += 1;
-                } else if !is_housekeeping_cmd(&cmd) {
+                } else if !cadl_ingest::is_housekeeping_command(&cmd) {
                     *command_counts.entry(cmd).or_insert(0) += 1;
                 }
             }
@@ -303,21 +303,8 @@ fn cmd_count(map: &BTreeMap<String, usize>, name: &str) -> usize {
     map.get(name).copied().unwrap_or(0)
 }
 
-fn normalize_cmd(raw: &str) -> String {
-    raw.trim()
-        .trim_start_matches(['_', '.', '-'])
-        .to_ascii_uppercase()
-}
-
 fn is_undo_cmd(cmd: &str) -> bool {
     matches!(cmd, "U" | "UNDO" | "OOPS")
-}
-
-fn is_housekeeping_cmd(cmd: &str) -> bool {
-    matches!(
-        cmd,
-        "ZOOM" | "PAN" | "REDRAW" | "REGEN" | "REGENALL" | "SAVE" | "QSAVE" | "SAVEAS" | "DXFOUT"
-    )
 }
 
 #[cfg(test)]

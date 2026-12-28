@@ -316,3 +316,26 @@ Completed remaining actionable roadmap items (`student_eval.rs`, `--verify-accor
 2. **M6 live GUI `NETLOAD` (`CADLCOACH`)** in interactive `acad.exe` (build-verified only).
 3. **AutoCAD `2025` / `.NET 8` (`net8.0-windows`) in-host qualification** (host absent).
 4. **30-exercise human recording campaign (`0/30` `human_manual`)** — Pilot 1 (`t1_01`–`t1_03`) staged.
+
+---
+
+## 13. `/ponytail-audit` Remediation (All 14 Findings + 3 Smaller Notes, Post-`3f80947`)
+
+Rebuilt all AutoCAD `.NET` assemblies with **`0 Warning(s), 0 Error(s)`** (including `CADLearn.AutoCad.csproj` with AutoCAD `2027` SDK after adding `<UseWPF>true</UseWPF>` + `using System.IO;`, eliminating `MSB3277`).
+
+### Rebuilt Assembly SHA-256 Digests (`Release`)
+
+| Assembly | Target | SHA-256 |
+| --- | --- | --- |
+| `Cadl.Autocad.Core.dll` | `net10.0-windows` | `19dac118b25a9b1f8a78083e45b11b9d47cc1da39767ef07d3fea55ff2d21485` |
+| `Cadl.Autocad.Core.dll` | `net8.0-windows` | `8be2a79fbdcf89e36b71afb9bf76847151c8dfe43cef101605811151f1744290` |
+| `Cadl.Autocad.Live.dll` | `net10.0-windows` | `d0e0774fd3cdc4b4002edc9a55d5bd3eb32f488966e51b0cd18d476447c43026` |
+| `Cadl.Autocad.Live.dll` | `net8.0-windows` | `0ae0337311bef4fa22e51381c47291cec8908ec8fad31fbc8ec7d786e02782a7` |
+| `CADLearn.AutoCad.dll` | `net10.0-windows` | `85f39fcbdb3fd31216f593b2d8657df3d006db34cda6b78458a097237f5caae1` |
+
+### Fixes & Verification
+1. **C# hardening:** `(long)rows * cols` overflow guard in `PlanStepExecutor.cs` (`MINSERT`, `ARRAYRECT`), 500 ms backoff retry on `job.transition.lock` in `AtomicProtocol.cs`, descriptive `ParseInt`/`ParseShort`/`ParseBool` helpers, `CoachEngineClient.cs` `stderr` capture on exit/timeout, `LiveReactorManager.cs` error logging on document-close `Stop` failure, and `CADLearn.AutoCad.csproj` `MSB3277` fix (`0 Warning(s), 0 Error(s)`).
+2. **Rust / bridge / planner / CLI / MCP / desktop hardening:** post-timeout stale `job.transition.lock` cleanup in `supervisor.rs`; shared `normalize_cad_command` + `CAD_HOUSEKEEPING_COMMANDS` (with `'` strip and `SAVEAS`) in `cadl-ingest` + shared `summarize_trace_commands` in `cadl-trace`; shared `scene_to_sim_entities` in `cadl-planner/src/diff.rs`; `cadl plan --verify-accore` unique default `job_id`, per-job blank DXF cleanup, full bijective locus diff (`validate_plan_against_scene`), closed-loop-only non-associative `HATCH` fallback, and `BTreeMap` handle indexing; synthetic live `events.jsonl` test in `mcp_tests.rs`; `async` `spawn_blocking` `extract_scene_headless_cmd` and retained diagnostic dir on failure in `apps/desktop/src-tauri/`.
+3. **Verification results:** `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --quiet`, Desktop `clippy`/`test` (`6/6`), `check_boundaries.py` (`15 manifests`), `check_fixture_privacy.py`, `headless_plan_qual` (`2/2` PASS, `38.30s`), and repeat `cadl plan --verify-accore` on `s01` (`verify_plan_structural_peel` & `verify_plan_structural_peel_2`, both `accoreconsole_verified: true`, `11/11` exact 1-to-1 match within tolerance `0.018868`, `leftover_blanks=0`).
+
+*(Note: `target/release/{cadl,cadl-mcp}.exe` and `apps/desktop/src-tauri/target/release/cadl-desktop.exe` need rebuilding after committing if shipping updated release binaries.)*

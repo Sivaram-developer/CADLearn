@@ -45,9 +45,7 @@ pub const EXPLICITLY_UNSUPPORTED_HEADLESS_COMMANDS: &[&str] = &[];
 /// Normalizes an AutoCAD command token (strips leading `_`, `.`, `-` and uppercases).
 #[must_use]
 pub fn normalize_command(raw: &str) -> String {
-    raw.trim()
-        .trim_start_matches(['_', '.', '-'])
-        .to_ascii_uppercase()
+    cadl_ingest::normalize_cad_command(raw)
 }
 
 /// Validates structured `PlanCommandStepDto` inputs prior to staging a headless bridge job.

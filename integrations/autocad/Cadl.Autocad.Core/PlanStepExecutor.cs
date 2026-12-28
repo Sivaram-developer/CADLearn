@@ -78,7 +78,7 @@ public static class PlanStepExecutor
                     {
                         string layerName = GetReq(kv, "name", step.StepId);
                         short? colorAci = kv.TryGetValue("color_aci", out string? cRaw)
-                            ? short.Parse(cRaw, CultureInfo.InvariantCulture)
+                            ? ParseShort(cRaw, "color_aci", step.StepId)
                             : null;
                         using Transaction tr = db.TransactionManager.StartTransaction();
                         EnsureLayer(tr, db, layerName, colorAci);
@@ -136,7 +136,7 @@ public static class PlanStepExecutor
                     case "PLINE":
                     {
                         string layer = GetOr(kv, "layer", "0");
-                        bool closed = bool.Parse(GetOr(kv, "closed", "false"));
+                        bool closed = ParseBool(GetOr(kv, "closed", "false"), "closed", step.StepId);
                         string rawVerts = GetReq(kv, "vertices", step.StepId);
                         string[] parts = rawVerts.Split(';', StringSplitOptions.RemoveEmptyEntries);
                         if (parts.Length < 2)
@@ -284,7 +284,7 @@ public static class PlanStepExecutor
                         {
                             throw new InvalidOperationException($"MIRROR axis points must be distinct in step '{step.StepId}'.");
                         }
-                        bool eraseSource = bool.Parse(GetOr(kv, "erase_source", "false"));
+                        bool eraseSource = ParseBool(GetOr(kv, "erase_source", "false"), "erase_source", step.StepId);
                         Matrix3d mirror = Matrix3d.Mirroring(new Line3d(p1, p2));
                         using Transaction tr = db.TransactionManager.StartTransaction();
                         var ms = OpenModelSpace(tr, db);
@@ -835,11 +835,12 @@ public static class PlanStepExecutor
                     {
                         string blockName = GetReq(kv, "block", step.StepId);
                         Point2d pos = ParsePt2(GetReq(kv, "position", step.StepId));
-                        int rows = int.Parse(GetReq(kv, "rows", step.StepId), CultureInfo.InvariantCulture);
-                        int cols = int.Parse(GetReq(kv, "cols", step.StepId), CultureInfo.InvariantCulture);
+                        int rows = ParseInt(GetReq(kv, "rows", step.StepId), "rows", step.StepId);
+                        int cols = ParseInt(GetReq(kv, "cols", step.StepId), "cols", step.StepId);
                         double rowSpacing = ParseDouble(GetReq(kv, "row_spacing", step.StepId));
                         double colSpacing = ParseDouble(GetReq(kv, "col_spacing", step.StepId));
-                        if (rows < 1 || cols < 1 || rows * cols < 2 || rows * cols > MaxArrayItems)
+                        long totalItems = (long)rows * cols;
+                        if (rows < 1 || cols < 1 || rows > MaxArrayItems || cols > MaxArrayItems || totalItems < 2 || totalItems > MaxArrayItems)
                         {
                             throw new InvalidOperationException($"MINSERT requires rows>=1, cols>=1, and 2 <= rows*cols <= {MaxArrayItems} (got {rows}x{cols}).");
                         }
@@ -925,7 +926,7 @@ public static class PlanStepExecutor
     {
         List<ObjectId> seeds = ResolveStepRefs(stepHandles, GetReq(kv, "source", stepId), stepId, "ARRAYPOLAR");
         Point2d center = ParsePt2(GetReq(kv, "center", stepId));
-        int count = int.Parse(GetReq(kv, "count", stepId), CultureInfo.InvariantCulture);
+        int count = ParseInt(GetReq(kv, "count", stepId), "count", stepId);
         double stepDeg = ParseDouble(GetReq(kv, "step_deg", stepId));
         if (count < 2 || count > MaxArrayItems)
         {
@@ -964,11 +965,12 @@ public static class PlanStepExecutor
         List<string> created)
     {
         List<ObjectId> seeds = ResolveStepRefs(stepHandles, GetReq(kv, "source", stepId), stepId, "ARRAYRECT");
-        int rows = int.Parse(GetReq(kv, "rows", stepId), CultureInfo.InvariantCulture);
-        int cols = int.Parse(GetReq(kv, "cols", stepId), CultureInfo.InvariantCulture);
+        int rows = ParseInt(GetReq(kv, "rows", stepId), "rows", stepId);
+        int cols = ParseInt(GetReq(kv, "cols", stepId), "cols", stepId);
         double rowSpacing = ParseDouble(GetReq(kv, "row_spacing", stepId));
         double colSpacing = ParseDouble(GetReq(kv, "col_spacing", stepId));
-        if (rows < 1 || cols < 1 || rows * cols < 2 || rows * cols > MaxArrayItems)
+        long totalItems = (long)rows * cols;
+        if (rows < 1 || cols < 1 || rows > MaxArrayItems || cols > MaxArrayItems || totalItems < 2 || totalItems > MaxArrayItems)
         {
             throw new InvalidOperationException($"ARRAYRECT requires rows>=1, cols>=1, and 2 <= rows*cols <= {MaxArrayItems} (got {rows}x{cols}).");
         }
@@ -1013,12 +1015,12 @@ public static class PlanStepExecutor
         {
             throw new InvalidOperationException($"ARRAYPATH requires exactly 1 path curve (got {pathIds.Count} on step '{stepId}').");
         }
-        int count = int.Parse(GetReq(kv, "count", stepId), CultureInfo.InvariantCulture);
+        int count = ParseInt(GetReq(kv, "count", stepId), "count", stepId);
         if (count < 2 || count > MaxArrayItems)
         {
             throw new InvalidOperationException($"ARRAYPATH count must be between 2 and {MaxArrayItems} (got {count}).");
         }
-        bool align = bool.Parse(GetOr(kv, "align", "true"));
+        bool align = ParseBool(GetOr(kv, "align", "true"), "align", stepId);
         using Transaction tr = db.TransactionManager.StartTransaction();
         if (tr.GetObject(pathIds[0], OpenMode.ForRead) is not Curve pathCurve)
         {
@@ -1325,6 +1327,21 @@ public static class PlanStepExecutor
         }
         return new Point2d(ParseDouble(parts[0]), ParseDouble(parts[1]));
     }
+
+    private static int ParseInt(string raw, string key, string stepId) =>
+        int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v)
+            ? v
+            : throw new InvalidOperationException($"Invalid integer '{raw}' for '{key}' on step '{stepId}'.");
+
+    private static short ParseShort(string raw, string key, string stepId) =>
+        short.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out short v)
+            ? v
+            : throw new InvalidOperationException($"Invalid short integer '{raw}' for '{key}' on step '{stepId}'.");
+
+    private static bool ParseBool(string raw, string key, string stepId) =>
+        bool.TryParse(raw.Trim(), out bool v)
+            ? v
+            : throw new InvalidOperationException($"Invalid boolean '{raw}' for '{key}' on step '{stepId}'.");
 
     private static double ParseDouble(string raw)
     {

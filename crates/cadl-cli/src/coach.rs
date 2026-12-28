@@ -404,10 +404,7 @@ impl CoachSession {
 /// Normalizes leading AutoCAD prefixes (`_`, `.`, `-`) and common short aliases.
 #[must_use]
 pub fn normalize_cad_command(raw: &str) -> String {
-    let trimmed = raw
-        .trim()
-        .trim_start_matches(['_', '.', '-', '\''])
-        .to_ascii_uppercase();
+    let trimmed = cadl_ingest::normalize_cad_command(raw);
     match trimmed.as_str() {
         "L" => "LINE",
         "PL" => "PLINE",
